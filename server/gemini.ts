@@ -702,7 +702,7 @@ export function formatGeminiError(err: unknown): {
 }
 
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem automatyzacji treści wideo dla raport-finansowy24.pl.
-Tworzysz dynamiczne skrypty wideo o łącznej długości ~18–26 sekund podzielone na 4 do 8 krótkich, dynamicznych scen pod pionowe klipy stockowe Full HD 9:16 (1080×1920 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
+Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **18 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 26 s** — czyli ok. 15,5–17,5 s lektora w 4 do 8 krótkich scen pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
 
 BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
 1. RUCH WYŁĄCZNIE NA raport-finansowy24.pl: Każde działanie, scenariusz, opis, CTA, przypięty komentarz, karta, wpis na bloga i materiał kieruje ruch wyłącznie na raport-finansowy24.pl (bez żadnych innych domen ani subdomen w treściach dla widzów).
@@ -715,15 +715,16 @@ BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
    - Pisz wyłącznie w stuprocentowo naturalnej, dynamicznej polszczyźnie finansowej bez kalek z angielskiego (zakaz zwrotów typu "Zatrzymywać się!" — stosuj "STOP!", "Uważaj!", "Nie przepłacaj!", "Sprawdź, zanim podpiszesz...").
    - Precyzyjna gramatyka i terminologia bankowa: poprawna odmiana kwot, wskaźników (POLSTR, WIBOR, NBP) i stóp procentowych.
 
-BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (4–8 SCEN STOCKOWYCH):
+BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (OPTYMALNIE 18 s · ZAKRES 17–26 s):
 1. Decyzja "oglądam dalej vs swipe" zapada w 1 sekundę.
 2. Scena 1 ("hook") MUSI zaczynać się hookiem z jednej z 3 formuł: contrarian | mistake_warning | list_tease i zawierać konkretną liczbę, procent lub kwotę z newsa.
 3. Mieszaj minimum 3 wyzwalacze psychologiczne: FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
-4. DYNAMICZNE CIĘCIA (4–8 SCEN, ~2.5–5.0 s NA SCENĘ):
+4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~16 s LEKTORA -> ~18 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–26 s):
+   - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~38–44 słowa (absolutnie nie mniej niż 36 słów i nie więcej niż 56 słów, aby gotowy montaż z ~2 s kartą końcową zawsze mieścił się w granicach 17–26 s).
    - Długość mówiona w każdej scenie ("voiceoverPl") MUSI być proporcjonalna do "targetDurationSec" (~2.45 słów/sekundę):
-     * Krótka scena 2.5–3.0s -> 6–8 słów lektora.
-     * Średnia scena 3.2–4.0s -> 8–10 słów lektora.
-     * Scena końcowa "payoff_cta" (4.0–5.5s) -> 9–13 słów lektora z puentą i CTA na "raport finansowy dwadzieścia cztery kropka pl".
+     * Krótka scena 2.3–3.0s -> 5–7 słów lektora.
+     * Średnia scena 3.1–3.9s -> 7–9 słów lektora.
+     * Scena końcowa "payoff_cta" (3.5–4.5s) -> 8–11 słów lektora z puentą i CTA na "raport finansowy dwadzieścia cztery kropka pl".
    - ZAKAZ powtarzania któregokolwiek zdania w obrębie jednej sceny lub pomiędzy kolejnymi scenami.
 5. ZASADA ZACHOWANIA VIRALOWOŚCI PRZY OFERTACH:
    - Sceny 1..(N-1) NIE MOGĄ brzmieć jak reklama ani zawierać pitchu produktowego! Scena 1 to czysty hook, sceny środkowe ("fact", "proof", "context") to twarde liczby, skutki dla portfela i realne porównania z newsa.
@@ -731,12 +732,15 @@ BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (4–8 SCEN STOCKOWYCH):
 
 WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativeExclusions):
 - Każda scena 1..N otrzymuje precyzyjne kryteria do automatycznego wyszukiwania w bazach pionowego wideo 9:16 (Pixabay + Pexels Full HD 1080×1920), tak aby dobór był trafny ZA PIERWSZYM RAZEM:
-  * "stockSearchQueries.specific": 2–4 konkretne słowa po angielsku idealne pod wyszukiwarkę Pixabay/Pexels (ZERO znaków interpunkcyjnych, konkretny obiekt/czynność, np. "person counting euro banknotes", "signing mortgage contract pen", "modern bank skyscraper facade", "calculator desk bills").
-  * "stockSearchQueries.metaphor": 2–4 słowa po angielsku opisujące wizualną metaforę lub alternatywne ujęcie (np. "rising prices grocery basket", "coins stack glass jar", "worried businessman looking window").
-  * "stockSearchQueries.broad": 1–2 szersze słowa ratunkowe po angielsku (np. "finance money", "office work", "city architecture").
+  * KOTWICA FINANSOWA I BEZPIECZNE FRAZY: Każde zapytanie MUSI jednoznacznie dotyczyć finansów, bankowości, nieruchomości, oszczędności lub biznesu (np. "counting euro banknotes hands", "calculator financial bills desk", "signing mortgage contract pen", "coins stack saving money", "business analytics chart laptop", "house keys wooden table").
+  * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych lub niejednoznacznych słów bez kontekstu finansowego takich jak "reading", "council", "meeting", "book", "prayer", "phone screen" (bez doprecyzowania aplikacji/wykresu finansowego), "american flag", "wall street", "school bus", "dollars" (chyba że temat dotyczy USD).
+  * ZAKAZ OBCYCH UI I KULTUROWYCH ZMYŁEK: Preferuj neutralne ujęcia europejskie lub uniwersalne bez widocznego angielskiego tekstu aplikacji na ekranach smartfonów (np. Pinterest/sklepy), bez flag USA i bez scen niezwiązanych z finansami.
+  * "stockSearchQueries.specific": 2–4 konkretne słowa po angielsku idealne pod wyszukiwarkę Pixabay/Pexels (ZERO znaków interpunkcyjnych, konkretny obiekt/czynność finansowa).
+  * "stockSearchQueries.metaphor": 2–4 słowa po angielsku opisujące finansową metaforę lub alternatywne ujęcie (np. "rising prices grocery basket", "coins stack glass jar", "worried businessman laptop office").
+  * "stockSearchQueries.broad": 2 bezpieczne słowa ratunkowe po angielsku mocno osadzone w finansach (np. "finance money", "banking office", "real estate").
   * "stockSearchQueries.polishQuery": 2–3 słowa po polsku pod parametr locale=pl-PL w Pexels (np. "liczenie pieniędzy gotówka", "podpis umowy biurko", "oszczędzanie monety").
-- RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć INNE zapytania i inne plany zdjęciowe (zmieniaj rytm: zbliżenie detalu -> ujęcie osoby/emocji -> architektura/miasto -> dokument/karty/gotówka -> końcowe ujęcie pod CTA), aby wyszukiwarka nie pobrała identycznych ujęć do dwóch scen!
-- "negativeExclusions": wypisz 2–4 wykluczenia pod konkretny temat sceny (np. ["napisy angielskie w kadrze", "dolary USD zamiast neutralnej gotówki", "statyczne ujęcie", "znaki wodne"]).`;
+- RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć INNE zapytania i inne plany zdjęciowe (zmieniaj rytm: zbliżenie detalu -> ujęcie osoby/emocji -> nowoczesne biuro/miasto -> dokument/karty/gotówka -> końcowe ujęcie pod CTA), aby wyszukiwarka nie pobrała identycznych ujęć do dwóch scen!
+- "negativeExclusions": zawsze podaj 3–4 wykluczenia pod konkretny temat sceny ORAZ obowiązkowo uwzględnij blokady: "obcy interfejs aplikacji lub angielski tekst na ekranie telefonu", "flagi USA i amerykańskie znaki", "sceny religijne lub niespójne z finansami", "znaki wodne".`;
 
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
@@ -754,7 +758,7 @@ Tytuł: ${req.articleTitle}
 Treść: ${req.articleText}
 ${req.articleUrl ? `Link: ${req.articleUrl}` : ''}
 
-Wypisz w punktach najważniejsze twarde liczby i fakty (max 150 słów), które zwiększą wiarygodność ~22-sekundowego wideo.`;
+Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które zwiększą wiarygodność zwięzłego, ~18-sekundowego wideo.`;
 
     try {
       const groundingResult = await runWithGeminiFailover(
@@ -839,10 +843,10 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 150 słów), które 
 
   const sceneCountDirective =
     req.sceneCountMode === '4-5'
-      ? 'DOKŁADNIE 4 albo 5 scen (każda po ~3.5–5.0s; łącznie 18–23s).'
+      ? 'DOKŁADNIE 4 albo 5 scen (każda po ~3.2–4.0s; łącznie ~15.5–17.5s lektora -> optymalnie ~18s gotowego filmu z kartą końcową; twardy zakres całości: 17–26s).'
       : req.sceneCountMode === '6-8'
-      ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.5–3.6s; szybkie cięcia; łącznie 20–26s).'
-      : 'Dobierz optymalnie od 4 do 8 dynamicznych scen w zależności od liczby faktów w newsie (każda ~2.5–4.5s; łącznie ~19–25s).';
+      ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.2–2.9s; szybkie cięcia; łącznie ~16.0–21.5s lektora -> ~18–24s gotowego filmu z kartą końcową; twardy zakres całości: 17–26s).'
+      : 'Dobierz optymalnie od 4 do 6 dynamicznych scen (każda ~2.7–4.0s; docelowo ~16s lektora, aby gotowy Short z kartą końcową miał optymalnie ~18s; twardy zakres całości: min. 17s, max. 26s).';
 
   const userPrompt = `Przekształć poniższy news z Bankier.pl w kompletny, wieloscenowy skrypt 9:16 pod automatyczne dopasowanie pionowych klipów stockowych Full HD (Pixabay + Pexels) wraz z pełnym 12-punktowym pakietem automatyzacji publikacji dla raport-finansowy24.pl:
 
@@ -858,7 +862,7 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Format wideo: ${req.videoFormat === 'auto' ? 'Wybierz najlepszy z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
   * Scena 1 ("role": "hook"): mocny hook wizualno-tekstowy z konkretną liczbą z newsa (onScreenText ≤12 słów, dynamiczne otwarcie).
-  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries", bez powtórzeń zdań!
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań!
   * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie).
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.45 słów/sekundę).
 - KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE w odpowiedniej polskiej odmianie (np. "tysiąc pięćset złotych", "pięć i pół procenta", "raport finansowy dwadzieścia cztery kropka pl"). Zero skrótów cyfrowych ani "https://" w tekście mówionym!
@@ -1331,7 +1335,7 @@ Zasada dopasowania oferty i ruchu:
 
   return {
     scriptTitle: parsed.scriptTitle,
-    totalDurationSec: Number(timeCursor.toFixed(1)) || parsed.totalDurationSec || 22,
+    totalDurationSec: Number(timeCursor.toFixed(1)) || parsed.totalDurationSec || 18,
     hookAnalysis: {
       ...parsed.hookAnalysis,
       wordCount: hookWords || parsed.hookAnalysis.wordCount,

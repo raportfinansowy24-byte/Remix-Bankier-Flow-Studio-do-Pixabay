@@ -56,7 +56,13 @@ import {
   resolveJobFilePath,
   type RenderClipSpec,
 } from './server/videoAssembly.ts';
-import type { GeminiTtsVoice, GeneratedScript } from './src/types.ts';
+import type {
+  GeminiTtsVoice,
+  GeneratedScript,
+  HookFormula,
+  StockSceneRole,
+  VideoFormat,
+} from './src/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -299,17 +305,33 @@ async function bootstrap() {
       const body = (req.body ?? {}) as {
         jobId?: string;
         voice?: GeminiTtsVoice;
-        clips?: Array<{ clipIndex: number; text: string }>;
+        videoFormat?: VideoFormat;
+        hookFormula?: HookFormula;
+        clips?: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
       };
 
+      const validRoles = new Set<StockSceneRole>([
+        'hook',
+        'fact',
+        'proof',
+        'context',
+        'payoff_cta',
+      ]);
+
       const clips = Array.isArray(body.clips)
-        ? body.clips.filter(
-            (c): c is { clipIndex: number; text: string } =>
-              Number.isInteger(c?.clipIndex) &&
-              c.clipIndex >= 1 &&
-              c.clipIndex <= 8 &&
-              typeof c?.text === 'string',
-          )
+        ? body.clips
+            .filter(
+              (c): c is { clipIndex: number; text: string; role?: StockSceneRole } =>
+                Number.isInteger(c?.clipIndex) &&
+                c.clipIndex >= 1 &&
+                c.clipIndex <= 8 &&
+                typeof c?.text === 'string',
+            )
+            .map((c) => ({
+              clipIndex: c.clipIndex,
+              text: c.text,
+              ...(c.role && validRoles.has(c.role) ? { role: c.role } : {}),
+            }))
         : [];
 
       if (clips.length === 0) {
@@ -320,6 +342,8 @@ async function bootstrap() {
       const result = await generatePolishTtsForScript({
         jobId: body.jobId,
         voice: body.voice ?? 'Charon',
+        videoFormat: body.videoFormat,
+        hookFormula: body.hookFormula,
         clips,
       });
       res.json(result);

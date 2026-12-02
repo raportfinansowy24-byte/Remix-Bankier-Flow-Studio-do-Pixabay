@@ -11,7 +11,10 @@ import {
   type GeneratedTtsClipAudio,
   type GeminiTtsVoice,
   type GeneratedTtsResult,
+  type HookFormula,
+  type StockSceneRole,
   type VideoAssemblyQaReport,
+  type VideoFormat,
 } from '../src/types.ts';
 import {
   evaluatePreRenderQa,
@@ -144,16 +147,90 @@ export async function probeMediaFile(filePath: string): Promise<ProbeResult> {
 
 const VOICE_STYLE_HINTS: Record<GeminiTtsVoice, string> = {
   Charon:
-    'Confident, authoritative Polish financial journalist and viral Shorts narrator. Crisp articulation, natural energetic pacing without rushing.',
+    'Warm, trustworthy, authoritative Polish financial expert and engaging Shorts storyteller. Crisp Polish articulation with natural conversational warmth—never robotic or flat.',
   Kore:
-    'Bright, clear, engaging Polish creator voice for YouTube Shorts and TikTok finance hooks. Crisp diction and energetic emphasis on numbers.',
+    'Bright, warm, credible Polish financial creator voice. Clear diction, approachable authority, and expressive emphasis on key numbers.',
   Puck:
-    'Fast-paced, punchy Polish short-form video host. High energy on opening hook, clear numbers.',
+    'Lively, engaging Polish short-form finance host with grounded authority, crisp numbers, and natural warmth.',
   Fenrir:
-    'Urgent, bold Polish warning-style narrator. Strong emphasis on percentages and key amounts.',
+    'Focused, protective Polish financial analyst with serious urgency on warnings and reassuring warmth on solutions.',
   Zephyr:
-    'Calm, trustworthy Polish financial analyst explaining numbers clearly and persuasively.',
+    'Warm, calm, persuasive Polish financial advisor explaining numbers clearly with subtle emotional engagement.',
 };
+
+const FORMAT_TONE_DIRECTIONS: Record<Exclude<VideoFormat, 'auto'>, string> = {
+  ostrzezenie_przed_bledem:
+    'Tone leans protective and alert without shouting: create genuine curiosity and concern about the costly mistake, explain the numbers steadily, and finish warmly with relief.',
+  obalanie_mitu:
+    'Tone leans intriguing and myth-busting: raise natural eyebrows in the hook, pivot into confident evidence-backed clarity, and close reassuringly.',
+  ranking_porownanie:
+    'Tone leans crisp, comparative, and engaging: spark curiosity fast, clearly distinguish differences in amounts and percentages, and conclude motivatingly.',
+  przed_po:
+    'Tone leans narrative with clear emotional contrast: start relatable and slightly tense, brighten naturally as the better financial outcome emerges, and finish encouragingly.',
+  edukacja_rozrywka:
+    'Tone leans smart, approachable, and engaging: spark instant interest, make financial mechanics feel clear and human, and close with friendly encouragement.',
+};
+
+const HOOK_FORMULA_DIRECTIONS: Record<Exclude<HookFormula, 'auto'>, string> = {
+  contrarian: 'Open with confident, intriguing contrast that challenges common assumptions.',
+  mistake_warning: 'Open with helpful, protective urgency so the viewer feels warned in time.',
+  list_tease: 'Open with brisk, enticing curiosity teasing concrete takeaways ahead.',
+};
+
+function inferSceneRole(
+  explicitRole: StockSceneRole | undefined,
+  positionIndex: number,
+  totalScenes: number,
+): StockSceneRole {
+  if (explicitRole) return explicitRole;
+  if (positionIndex === 0) return 'hook';
+  if (totalScenes > 1 && positionIndex === totalScenes - 1) return 'payoff_cta';
+  return 'fact';
+}
+
+function buildSceneEmotionStyle(params: {
+  voice: GeminiTtsVoice;
+  role: StockSceneRole;
+  videoFormat?: VideoFormat;
+  hookFormula?: HookFormula;
+}): string {
+  const basePersona = VOICE_STYLE_HINTS[params.voice];
+  const resolvedFormat: Exclude<VideoFormat, 'auto'> =
+    params.videoFormat && params.videoFormat !== 'auto'
+      ? params.videoFormat
+      : 'edukacja_rozrywka';
+  const formatHint = FORMAT_TONE_DIRECTIONS[resolvedFormat];
+  const formulaHint =
+    params.hookFormula && params.hookFormula !== 'auto'
+      ? HOOK_FORMULA_DIRECTIONS[params.hookFormula]
+      : '';
+
+  let roleArc = '';
+  switch (params.role) {
+    case 'hook':
+      roleArc = `${formulaHint} Scene 1 HOOK: slightly higher energy, intriguing rising inflection, and crisp vocal punch on the opening surprise or number to capture attention in 1 second—stay grounded and warm, never theatrical or screaming. Pause briefly at the end.`;
+      break;
+    case 'proof':
+      roleArc =
+        'PROOF scene: grounded, reassuring expert authority with warm conviction, highlighting real savings, rates, or wallet impact clearly. Pause briefly at the end.';
+      break;
+    case 'context':
+      roleArc =
+        'CONTEXT scene: conversational, insightful Polish expert pacing with natural emphasis on why this matters for everyday household budgets. Pause briefly at the end.';
+      break;
+    case 'payoff_cta':
+      roleArc =
+        'PAYOFF & CTA scene: warm, reassuring, inviting resolution—sound genuinely helpful and motivating while clearly pronouncing the portal name at the end.';
+      break;
+    case 'fact':
+    default:
+      roleArc =
+        'FACT scene: warm, credible Polish financial expert clarity—lean vocally into percentages, amounts, and dates with natural conversational melody (never monotone). Pause briefly at the end.';
+      break;
+  }
+
+  return `${basePersona} ${formatHint} ${roleArc} Keep consistent speaker voice identity across all scenes and leave a clean brief pause between paragraphs.`;
+}
 
 function ensureSentenceEnd(text: string): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -218,10 +295,26 @@ async function detectAudioSilenceGaps(
   return gaps;
 }
 
+async function getAudioMaxVolumeDb(filePath: string): Promise<number> {
+  try {
+    const { stderr } = await execFileAsync(
+      'ffmpeg',
+      ['-hide_banner', '-i', filePath, '-af', 'volumedetect', '-f', 'null', '-'],
+      { timeout: 30_000 },
+    );
+    const match = stderr.match(/max_volume:\s*(-?[0-9.]+)\s*dB/i);
+    return match ? Number(match[1]) : -100;
+  } catch {
+    return -100;
+  }
+}
+
 export async function generatePolishTtsForScript(params: {
   jobId?: string;
   voice?: GeminiTtsVoice;
-  clips: Array<{ clipIndex: number; text: string }>;
+  videoFormat?: VideoFormat;
+  hookFormula?: HookFormula;
+  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
 }): Promise<GeneratedTtsResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
@@ -236,6 +329,7 @@ export async function generatePolishTtsForScript(params: {
     .sort((a, b) => a.clipIndex - b.clipIndex)
     .map((c) => ({
       clipIndex: c.clipIndex,
+      role: c.role,
       text: ensureSentenceEnd(String(c.text || '')),
     }))
     .filter((c) => c.text.length > 0);
@@ -244,45 +338,115 @@ export async function generatePolishTtsForScript(params: {
     throw new Error('Brak tekstu lektora do wygenerowania mowy.');
   }
 
-  // Single-pass One-Take prompt with crisp natural paragraph pauses so tone, pitch, and pace stay 100% consistent
-  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n\n');
+  // Single-pass One-Take prompt with per-scene emotional arc (hook -> warm expert facts -> inviting CTA)
+  const sceneArcEntries = nonEmptyClips.map((c, idx) => {
+    const resolvedRole = inferSceneRole(c.role, idx, nonEmptyClips.length);
+    const style = buildSceneEmotionStyle({
+      voice,
+      role: resolvedRole,
+      videoFormat: params.videoFormat,
+      hookFormula: params.hookFormula,
+    });
+    const textWithBreak = idx < nonEmptyClips.length - 1 ? `${c.text}\n\n` : c.text;
+    return {
+      ...c,
+      resolvedRole,
+      style,
+      textWithBreak,
+    };
+  });
 
-  const result = await runWithGeminiFailover(
-    `Generowanie spójnego lektora PL One-Take (Gemini TTS ${voice})`,
-    async (ai) => {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-3.8-flash-lite-tts',
-        input: [
-          {
-            type: 'text',
-            text: combinedScriptText,
-            annotations: [
+  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n\n');
+  const combinedArcStyle = `${VOICE_STYLE_HINTS[voice]} ${
+    FORMAT_TONE_DIRECTIONS[
+      params.videoFormat && params.videoFormat !== 'auto'
+        ? params.videoFormat
+        : 'edukacja_rozrywka'
+    ]
+  } Deliver a natural Polish emotional arc across paragraphs: start paragraph 1 with intriguing energetic hook emphasis, move through middle paragraphs with warm credible financial-expert clarity and emphasis on figures, and end the final paragraph with reassuring encouraging CTA warmth. Leave a brief clean pause between paragraphs.`;
+
+  let result: { data: Buffer; failoverNotice?: FailoverNotice };
+
+  try {
+    result = await runWithGeminiFailover(
+      `Generowanie emocjonalnego lektora PL One-Take (Gemini Flash TTS ${voice})`,
+      async (ai) => {
+        const ttsParts = sceneArcEntries.map((entry) => ({
+          text: entry.textWithBreak,
+          speechMetadata: {
+            style: entry.style,
+          },
+        }));
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.8-flash-tts',
+          contents: [
+            {
+              role: 'user',
+              parts: ttsParts as unknown as Array<{ text: string }>,
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: voice },
+              },
+            },
+          },
+        });
+
+        const base64Audio =
+          response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (!base64Audio) {
+          throw new Error('Gemini Flash TTS nie zwrócił ścieżki dźwiękowej.');
+        }
+        return Buffer.from(base64Audio, 'base64');
+      },
+      { apiVersion: 'v1beta', timeoutMs: 35_000 },
+    );
+  } catch (flashTtsErr) {
+    console.warn(
+      '[Gemini TTS] Przełączenie awaryjne z gemini-3.8-flash-tts na gemini-3.8-flash-lite-tts:',
+      flashTtsErr instanceof Error ? flashTtsErr.message : String(flashTtsErr),
+    );
+    result = await runWithGeminiFailover(
+      `Generowanie lektora PL One-Take (Gemini Flash Lite TTS ${voice})`,
+      async (ai) => {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [
+            {
+              type: 'text',
+              text: combinedScriptText,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: combinedArcStyle,
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
               {
-                type: 'speech_metadata',
-                style: `${VOICE_STYLE_HINTS[voice]} Maintain completely uniform vocal tone, volume, and steady pacing across every paragraph, with a brief clean pause between paragraphs.`,
+                language: 'pl-PL',
+                voice,
               },
             ],
           },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: 'pl-PL',
-              voice,
-            },
-          ],
-        },
-      });
+        });
 
-      const audioOut = interaction.output_audio;
-      if (!audioOut?.data) {
-        throw new Error('Gemini TTS nie zwrócił ścieżki dźwiękowej.');
-      }
-      return Buffer.from(audioOut.data, 'base64');
-    },
-    { apiVersion: 'v1beta', timeoutMs: 30_000 },
-  );
+        const audioOut = interaction.output_audio;
+        if (!audioOut?.data) {
+          throw new Error('Gemini TTS nie zwrócił ścieżki dźwiękowej.');
+        }
+        return Buffer.from(audioOut.data, 'base64');
+      },
+      { apiVersion: 'v1beta', timeoutMs: 30_000 },
+    );
+  }
 
   const latestFailoverNotice: FailoverNotice | undefined = result.failoverNotice;
   const stamp = Date.now();
@@ -391,14 +555,17 @@ export async function generatePolishTtsForScript(params: {
       '-y',
       '-i',
       fullPath,
-      '-ss',
-      startSec.toFixed(3),
-      '-to',
-      endSec.toFixed(3),
       '-af',
-      `afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.015`,
+      `atrim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.015`,
       clipOutPath,
     ]);
+
+    const segMaxDb = await getAudioMaxVolumeDb(clipOutPath);
+    if (!Number.isFinite(segMaxDb) || segMaxDb <= -42) {
+      throw new Error(
+        `QA_BLOCKED: Wycięty segment audio lektora dla Sceny ${clip.clipIndex} (${startSec.toFixed(2)}s–${endSec.toFixed(2)}s) jest wyciszony (${segMaxDb} dB).`,
+      );
+    }
 
     const segProbe = await probeMediaFile(clipOutPath);
     generatedClips.push({
@@ -672,19 +839,19 @@ function buildAssSubtitlesContent(params: {
     const domainUpper = escapeAssText(
       params.endCard.ctaDomainText.toLocaleUpperCase('pl-PL'),
     );
-    const domainFontSize = domainUpper.length > 26 ? 62 : 78;
+    const domainFontSize = domainUpper.length > 26 ? 74 : 90;
 
     events.push(
-      `Dialogue: 1,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(540,745)\\fad(180,100)}PEŁNE ZESTAWIENIE I WARUNKI`,
+      `Dialogue: 1,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(540,710)\\fad(160,100)}PEŁNE ZESTAWIENIE I WARUNKI`,
     );
     events.push(
-      `Dialogue: 0,${start},${end},EndCardGlow,,0,0,0,,{\\an5\\pos(540,940)\\fs${domainFontSize}\\blur6\\fad(180,100)}${domainUpper}`,
+      `Dialogue: 0,${start},${end},EndCardGlow,,0,0,0,,{\\an5\\pos(540,920)\\fs${domainFontSize}\\blur7\\fad(160,100)}${domainUpper}`,
     );
     events.push(
-      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(540,940)\\fs${domainFontSize}\\fad(180,100)}${domainUpper}`,
+      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(540,920)\\fs${domainFontSize}\\fad(160,100)}${domainUpper}`,
     );
     events.push(
-      `Dialogue: 1,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(540,1155)\\fad(220,100)}LINK W PRZYPIĘTYM KOMENTARZU`,
+      `Dialogue: 1,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(540,1165)\\fad(200,100)}LINK W PRZYPIĘTYM KOMENTARZU`,
     );
   }
 
@@ -699,10 +866,10 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: KaraokeGlow,Anton,86,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,72,440,1
 Style: KaraokeMain,Anton,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,72,72,440,1
-Style: EndCardKicker,Anton,52,&H00A7E66E,&H00A7E66E,&H00081814,&H00000000,0,0,0,0,100,100,2,0,1,4.5,0,5,72,72,0,1
-Style: EndCardGlow,Anton,78,&H0075E034,&H0075E034,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,7,0,5,72,72,0,1
-Style: EndCardDomain,Anton,78,&H00FFFFFF,&H00FFFFFF,&H00061410,&H80000000,0,0,0,0,100,100,2,0,1,6,2,5,72,72,0,1
-Style: EndCardSub,Anton,48,&H0055D8FA,&H0055D8FA,&H00081814,&H00000000,0,0,0,0,100,100,1.5,0,1,4.5,0,5,72,72,0,1
+Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
+Style: EndCardGlow,Anton,90,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,64,64,0,1
+Style: EndCardDomain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,64,64,0,1
+Style: EndCardSub,Anton,56,&H0047E0FD,&H0047E0FD,&H00051410,&H80000000,0,0,0,0,100,100,1.5,0,1,5.5,2,5,64,64,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -780,20 +947,20 @@ async function generateBrandCtaEndCardPng(outPath: string): Promise<void> {
   const svg = `<svg width="1080" height="1920" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
-        <stop offset="0%" stop-color="#132934"/>
-        <stop offset="50%" stop-color="#113831"/>
-        <stop offset="100%" stop-color="#10242c"/>
+        <stop offset="0%" stop-color="#0a191e"/>
+        <stop offset="50%" stop-color="#0b2822"/>
+        <stop offset="100%" stop-color="#09161b"/>
       </linearGradient>
-      <radialGradient id="glow" cx="50%" cy="50%" r="55%">
-        <stop offset="0%" stop-color="#10b981" stop-opacity="0.32"/>
+      <radialGradient id="glow" cx="50%" cy="49%" r="52%">
+        <stop offset="0%" stop-color="#10b981" stop-opacity="0.34"/>
         <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
       </radialGradient>
     </defs>
     <rect width="1080" height="1920" fill="url(#bg)"/>
     <rect width="1080" height="1920" fill="url(#glow)"/>
-    <rect x="64" y="610" width="952" height="680" rx="36" fill="#0f2c27" fill-opacity="0.94" stroke="#10b981" stroke-opacity="0.88" stroke-width="4"/>
-    <rect x="330" y="665" width="420" height="6" rx="3" fill="#34d399" fill-opacity="0.9"/>
-    <rect x="240" y="1045" width="600" height="4" rx="2" fill="#facc15" fill-opacity="0.55"/>
+    <rect x="48" y="575" width="984" height="745" rx="40" fill="#071a16" fill-opacity="0.96" stroke="#34d399" stroke-opacity="0.92" stroke-width="5"/>
+    <rect x="300" y="625" width="480" height="6" rx="3" fill="#34d399" fill-opacity="0.95"/>
+    <rect x="220" y="1060" width="640" height="4" rx="2" fill="#fde047" fill-opacity="0.65"/>
   </svg>`;
 
   await sharp(Buffer.from(svg)).png().toFile(outPath);
@@ -858,6 +1025,10 @@ async function createCtaEndCardSegment(params: {
   return endCardVideoPath;
 }
 
+export const MIN_SHORT_DURATION_SEC = 17;
+export const OPTIMAL_SHORT_DURATION_SEC = 18;
+export const MAX_SHORT_DURATION_SEC = 26;
+
 async function verifyRenderedVideoPostQa(params: {
   finalPath: string;
   finalProbe: ProbeResult;
@@ -879,12 +1050,12 @@ async function verifyRenderedVideoPostQa(params: {
   }
 
   const durationOk =
-    params.finalProbe.durationSec >= 3 &&
-    params.finalProbe.durationSec <= 65 &&
+    params.finalProbe.durationSec >= MIN_SHORT_DURATION_SEC &&
+    params.finalProbe.durationSec <= MAX_SHORT_DURATION_SEC &&
     params.fileSizeBytes > 10_000;
   if (!durationOk) {
     errors.push(
-      `Nieprawidłowy czas lub rozmiar finalnego MP4 (${params.finalProbe.durationSec}s, ${params.fileSizeBytes} B).`,
+      `Czas trwania finalnego MP4 (${params.finalProbe.durationSec}s) wykracza poza wymagany zakres ${MIN_SHORT_DURATION_SEC}–${MAX_SHORT_DURATION_SEC} s (optymalnie ${OPTIMAL_SHORT_DURATION_SEC} s).`,
     );
   }
 
@@ -918,6 +1089,22 @@ async function verifyRenderedVideoPostQa(params: {
         errors.push(
           `Ścieżka audio wyrenderowanego MP4 jest wyciszona lub pusta (max_volume ${maxVolDb} dB).`,
         );
+      } else {
+        // Also ensure no scene in the spoken body (before EndCard) suffers multi-second silence
+        const bodyLimit = params.bodyEndSec ?? params.finalProbe.videoDurationSec;
+        const silenceGaps = await detectAudioSilenceGaps(params.finalPath, '-42dB', 2.0);
+        const bodySilentGap = silenceGaps.find((gap) => {
+          const clippedEnd = Math.min(gap.end, bodyLimit);
+          return gap.start < bodyLimit - 0.4 && clippedEnd - gap.start >= 2.0;
+        });
+        if (bodySilentGap) {
+          const clippedDur =
+            Math.min(bodySilentGap.end, bodyLimit) - bodySilentGap.start;
+          audioLevelOk = false;
+          errors.push(
+            `Wykryto długą przerwę ciszy w ścieżce lektora (${clippedDur.toFixed(1)}s od ${bodySilentGap.start.toFixed(1)}s). Montaż zablokowany, aby nie opublikować wyciszonej sceny.`,
+          );
+        }
       }
     } catch {
       audioLevelOk = false;
@@ -1065,7 +1252,17 @@ export async function renderFinalShortVideo(params: {
         ? resolveJobFilePath(jobId, clip.ttsFilename)
         : null;
       const ttsDuration = ttsPath ? (await probeMediaFile(ttsPath)).durationSec : 0;
-      if (ttsPath) usedVoiceover = true;
+      if (ttsPath) {
+        if (!params.allowSilentVideo) {
+          const clipVolDb = await getAudioMaxVolumeDb(ttsPath);
+          if (!Number.isFinite(clipVolDb) || clipVolDb <= -42) {
+            throw new Error(
+              `QA_BLOCKED: Ścieżka lektora dla Sceny ${clip.index} (${clip.ttsFilename}) jest wyciszona (${clipVolDb} dB). Odśwież lektora i spróbuj ponownie.`,
+            );
+          }
+        }
+        usedVoiceover = true;
+      }
 
       // Pad small pre-roll silence on scenes after a cut/transition so acrossfade never clips opening syllables
       const preRollMs = idx > 0 && ttsPath ? 140 : 0;
@@ -1296,9 +1493,31 @@ export async function renderFinalShortVideo(params: {
       });
     }
 
+    // Compute spoken body total duration to keep EndCard adaptive near 18s optimal and strictly within 17–26s
+    let estimatedBodyDur = normalizedSegments[0]?.durationSec ?? 0;
+    for (let i = 1; i < normalizedSegments.length; i++) {
+      const safeTrans = Math.min(
+        0.12,
+        Math.max(0.06, Math.min(estimatedBodyDur, normalizedSegments[i].durationSec) * 0.22),
+      );
+      estimatedBodyDur = Math.max(0.1, estimatedBodyDur - safeTrans) + normalizedSegments[i].durationSec;
+    }
+
     const ctaDomainText = (params.ctaDomainText || 'raport-finansowy24.pl').trim();
     const hasEndCard = Boolean(params.showCtaBannerOnClip3 && ctaDomainText);
-    const endCardDurationSec = 2.2;
+    let endCardDurationSec = 2.2;
+    if (hasEndCard) {
+      const approxWithDefault = estimatedBodyDur - 0.2 + endCardDurationSec;
+      if (approxWithDefault >= 16.2 && approxWithDefault < MIN_SHORT_DURATION_SEC) {
+        endCardDurationSec = Number(
+          Math.min(3.0, MIN_SHORT_DURATION_SEC + 0.15 - (estimatedBodyDur - 0.2)).toFixed(2),
+        );
+      } else if (approxWithDefault > MAX_SHORT_DURATION_SEC && approxWithDefault <= 26.8) {
+        endCardDurationSec = Number(
+          Math.max(1.5, MAX_SHORT_DURATION_SEC - 0.15 - (estimatedBodyDur - 0.2)).toFixed(2),
+        );
+      }
+    }
     let endCardActualDur = endCardDurationSec;
     let endCardFilePath: string | null = null;
     if (hasEndCard) {

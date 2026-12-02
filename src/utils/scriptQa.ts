@@ -393,11 +393,318 @@ const POLISH_UNIT_AFTER_SMALL_NUMBER = new Set([
   'oferty',
 ]);
 
-function getPolishNumberWordValue(word: string): number | null {
-  if (word in POLISH_SPOKEN_ONES) return POLISH_SPOKEN_ONES[word];
-  if (word in POLISH_SPOKEN_TEENS) return POLISH_SPOKEN_TEENS[word];
-  if (word in POLISH_SPOKEN_TENS) return POLISH_SPOKEN_TENS[word];
-  if (word in POLISH_SPOKEN_HUNDREDS) return POLISH_SPOKEN_HUNDREDS[word];
+const POLISH_SPOKEN_ORDINAL_ONES: Record<string, number> = {
+  pierwszy: 1,
+  pierwsza: 1,
+  pierwsze: 1,
+  pierwszego: 1,
+  pierwszej: 1,
+  pierwszemu: 1,
+  pierwszym: 1,
+  pierwszą: 1,
+  drugi: 2,
+  druga: 2,
+  drugie: 2,
+  drugiego: 2,
+  drugiej: 2,
+  drugiemu: 2,
+  drugim: 2,
+  drugą: 2,
+  trzeci: 3,
+  trzecia: 3,
+  trzecie: 3,
+  trzeciego: 3,
+  trzeciej: 3,
+  trzeciemu: 3,
+  trzecim: 3,
+  trzecią: 3,
+  czwarty: 4,
+  czwarta: 4,
+  czwarte: 4,
+  czwartego: 4,
+  czwartej: 4,
+  czwartemu: 4,
+  czwartym: 4,
+  czwartą: 4,
+  piąty: 5,
+  piaty: 5,
+  piąta: 5,
+  piata: 5,
+  piąte: 5,
+  piate: 5,
+  piątego: 5,
+  piatego: 5,
+  piątej: 5,
+  piatej: 5,
+  piątemu: 5,
+  piatemu: 5,
+  piątym: 5,
+  piatym: 5,
+  piątą: 5,
+  piatą: 5,
+  szósty: 6,
+  szosty: 6,
+  szósta: 6,
+  szosta: 6,
+  szóste: 6,
+  szoste: 6,
+  szóstego: 6,
+  szostego: 6,
+  szóstej: 6,
+  szostej: 6,
+  szóstemu: 6,
+  szostemu: 6,
+  szóstym: 6,
+  szostym: 6,
+  szóstą: 6,
+  szostą: 6,
+  siódmy: 7,
+  siodmy: 7,
+  siódma: 7,
+  siodma: 7,
+  siódme: 7,
+  siodme: 7,
+  siódmego: 7,
+  siodmego: 7,
+  siódmej: 7,
+  siodmej: 7,
+  siódmemu: 7,
+  siodmemu: 7,
+  siódmym: 7,
+  siodmym: 7,
+  siódmą: 7,
+  siodmą: 7,
+  ósmy: 8,
+  osmy: 8,
+  ósma: 8,
+  osma: 8,
+  ósme: 8,
+  osme: 8,
+  ósmego: 8,
+  osmego: 8,
+  ósmej: 8,
+  osmej: 8,
+  ósmemu: 8,
+  osmemu: 8,
+  ósmym: 8,
+  osmym: 8,
+  ósmą: 8,
+  osmą: 8,
+  dziewiąty: 9,
+  dziewiaty: 9,
+  dziewiąta: 9,
+  dziewiata: 9,
+  dziewiąte: 9,
+  dziewiate: 9,
+  dziewiątego: 9,
+  dziewiatego: 9,
+  dziewiątej: 9,
+  dziewiatej: 9,
+  dziewiątemu: 9,
+  dziewiatemu: 9,
+  dziewiątym: 9,
+  dziewiatym: 9,
+  dziewiątą: 9,
+  dziewiatą: 9,
+};
+
+const POLISH_SPOKEN_ORDINAL_TEENS: Record<string, number> = {
+  dziesiąty: 10,
+  dziesiaty: 10,
+  dziesiąta: 10,
+  dziesiąte: 10,
+  dziesiątego: 10,
+  dziesiatego: 10,
+  dziesiątej: 10,
+  dziesiątym: 10,
+  dziesiatym: 10,
+  dziesiątą: 10,
+  jedenasty: 11,
+  jedenasta: 11,
+  jedenaste: 11,
+  jedenastego: 11,
+  jedenastej: 11,
+  jedenastym: 11,
+  jedenastą: 11,
+  dwunasty: 12,
+  dwunasta: 12,
+  dwunaste: 12,
+  dwunastego: 12,
+  dwunastej: 12,
+  dwunastym: 12,
+  dwunastą: 12,
+  trzynasty: 13,
+  trzynasta: 13,
+  trzynaste: 13,
+  trzynastego: 13,
+  trzynastej: 13,
+  trzynastym: 13,
+  trzynastą: 13,
+  czternasty: 14,
+  czternasta: 14,
+  czternaste: 14,
+  czternastego: 14,
+  czternastej: 14,
+  czternastym: 14,
+  czternastą: 14,
+  piętnasty: 15,
+  pietnasty: 15,
+  piętnasta: 15,
+  piętnaste: 15,
+  piętnastego: 15,
+  pietnastego: 15,
+  piętnastej: 15,
+  piętnastym: 15,
+  pietnastym: 15,
+  piętnastą: 15,
+  szesnasty: 16,
+  szesnasta: 16,
+  szesnaste: 16,
+  szesnastego: 16,
+  szesnastej: 16,
+  szesnastym: 16,
+  szesnastą: 16,
+  siedemnasty: 17,
+  siedemnasta: 17,
+  siedemnaste: 17,
+  siedemnastego: 17,
+  siedemnastej: 17,
+  siedemnastym: 17,
+  siedemnastą: 17,
+  osiemnasty: 18,
+  osiemnasta: 18,
+  osiemnaste: 18,
+  osiemnastego: 18,
+  osiemnastej: 18,
+  osiemnastym: 18,
+  osiemnastą: 18,
+  dziewiętnasty: 19,
+  dziewietnasty: 19,
+  dziewiętnasta: 19,
+  dziewiętnaste: 19,
+  dziewiętnastego: 19,
+  dziewietnastego: 19,
+  dziewiętnastej: 19,
+  dziewiętnastym: 19,
+  dziewietnastym: 19,
+  dziewiętnastą: 19,
+};
+
+const POLISH_SPOKEN_ORDINAL_TENS: Record<string, number> = {
+  dwudziesty: 20,
+  dwudziesta: 20,
+  dwudzieste: 20,
+  dwudziestego: 20,
+  dwudziestej: 20,
+  dwudziestemu: 20,
+  dwudziestym: 20,
+  dwudziestą: 20,
+  trzydziesty: 30,
+  trzydziesta: 30,
+  trzydzieste: 30,
+  trzydziestego: 30,
+  trzydziestej: 30,
+  trzydziestemu: 30,
+  trzydziestym: 30,
+  trzydziestą: 30,
+  czterdziesty: 40,
+  czterdziesta: 40,
+  czterdzieste: 40,
+  czterdziestego: 40,
+  czterdziestej: 40,
+  czterdziestemu: 40,
+  czterdziestym: 40,
+  czterdziestą: 40,
+  pięćdziesiąty: 50,
+  piecdziesiaty: 50,
+  pięćdziesiąta: 50,
+  pięćdziesiąte: 50,
+  pięćdziesiątego: 50,
+  piecdziesiatego: 50,
+  pięćdziesiątej: 50,
+  pięćdziesiątym: 50,
+  piecdziesiatym: 50,
+  pięćdziesiątą: 50,
+  sześćdziesiąty: 60,
+  szescdziesiaty: 60,
+  sześćdziesiąta: 60,
+  sześćdziesiąte: 60,
+  sześćdziesiątego: 60,
+  szescdziesiatego: 60,
+  sześćdziesiątej: 60,
+  sześćdziesiątym: 60,
+  szescdziesiatym: 60,
+  sześćdziesiątą: 60,
+  siedemdziesiąty: 70,
+  siedemdziesiata: 70,
+  siedemdziesiąta: 70,
+  siedemdziesiąte: 70,
+  siedemdziesiątego: 70,
+  siedemdziesiatego: 70,
+  siedemdziesiątej: 70,
+  siedemdziesiątym: 70,
+  siedemdziesiatym: 70,
+  siedemdziesiątą: 70,
+  osiemdziesiąty: 80,
+  osiemdziesiata: 80,
+  osiemdziesiąta: 80,
+  osiemdziesiąte: 80,
+  osiemdziesiątego: 80,
+  osiemdziesiatego: 80,
+  osiemdziesiątej: 80,
+  osiemdziesiątym: 80,
+  osiemdziesiatym: 80,
+  osiemdziesiątą: 80,
+  dziewięćdziesiąty: 90,
+  dziewiecdziesiaty: 90,
+  dziewięćdziesiąta: 90,
+  dziewięćdziesiąte: 90,
+  dziewięćdziesiątego: 90,
+  dziewiecdziesiatego: 90,
+  dziewięćdziesiątej: 90,
+  dziewięćdziesiątym: 90,
+  dziewiecdziesiatym: 90,
+  dziewięćdziesiątą: 90,
+};
+
+const POLISH_TWO_THOUSAND_ORDINAL_WORDS = new Set([
+  'dwutysięczny',
+  'dwutysieczny',
+  'dwutysięcznego',
+  'dwutysiecznego',
+  'dwutysięcznej',
+  'dwutysiecznej',
+  'dwutysięcznemu',
+  'dwutysięcznym',
+  'dwutysiecznym',
+  'dwutysięczną',
+  'dwutysięcznych',
+]);
+
+function getPolishNumberWordValue(
+  word: string,
+): { value: number; isOrdinal: boolean } | null {
+  if (word in POLISH_SPOKEN_ONES) {
+    return { value: POLISH_SPOKEN_ONES[word], isOrdinal: false };
+  }
+  if (word in POLISH_SPOKEN_TEENS) {
+    return { value: POLISH_SPOKEN_TEENS[word], isOrdinal: false };
+  }
+  if (word in POLISH_SPOKEN_TENS) {
+    return { value: POLISH_SPOKEN_TENS[word], isOrdinal: false };
+  }
+  if (word in POLISH_SPOKEN_HUNDREDS) {
+    return { value: POLISH_SPOKEN_HUNDREDS[word], isOrdinal: false };
+  }
+  if (word in POLISH_SPOKEN_ORDINAL_ONES) {
+    return { value: POLISH_SPOKEN_ORDINAL_ONES[word], isOrdinal: true };
+  }
+  if (word in POLISH_SPOKEN_ORDINAL_TEENS) {
+    return { value: POLISH_SPOKEN_ORDINAL_TEENS[word], isOrdinal: true };
+  }
+  if (word in POLISH_SPOKEN_ORDINAL_TENS) {
+    return { value: POLISH_SPOKEN_ORDINAL_TENS[word], isOrdinal: true };
+  }
   return null;
 }
 
@@ -431,7 +738,7 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
     )
     .replace(/\b([a-z0-9-]+)\s+kropka\s+(pl|com|eu|org|net)\b/gi, '$1.$2');
 
-  // 2. Parse Polish spoken numbers into crisp Shorts digits + units (keeping small standalone words like "jeden błąd" natural)
+  // 2. Parse Polish spoken numbers & ordinal years into crisp Shorts digits + units (keeping small standalone words/ordinals like "jeden błąd", "w pierwszym kroku" natural)
   const rawTokens = text.split(' ').filter(Boolean);
   const out: string[] = [];
 
@@ -481,7 +788,9 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
 
     const firstVal = getPolishNumberWordValue(first.word);
     const startsWithMultiplier =
-      POLISH_THOUSAND_WORDS.has(first.word) || POLISH_MILLION_WORDS.has(first.word);
+      POLISH_THOUSAND_WORDS.has(first.word) ||
+      POLISH_MILLION_WORDS.has(first.word) ||
+      POLISH_TWO_THOUSAND_ORDINAL_WORDS.has(first.word);
 
     if (firstVal === null && !startsWithMultiplier) {
       out.push(rawTokens[i]);
@@ -496,6 +805,7 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
     let hasMultiplier = false;
     let hasHalf = false;
     let hasMillion = false;
+    let hasOrdinalWord = false;
     let lastTrail = '';
     let parseStoppedOnTrail = false;
 
@@ -528,13 +838,13 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
         let seenNonZero = false;
         while (k < rawTokens.length) {
           const dTok = cleanWord(k);
-          const dVal = getPolishNumberWordValue(dTok.word);
-          if (dVal === null) break;
-          if (dVal === 0 && !seenNonZero) {
+          const dParsed = getPolishNumberWordValue(dTok.word);
+          if (dParsed === null) break;
+          if (dParsed.value === 0 && !seenNonZero) {
             leadingZeros += '0';
           } else {
             seenNonZero = true;
-            decVal += dVal;
+            decVal += dParsed.value;
           }
           decTrail = dTok.trail;
           k += 1;
@@ -550,6 +860,18 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
           if (lastTrail) parseStoppedOnTrail = true;
           continue;
         }
+      }
+
+      if (POLISH_TWO_THOUSAND_ORDINAL_WORDS.has(cur.word)) {
+        total += currentGroup > 0 ? currentGroup * 2000 : 2000;
+        currentGroup = 0;
+        hasMultiplier = true;
+        hasOrdinalWord = true;
+        wordCount += 1;
+        lastTrail = cur.trail;
+        j += 1;
+        if (lastTrail) parseStoppedOnTrail = true;
+        continue;
       }
 
       if (POLISH_THOUSAND_WORDS.has(cur.word)) {
@@ -577,9 +899,10 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
         continue;
       }
 
-      const v = getPolishNumberWordValue(cur.word);
-      if (v !== null) {
-        currentGroup += v;
+      const parsed = getPolishNumberWordValue(cur.word);
+      if (parsed !== null) {
+        currentGroup += parsed.value;
+        if (parsed.isOrdinal) hasOrdinalWord = true;
         wordCount += 1;
         lastTrail = cur.trail;
         j += 1;
@@ -595,16 +918,19 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
     // Check trailing unit if no punctuation interrupted the number phrase
     let unitSuffix = '';
     let hasRelevantUnit = false;
+    let hasCurrencyOrPercentUnit = false;
     if (!lastTrail && j < rawTokens.length) {
       const nextTok = cleanWord(j);
       if (POLISH_PERCENT_WORDS.has(nextTok.word)) {
         unitSuffix = '%';
         hasRelevantUnit = true;
+        hasCurrencyOrPercentUnit = true;
         lastTrail = nextTok.trail;
         j += 1;
       } else if (POLISH_CURRENCY_WORDS.has(nextTok.word)) {
         unitSuffix = hasMillion ? '\u00A0mln\u00A0zł' : '\u00A0zł';
         hasRelevantUnit = true;
+        hasCurrencyOrPercentUnit = true;
         lastTrail = nextTok.trail;
         j += 1;
       } else if (POLISH_UNIT_AFTER_SMALL_NUMBER.has(nextTok.word)) {
@@ -614,12 +940,15 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
       unitSuffix = '\u00A0mln';
     }
 
-    const shouldConvert =
-      hasMultiplier ||
-      hasHalf ||
-      hasRelevantUnit ||
-      wordCount >= 2 ||
-      total >= 10;
+    // Keep small standalone Polish ordinals natural ("w pierwszym kroku", "drugiego dnia", "w trzecim banku"),
+    // while converting ordinal years & compound ordinals ("2026 roku", "2025", "dwudziestego szóstego").
+    const shouldConvert = hasOrdinalWord
+      ? total >= 100 || (total >= 20 && wordCount >= 2) || hasCurrencyOrPercentUnit
+      : hasMultiplier ||
+        hasHalf ||
+        hasRelevantUnit ||
+        wordCount >= 2 ||
+        total >= 10;
 
     if (!shouldConvert || wordCount === 0) {
       out.push(rawTokens[i]);

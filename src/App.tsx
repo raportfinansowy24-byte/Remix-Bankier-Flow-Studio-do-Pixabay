@@ -645,9 +645,12 @@ function StudioApp() {
           body: JSON.stringify({
             jobId,
             voice: 'Charon',
+            videoFormat: targetScript.hookAnalysis?.formatUsed,
+            hookFormula: targetScript.hookAnalysis?.formulaUsed,
             clips: targetScript.clips.map((c) => ({
               clipIndex: c.index,
               text: c.voiceoverPl,
+              role: c.role,
             })),
           }),
         });

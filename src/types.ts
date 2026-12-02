@@ -469,7 +469,7 @@ export const SCENE_COUNT_MODES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { id: 'auto', label: 'Auto 4–8 scen (AI)', hint: 'Dynamiczny montaż ~18–26 s' },
-  { id: '4-5', label: '4–5 scen (zwięźle)', hint: 'Więcej czasu na ujęcie' },
-  { id: '6-8', label: '6–8 scen (dynamika)', hint: 'Szybkie cięcia co ~2,5–3,5 s' },
+  { id: 'auto', label: 'Auto 4–8 scen (AI)', hint: 'Optymalnie ~18 s (min. 17 s, max. 26 s)' },
+  { id: '4-5', label: '4–5 scen (zwięźle)', hint: 'Optymalnie ~18 s · dłuższe ujęcia' },
+  { id: '6-8', label: '6–8 scen (dynamika)', hint: '18–26 s · szybkie cięcia co ~2,5 s' },
 ] as const;

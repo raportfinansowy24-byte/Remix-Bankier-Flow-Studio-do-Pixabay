@@ -426,6 +426,94 @@ async function refreshPexelsVideoUrlById(
   }
 }
 
+const HARD_BLOCKED_VISUAL_TERMS = [
+  'quran',
+  'koran',
+  'mosque',
+  'masjid',
+  'hijab',
+  'islam',
+  'muslim',
+  'prayer',
+  'praying',
+  'church',
+  'bible',
+  'temple',
+  'buddha',
+  'hindu',
+  'wedding',
+  'bride',
+  'pinterest',
+  'tiktok ui',
+  'instagram app',
+  'american flag',
+  'usa flag',
+  'us flag',
+  'school bus',
+  'yellow bus',
+  'halloween',
+  'christmas tree',
+];
+
+const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
+  hook: [
+    'counting euro banknotes hands',
+    'calculator financial bills desk',
+    'worried businessman laptop office',
+    'coins stack saving money',
+  ],
+  fact: [
+    'business analytics chart laptop',
+    'signing mortgage contract pen',
+    'bank card payment terminal',
+    'financial documents calculator desk',
+  ],
+  context: [
+    'modern office glass building',
+    'coins jar saving money',
+    'accountant paperwork calculator',
+    'european city business district',
+  ],
+  proof: [
+    'coins stack glass jar',
+    'house keys wooden table',
+    'euro cash counting desk',
+    'business graph screen closeup',
+  ],
+  payoff_cta: [
+    'person typing laptop dark office',
+    'happy couple house keys',
+    'businesswoman tablet modern office',
+    'counting money savings jar',
+  ],
+};
+
+function isCandidateVisuallyBlocked(candidate: StockCandidate, scriptTitle = ''): boolean {
+  const haystack = `${candidate.tags} ${candidate.pageUrl} ${candidate.queryUsed}`.toLowerCase();
+  const titleLower = scriptTitle.toLowerCase();
+  for (const term of HARD_BLOCKED_VISUAL_TERMS) {
+    // Only allow if the news topic itself explicitly discusses it (never true for pinterest/school bus/flags in PL finance)
+    if (haystack.includes(term) && !titleLower.includes(term)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeStockQueryText(rawQuery: string): string {
+  const q = rawQuery.replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (!q) return '';
+  const lower = q.toLowerCase();
+  // Anchor ambiguous single-word traps to finance context
+  if (lower === 'reading' || lower === 'book' || lower === 'council' || lower === 'meeting') {
+    return `${q} finance office`;
+  }
+  if (lower === 'phone screen' || lower === 'smartphone screen') {
+    return 'business analytics chart laptop';
+  }
+  return q.slice(0, 95);
+}
+
 function scoreCandidateDeterministic(
   candidate: StockCandidate,
   scene: StockSceneClip,
@@ -449,6 +537,11 @@ function scoreCandidateDeterministic(
     score += 8;
   }
 
+  // Hard penalty if blocked terms slipped into tags
+  if (isCandidateVisuallyBlocked(candidate)) {
+    score -= 1000;
+  }
+
   // Negative exclusions check against tags
   const lowerTags = candidate.tags.toLowerCase();
   for (const neg of scene.negativeExclusions ?? []) {
@@ -464,10 +557,12 @@ async function gatherSceneCandidates(
   scene: StockSceneClip,
   keys: { pixabayKey: string; pexelsKey: string },
   warnings: string[],
+  scriptTitle = '',
 ): Promise<StockCandidate[]> {
   const byKey = new Map<string, StockCandidate>();
   const addCandidates = (list: StockCandidate[]) => {
     for (const c of list) {
+      if (isCandidateVisuallyBlocked(c, scriptTitle)) continue;
       const existing = byKey.get(c.candidateKey);
       if (!existing || c.queryTierScore > existing.queryTierScore) {
         byKey.set(c.candidateKey, c);
@@ -476,10 +571,10 @@ async function gatherSceneCandidates(
   };
 
   const queries = [
-    { q: scene.stockSearchQueries?.specific || '', tier: 3 },
-    { q: scene.stockSearchQueries?.metaphor || '', tier: 2 },
-    { q: scene.stockSearchQueries?.broad || '', tier: 1 },
-  ].filter((item) => item.q.trim().length > 0);
+    { q: sanitizeStockQueryText(scene.stockSearchQueries?.specific || ''), tier: 3 },
+    { q: sanitizeStockQueryText(scene.stockSearchQueries?.metaphor || ''), tier: 2 },
+    { q: sanitizeStockQueryText(scene.stockSearchQueries?.broad || ''), tier: 1 },
+  ].filter((item) => item.q.length > 0);
 
   // 1. Primary: Pixabay Videos API (strict vertical)
   if (keys.pixabayKey) {
@@ -537,7 +632,34 @@ async function gatherSceneCandidates(
     }
   }
 
-  // 3. Emergency 3rd-tier fallback: Pexels popular vertical Full HD
+  // 3. Emergency 3rd-tier fallback: safe finance queries on Pexels/Pixabay before generic popular
+  if (byKey.size === 0) {
+    const safeList = SAFE_FINANCE_FALLBACK_QUERIES[scene.role] ?? SAFE_FINANCE_FALLBACK_QUERIES.fact;
+    for (const safeQ of safeList.slice(0, 2)) {
+      if (keys.pexelsKey) {
+        try {
+          addCandidates(
+            await searchPexelsVideos({
+              query: safeQ,
+              locale: 'en-US',
+              apiKey: keys.pexelsKey,
+              queryTierScore: 2,
+            }),
+          );
+        } catch {
+          // Ignore
+        }
+      }
+      if (keys.pixabayKey && byKey.size < 3) {
+        try {
+          addCandidates(await searchPixabayVideos(safeQ, keys.pixabayKey, 2));
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }
+
   if (byKey.size === 0 && keys.pexelsKey) {
     try {
       const popular = await fetchPexelsPopularPortraitFallback(keys.pexelsKey);
@@ -549,6 +671,69 @@ async function gatherSceneCandidates(
 
   return [...byKey.values()].sort(
     (a, b) => scoreCandidateDeterministic(b, scene) - scoreCandidateDeterministic(a, scene),
+  );
+}
+
+async function gatherSafeFinanceFallbackCandidates(params: {
+  scene: StockSceneClip;
+  keys: { pixabayKey: string; pexelsKey: string };
+  excludedKeys: Set<string>;
+  scriptTitle: string;
+}): Promise<StockCandidate[]> {
+  const byKey = new Map<string, StockCandidate>();
+  const roleQueries =
+    SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
+    SAFE_FINANCE_FALLBACK_QUERIES.fact;
+  const fallbackPool = [
+    ...roleQueries,
+    'euro banknotes cash counting',
+    'calculator bills finance',
+    'coins savings jar',
+    'business laptop analytics',
+  ];
+  const uniqueQueries = [...new Set(fallbackPool)];
+
+  const addClean = (list: StockCandidate[]) => {
+    for (const c of list) {
+      if (params.excludedKeys.has(c.candidateKey)) continue;
+      if (isCandidateVisuallyBlocked(c, params.scriptTitle)) continue;
+      if (!isStrictFullHdPortrait(c.width, c.height)) continue;
+      const existing = byKey.get(c.candidateKey);
+      if (!existing || c.queryTierScore > existing.queryTierScore) {
+        byKey.set(c.candidateKey, c);
+      }
+    }
+  };
+
+  for (const q of uniqueQueries) {
+    if (params.keys.pexelsKey) {
+      try {
+        addClean(
+          await searchPexelsVideos({
+            query: q,
+            locale: 'en-US',
+            apiKey: params.keys.pexelsKey,
+            queryTierScore: 2.8,
+          }),
+        );
+      } catch {
+        // Ignore single fallback query failure
+      }
+    }
+    if (params.keys.pixabayKey && byKey.size < 6) {
+      try {
+        addClean(await searchPixabayVideos(q, params.keys.pixabayKey, 2.6));
+      } catch {
+        // Ignore single fallback query failure
+      }
+    }
+    if (byKey.size >= 8) break;
+  }
+
+  return [...byKey.values()].sort(
+    (a, b) =>
+      scoreCandidateDeterministic(b, params.scene) -
+      scoreCandidateDeterministic(a, params.scene),
   );
 }
 
@@ -565,18 +750,30 @@ async function fetchThumbnailBase64(url: string): Promise<string | null> {
   }
 }
 
+interface RerankScenePick {
+  candidateKey: string;
+  reason: string;
+  relevanceScore: number;
+  rejectAllInScene: boolean;
+  rejectedReason?: string;
+}
+
 async function rerankStockCandidatesWithGemini(params: {
   script: GeneratedScript;
+  scenesToEvaluate: StockSceneClip[];
   sceneCandidates: Map<number, StockCandidate[]>;
+  reservedKeys?: Set<string>;
 }): Promise<{
-  picks: Map<number, { candidateKey: string; reason: string }>;
+  picks: Map<number, RerankScenePick>;
   failoverNotice?: FailoverNotice;
 }> {
   const topPerScene = new Map<number, StockCandidate[]>();
   const uniqueThumbCandidates = new Map<string, StockCandidate>();
 
-  for (const scene of params.script.clips) {
-    const pool = params.sceneCandidates.get(scene.index) ?? [];
+  for (const scene of params.scenesToEvaluate) {
+    const pool = (params.sceneCandidates.get(scene.index) ?? []).filter(
+      (c) => !params.reservedKeys?.has(c.candidateKey),
+    );
     const top = pool.slice(0, 4);
     topPerScene.set(scene.index, top);
     for (const c of top) {
@@ -600,7 +797,7 @@ async function rerankStockCandidatesWithGemini(params: {
     { text: string } | { inlineData: { mimeType: string; data: string } }
   > = [];
 
-  const sceneSummaryText = params.script.clips
+  const sceneSummaryText = params.scenesToEvaluate
     .map((scene) => {
       const candidates = topPerScene.get(scene.index) ?? [];
       const candText = candidates
@@ -613,23 +810,35 @@ async function rerankStockCandidatesWithGemini(params: {
 - Lektor PL: "${scene.voiceoverPl}"
 - Napis na ekranie: "${scene.onScreenText}"
 - Kryterium wizualne: ${scene.visualCriteriaPl}
-- Wykluczenia (ODRZUCAJ!): ${(scene.negativeExclusions ?? []).join(', ') || 'brak obcych napisów i ekranów'}
+- Wykluczenia (ODRZUCAJ!): ${(scene.negativeExclusions ?? []).join(', ') || 'brak obcych napisów, aplikacji, flag USA i scen religijnych'}
 - Kandydaci:\n${candText || '  (brak kandydatów)'}`;
     })
     .join('\n\n');
 
+  const reservedNote =
+    params.reservedKeys && params.reservedKeys.size > 0
+      ? `\nUWAGA: Następujące candidateKey są już użyte w innych scenach i są ZABRONIONE: ${[...params.reservedKeys].join(', ')}.`
+      : '';
+
   parts.push({
-    text: `Jesteś reżyserem montażu pionowych filmów 9:16 dla polskiego portalu raport-finansowy24.pl.
-Masz dobrać NAJLEPSZY 1 klip stockowy dla KAŻDEJ sceny (1..${params.script.clips.length}) na podstawie realnych klatek podglądowych załączonych poniżej oraz wymagań sceny.
+    text: `Jesteś bezkompromisowym reżyserem montażu i kontrolerem jakości wizualnej (QA) pionowych filmów 9:16 dla polskiego portalu finansowego raport-finansowy24.pl.
+Masz ocenić miniatury kandydatów dla podanych scen (${params.scenesToEvaluate.map((s) => s.index).join(', ')}) i dobrać NAJLEPSZY klip — ALBO ODRZUCIĆ wszystkich kandydatów danej sceny, jeśli żaden nie pasuje!
 
-Tytuł filmu: "${params.script.scriptTitle}"
+Tytuł filmu: "${params.script.scriptTitle}"${reservedNote}
 
-ZASADY DOBORU (KRYTYCZNE):
+ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
 1. ZERO POWTÓRZEŃ: Każda scena MUSI otrzymać INNY "candidateKey"! Nigdy nie przypisuj tego samego klipu do dwóch różnych scen.
-2. ZGODNOŚĆ Z KRYTERIAMI I WYKLUCZENIAMI: Odrzucaj miniatury z obcym angielskim tekstem w kadrze, znakami wodnymi, dolarami USD (chyba że temat dotyczy USD) albo ujęcia całkowicie sprzeczne z treścią sceny.
-3. RÓŻNORODNOŚĆ WIZUALNA: Dbaj o dynamikę montażu między kolejnymi scenami (zmiana planu: zbliżenie / osoba / ujęcie finansowe / architektura).
+2. TWARDE ODRZUCENIE OFF-TOPIC (ustaw "rejectAllInScene": true oraz "relevanceScore" <= 4, jeśli WSZYSCY kandydaci danej sceny mają którąkolwiek z tych wad):
+   - Sceny religijne lub kulturowo niepowiązane z finansami (np. modlitwa, czytanie Koranu/Biblii, meczet, kościół) przy temacie gospodarki/banków/stóp %.
+   - Ekrany smartfonów/tabletów z wyraźnym obcym interfejsem aplikacji lub angielskim tekstem niezwiązanym z finansami (np. Pinterest, sklepy, zagraniczne social media).
+   - Wyraźne flagi USA, żółte amerykańskie autobusy szkolne albo symbole typowo amerykańskie (chyba że temat dotyczy bezpośrednio USA/USD).
+   - Ujęcia całkowicie oderwane od finansów, nieruchomości, pracy biurowej, cen lub oszczędności (np. plaża, gotowanie, ślub, sport).
+3. SKALA DOPASOWANIA ("relevanceScore" 1–10):
+   - 8–10: Idealne lub bardzo mocne ujęcie finansowe/biznesowe/życiowe spójne z tekstem lektora.
+   - 6–7: Akceptowalne, neutralne ujęcie biurowe/miejskie/finansowe bez błędów.
+   - 1–5: Nietrafione lub niezgodne z wykluczeniami — system automatycznie odrzuci i dopyta bezpieczne frazy finansowe!
 4. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru.
-5. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny. W polu "matchConfidenceReasonPl" podaj 1 krótkie zdanie po polsku wyjaśniające wybór.
+5. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
 
 ${sceneSummaryText}
 
@@ -661,9 +870,18 @@ Poniżej znajdują się miniatury JPEG kandydatów oznaczone ich dokładnym "can
           properties: {
             clipIndex: { type: Type.INTEGER },
             candidateKey: { type: Type.STRING },
+            relevanceScore: { type: Type.INTEGER },
+            rejectAllInScene: { type: Type.BOOLEAN },
+            rejectedReasonPl: { type: Type.STRING },
             matchConfidenceReasonPl: { type: Type.STRING },
           },
-          required: ['clipIndex', 'candidateKey', 'matchConfidenceReasonPl'],
+          required: [
+            'clipIndex',
+            'candidateKey',
+            'relevanceScore',
+            'rejectAllInScene',
+            'matchConfidenceReasonPl',
+          ],
         },
       },
     },
@@ -671,7 +889,7 @@ Poniżej znajdują się miniatury JPEG kandydatów oznaczone ich dokładnym "can
   };
 
   const res = await runWithGeminiFailover(
-    `Reranking wizualny ${params.script.clips.length} scen stockowych (Pixabay/Pexels)`,
+    `Reranking i weryfikacja wizualna ${params.scenesToEvaluate.length} scen stockowych (Pixabay/Pexels)`,
     (ai) =>
       ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -682,7 +900,7 @@ Poniżej znajdują się miniatury JPEG kandydatów oznaczone ich dokładnym "can
           responseSchema: rerankSchema,
         },
       }),
-    { timeoutMs: 25_000 },
+    { timeoutMs: 40_000 },
   );
 
   const raw = (res.data.text ?? '').trim()
@@ -693,22 +911,40 @@ Poniżej znajdują się miniatury JPEG kandydatów oznaczone ich dokładnym "can
     selections?: Array<{
       clipIndex?: number;
       candidateKey?: string;
+      relevanceScore?: number;
+      rejectAllInScene?: boolean;
+      rejectedReasonPl?: string;
       matchConfidenceReasonPl?: string;
     }>;
   };
 
-  const picks = new Map<number, { candidateKey: string; reason: string }>();
-  const usedKeys = new Set<string>();
+  const picks = new Map<number, RerankScenePick>();
+  const usedKeys = new Set<string>(params.reservedKeys ?? []);
 
   for (const sel of parsed.selections ?? []) {
     const idx = Number(sel.clipIndex);
+    if (!Number.isFinite(idx)) continue;
+    const relevanceScore = Math.max(1, Math.min(10, Number(sel.relevanceScore) || 5));
+    const rejectAllInScene = Boolean(sel.rejectAllInScene) || relevanceScore < 6;
     const key = String(sel.candidateKey || '').trim();
-    if (!Number.isFinite(idx) || !key || usedKeys.has(key)) continue;
-    const pool = params.sceneCandidates.get(idx) ?? [];
-    if (!pool.some((c) => c.candidateKey === key)) continue;
-    usedKeys.add(key);
+    const pool = topPerScene.get(idx) ?? params.sceneCandidates.get(idx) ?? [];
+    const validKey =
+      !rejectAllInScene &&
+      key &&
+      !usedKeys.has(key) &&
+      pool.some((c) => c.candidateKey === key)
+        ? key
+        : '';
+
+    if (validKey) {
+      usedKeys.add(validKey);
+    }
+
     picks.set(idx, {
-      candidateKey: key,
+      candidateKey: validKey,
+      relevanceScore,
+      rejectAllInScene: rejectAllInScene || !validKey,
+      rejectedReason: String(sel.rejectedReasonPl || '').trim() || undefined,
       reason:
         String(sel.matchConfidenceReasonPl || '').trim() ||
         'Dopasowane wizualnie przez AI do treści i dynamiki sceny.',
@@ -807,7 +1043,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
 
   await Promise.all(
     scenes.map(async (scene) => {
-      const list = await gatherSceneCandidates(scene, keys, warnings);
+      const list = await gatherSceneCandidates(scene, keys, warnings, params.script.scriptTitle);
       sceneCandidates.set(scene.index, list);
     }),
   );
@@ -820,20 +1056,119 @@ export async function autoMatchAndDownloadStockForScript(params: {
     );
   }
 
-  // Rerank across all scenes in one multimodal Gemini 4 pass
-  let aiPicks = new Map<number, { candidateKey: string; reason: string }>();
+  // Pass 1: Rerank & visually verify across all scenes in one multimodal Gemini 4 pass
+  let aiPicks = new Map<number, RerankScenePick>();
   let failoverNotice: FailoverNotice | undefined;
+  let rerankerSucceeded = false;
   try {
     const rerank = await rerankStockCandidatesWithGemini({
       script: { ...params.script, clips: scenes },
+      scenesToEvaluate: scenes,
       sceneCandidates,
     });
     aiPicks = rerank.picks;
     failoverNotice = rerank.failoverNotice;
+    rerankerSucceeded = true;
   } catch (err) {
     warnings.push(
       `Dobór oparto na punktacji technicznej (${err instanceof Error ? err.message.slice(0, 90) : 'limit rerankera AI'}).`,
     );
+  }
+
+  // Pass 2: Automatically reject off-topic scenes flagged by AI and re-query safe finance phrases
+  if (rerankerSucceeded) {
+    const rejectedScenes = scenes.filter((scene) => {
+      const pick = aiPicks.get(scene.index);
+      return !pick || pick.rejectAllInScene || pick.relevanceScore < 6 || !pick.candidateKey;
+    });
+
+    if (rejectedScenes.length > 0) {
+      const acceptedKeys = new Set<string>();
+      for (const scene of scenes) {
+        const pick = aiPicks.get(scene.index);
+        if (pick && !pick.rejectAllInScene && pick.relevanceScore >= 6 && pick.candidateKey) {
+          acceptedKeys.add(pick.candidateKey);
+        }
+      }
+
+      const rejectedOldTopKeys = new Set<string>(acceptedKeys);
+      for (const rejScene of rejectedScenes) {
+        for (const oldCand of (sceneCandidates.get(rejScene.index) ?? []).slice(0, 4)) {
+          rejectedOldTopKeys.add(oldCand.candidateKey);
+        }
+      }
+
+      const recoveredScenes: StockSceneClip[] = [];
+      await Promise.all(
+        rejectedScenes.map(async (rejScene) => {
+          const safeList = await gatherSafeFinanceFallbackCandidates({
+            scene: rejScene,
+            keys,
+            excludedKeys: rejectedOldTopKeys,
+            scriptTitle: params.script.scriptTitle,
+          });
+          if (safeList.length > 0) {
+            sceneCandidates.set(rejScene.index, safeList);
+            recoveredScenes.push(rejScene);
+          }
+        }),
+      );
+
+      if (recoveredScenes.length > 0) {
+        try {
+          const pass2 = await rerankStockCandidatesWithGemini({
+            script: { ...params.script, clips: scenes },
+            scenesToEvaluate: recoveredScenes,
+            sceneCandidates,
+            reservedKeys: acceptedKeys,
+          });
+          if (pass2.failoverNotice) failoverNotice = pass2.failoverNotice;
+
+          for (const rejScene of recoveredScenes) {
+            const p2Pick = pass2.picks.get(rejScene.index);
+            if (p2Pick && p2Pick.candidateKey) {
+              aiPicks.set(rejScene.index, {
+                ...p2Pick,
+                reason: `${p2Pick.reason} (po odrzuceniu nietrafionego klipu i ponownym doborze finansowym)`,
+              });
+            } else {
+              const bestSafe = (sceneCandidates.get(rejScene.index) ?? []).find(
+                (c) => !acceptedKeys.has(c.candidateKey),
+              );
+              if (bestSafe) {
+                acceptedKeys.add(bestSafe.candidateKey);
+                aiPicks.set(rejScene.index, {
+                  candidateKey: bestSafe.candidateKey,
+                  relevanceScore: 7,
+                  rejectAllInScene: false,
+                  reason: `Bezpieczny klip finansowy (${bestSafe.provider === 'pexels' ? 'Pexels' : 'Pixabay'}: „${bestSafe.queryUsed}”) dobrany automatycznie po odrzuceniu nietrafionej sceny.`,
+                });
+              }
+            }
+          }
+        } catch {
+          // Even if Pass 2 rerank times out, use the clean finance fallback pool
+          for (const rejScene of recoveredScenes) {
+            const bestSafe = (sceneCandidates.get(rejScene.index) ?? []).find(
+              (c) => !acceptedKeys.has(c.candidateKey),
+            );
+            if (bestSafe) {
+              acceptedKeys.add(bestSafe.candidateKey);
+              aiPicks.set(rejScene.index, {
+                candidateKey: bestSafe.candidateKey,
+                relevanceScore: 7,
+                rejectAllInScene: false,
+                reason: `Bezpieczny klip finansowy („${bestSafe.queryUsed}”) dobrany po odrzuceniu nietrafionej sceny.`,
+              });
+            }
+          }
+        }
+      }
+
+      warnings.push(
+        `AI odrzuciło nietrafione ujęcia w scenach: ${rejectedScenes.map((s) => s.index).join(', ')} i automatycznie dopytało bezpieczne frazy finansowe z Pexels/Pixabay.`,
+      );
+    }
   }
 
   // Resolve unique ordered candidates per scene (avoid duplicates across scenes)
@@ -846,7 +1181,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
     const pick = aiPicks.get(scene.index);
     const ranked: StockCandidate[] = [];
 
-    if (pick) {
+    if (pick?.candidateKey) {
       const pickedCand = scenePool.find((c) => c.candidateKey === pick.candidateKey);
       if (pickedCand && !usedCandidateKeys.has(pickedCand.candidateKey)) {
         ranked.push(pickedCand);
