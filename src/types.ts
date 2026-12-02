@@ -1,0 +1,475 @@
+export type BankierCategory =
+  | 'wiadomosci'
+  | 'gielda'
+  | 'finanse'
+  | 'waluty'
+  | 'firma';
+
+export type HookFormula =
+  | 'auto'
+  | 'contrarian'
+  | 'mistake_warning'
+  | 'list_tease';
+
+export type VideoFormat =
+  | 'auto'
+  | 'edukacja_rozrywka'
+  | 'ostrzezenie_przed_bledem'
+  | 'ranking_porownanie'
+  | 'przed_po'
+  | 'obalanie_mitu';
+
+export type SceneCountMode = 'auto' | '4-5' | '6-8';
+
+export type StockSceneRole =
+  | 'hook'
+  | 'fact'
+  | 'proof'
+  | 'context'
+  | 'payoff_cta';
+
+export type OfferIntegrationMode =
+  | 'bridge_and_comment'
+  | 'comment_only'
+  | 'none';
+
+export type OfferCategory =
+  | 'kredyt-gotowkowy'
+  | 'kredyt-hipoteczny'
+  | 'kredyt-konsolidacyjny'
+  | 'konto-osobiste'
+  | 'lokata-oszczednosci'
+  | 'konto-firmowe'
+  | 'karta-kredytowa'
+  | 'pozyczka-pozabankowa';
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  link: string;
+  summary: string;
+  category: BankierCategory | 'custom';
+  publishedAt: string;
+  source: 'bankier-rss' | 'google-search' | 'manual';
+  viralScore?: number;
+  viralReason?: string;
+}
+
+export interface AffiliateLinkMetrics {
+  clicks: number;
+  impressions: number;
+  scriptUses: number;
+  ctrPercent: number;
+  dataSource: 'tracked' | 'estimated';
+  lastEventAt?: string;
+}
+
+export interface AffiliateOffer {
+  id: string;
+  title: string;
+  category: OfferCategory;
+  categoryLabel: string;
+  partnerDomain: string;
+  targetUrl: string;
+  keyBenefit: string;
+  newsKeywords: string[];
+  lastSyncedAt: string;
+  sourceType: 'live-product' | 'live-scraped' | 'portal-category' | 'custom';
+  enabled: boolean;
+  logoUrl?: string;
+  rrsoPercent?: number;
+  bonusPln?: number;
+  isPromoted?: boolean;
+  highlights?: string[];
+  affiliateMetrics?: AffiliateLinkMetrics;
+}
+
+export interface OfferCatalogState {
+  portalUrl: string;
+  offers: AffiliateOffer[];
+  lastSyncedAt: string;
+  nextSyncAt: string;
+  syncStatus: 'ok' | 'partial' | 'error';
+  syncMessage: string;
+  liveExtractedCount: number;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface StockSearchQueries {
+  specific: string;
+  metaphor: string;
+  broad: string;
+  polishQuery?: string;
+}
+
+export interface StockSceneClip {
+  index: number;
+  startSec: number;
+  endSec: number;
+  targetDurationSec: number;
+  role: StockSceneRole;
+  roleLabel: string;
+  visualCriteriaPl: string;
+  negativeExclusions: string[];
+  stockSearchQueries: StockSearchQueries;
+  onScreenText: string;
+  voiceoverPl: string;
+  estimatedSpeechSec: number;
+}
+
+export interface MatchedStockVideoClip {
+  clipIndex: number;
+  provider: 'pixabay' | 'pexels';
+  providerVideoId: string;
+  pageUrl: string;
+  downloadUrl: string;
+  previewImageUrl: string;
+  localFilename: string;
+  localPreviewUrl: string;
+  width: number;
+  height: number;
+  durationSec: number;
+  fileSizeBytes: number;
+  authorName: string;
+  queryUsed: string;
+  matchConfidenceReason: string;
+}
+
+export interface StockMatchState {
+  status: 'idle' | 'matching' | 'ready' | 'error';
+  jobId?: string;
+  clips: MatchedStockVideoClip[];
+  warnings: string[];
+  missingKeys?: Array<'PIXABAY_API_KEY' | 'PEXELS_API_KEY'>;
+  error?: string;
+  bundleDownloadUrl?: string;
+}
+
+export interface MatchedOfferResult {
+  offerId: string;
+  title: string;
+  categoryLabel: string;
+  targetUrl: string;
+  relevanceScore: number;
+  relevanceReason: string;
+  clip3BridgeLine: string;
+  pinnedCommentText: string;
+  logoUrl?: string;
+  highlights?: string[];
+}
+
+export interface FailoverNotice {
+  switchedFromLabel: string;
+  activeKeyLabel: string;
+  reason: string;
+  contextSummary: string;
+  switchedAt: string;
+}
+
+export interface GeminiKeyQuotaSlotStatus {
+  index: number;
+  envName: string;
+  label: string;
+  usedInWindow: number;
+  maxRpm: number;
+  status: 'ready' | 'throttled' | 'cooldown';
+  windowResetInSec: number;
+  cooldownRemainingSec: number;
+  nextResetSec: number;
+  lastError?: string;
+  searchStatus?: 'ready' | 'cooldown';
+  searchCooldownRemainingSec?: number;
+  searchLastError?: string;
+}
+
+export interface GeminiQuotaStatusResponse {
+  activeKeysCount: number;
+  totalKeysCount: number;
+  usedInWindowTotal: number;
+  capacityTotal: number;
+  queuedCount: number;
+  isQueueRunning: boolean;
+  windowSec: number;
+  nextResetSec: number;
+  keys: GeminiKeyQuotaSlotStatus[];
+  serverTimeIso: string;
+}
+
+export interface AutomationPack12 {
+  seoKeywords: string[];
+  endScreenAndCards: {
+    cardHookText: string;
+    endScreenCta: string;
+    pinnedComment: string;
+  };
+  thumbnailConcept: {
+    visualMotif: string;
+    overlayWords: string;
+    contrastStyleNote: string;
+  };
+  blogPostOutline: {
+    seoTitle: string;
+    metaDescription: string;
+    h2Sections: string[];
+    shortDraftPl: string;
+    ctaUrl: string;
+  };
+  playlistRecommendation: {
+    playlistTitle: string;
+    playlistDescription: string;
+  };
+  creatorCollabIdea: {
+    partnerNiche: string;
+    formatLabel: string;
+    conceptSummary: string;
+  };
+  communityPrompt: {
+    pinnedQuestion: string;
+    pollOptions: string[];
+  };
+  consistencyBatchPlan: {
+    batchVariants: string[];
+    automationNextStep: string;
+  };
+}
+
+export interface GeneratedScript {
+  scriptTitle: string;
+  totalDurationSec: number;
+  hookAnalysis: {
+    formulaUsed: Exclude<HookFormula, 'auto'>;
+    formulaLabel: string;
+    formatUsed: Exclude<VideoFormat, 'auto'>;
+    formatLabel: string;
+    hookText: string;
+    wordCount: number;
+    hasConcreteNumber: boolean;
+    triggersUsed: string[];
+    viralComplianceNote: string;
+    hookAlternatives?: Array<{
+      angleLabel: string;
+      hookText: string;
+      voiceoverOpening: string;
+      wordCount: number;
+    }>;
+  };
+  matchedOffer: MatchedOfferResult | null;
+  sceneContinuity?: {
+    environmentAnchor: string;
+    subjectAndWardrobe: string;
+    lightingAndColor: string;
+    cameraStyle: string;
+  };
+  clips: StockSceneClip[];
+  ctaAlternatives?: Array<{
+    angleLabel: string;
+    ctaOnScreenText: string;
+    ctaVoiceoverPl: string;
+    clip3BridgeLine: string;
+  }>;
+  fullVoiceoverPl: string;
+  socialMeta: {
+    tiktok: { caption: string; hashtags: string[] };
+    youtubeShorts: { title: string; caption: string; hashtags: string[] };
+    instagramReels: { caption: string; hashtags: string[] };
+  };
+  automationPack?: AutomationPack12;
+  groundingSources: GroundingSource[];
+  groundedFactsSummary: string;
+  failoverNotice?: FailoverNotice;
+}
+
+export interface VisualAsset {
+  id: string;
+  url: string;
+  previewUrl: string;
+  mediaType: 'image' | 'video';
+  sourceKind: 'offer_page' | 'bankier_article' | 'press_search' | 'local_upload';
+  title: string;
+  domain: string;
+  aspectRatio?: '9:16';
+  widthHint?: number;
+  heightHint?: number;
+  assignedClip: number | 'auto';
+  selected: boolean;
+}
+
+export interface SelectedVisualAssetInput {
+  title: string;
+  mediaType: 'image' | 'video';
+  sourceKind: 'offer_page' | 'bankier_article' | 'press_search' | 'local_upload';
+  url: string;
+  assignedClip: number | 'auto';
+}
+
+export interface SavedScriptEntry {
+  id: string;
+  createdAt: string;
+  articleTitle: string;
+  articleUrl?: string;
+  script: GeneratedScript;
+  attachedAssets: VisualAsset[];
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  driveRootFolderUrl?: string;
+  driveScriptUrl?: string;
+  driveUploadedImages?: Array<{ name: string; fileId: string; webViewLink?: string }>;
+  notebookId?: string;
+  notebookUrl?: string;
+  notebookTitle?: string;
+  notebookSyncedAt?: string;
+  notebookSourceCount?: number;
+  notebookFallbackDocUrl?: string;
+  stockJobId?: string;
+  matchedStockClips?: MatchedStockVideoClip[];
+  stockBundleDownloadUrl?: string;
+  ttsResult?: GeneratedTtsResult;
+  assembledVideo?: AssembledVideoResult;
+}
+
+export interface ScriptGenerationRequest {
+  articleTitle: string;
+  articleText: string;
+  articleUrl?: string;
+  articleCategory?: string;
+  hookFormula: HookFormula;
+  videoFormat: VideoFormat;
+  sceneCountMode: SceneCountMode;
+  offerMode: OfferIntegrationMode;
+  lockedOfferId?: string;
+  useSearchGrounding: boolean;
+  selectedAssets?: SelectedVisualAssetInput[];
+  systemPromptDirective?: string;
+}
+
+export type GeminiTtsVoice = 'Charon' | 'Kore' | 'Puck' | 'Fenrir' | 'Zephyr';
+
+export interface GeneratedTtsClipAudio {
+  clipIndex: number;
+  filename: string;
+  audioUrl: string;
+  durationSec: number;
+  text: string;
+}
+
+export interface GeneratedTtsResult {
+  jobId: string;
+  voice: GeminiTtsVoice;
+  clips: GeneratedTtsClipAudio[];
+  fullAudioUrl: string;
+  totalDurationSec: number;
+  isOneTake?: boolean;
+  splitMode?: 'silence' | 'proportional' | 'single';
+  failoverNotice?: FailoverNotice;
+}
+
+export interface ScriptTtsState {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  result?: GeneratedTtsResult;
+  error?: string;
+  isStale?: boolean;
+}
+
+export type VideoAssemblyQaStatus = 'pass' | 'review' | 'blocked';
+
+export interface VideoAssemblyQaReport {
+  status: VideoAssemblyQaStatus;
+  warnings: string[];
+  errors: string[];
+  checks: {
+    resolutionOk: boolean;
+    durationOk: boolean;
+    audioPresent: boolean;
+    audioLevelOk: boolean;
+    noBlackFrames: boolean;
+    noDuplicateSentences: boolean;
+    wordBudgetOk: boolean;
+    audioVideoSynced?: boolean;
+    noFreezeFrames?: boolean;
+  };
+  checkedAt: string;
+}
+
+export interface AssembledVideoResult {
+  jobId: string;
+  filename: string;
+  videoUrl: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  width: number;
+  height: number;
+  clipCount: number;
+  hasVoiceover: boolean;
+  hasCaptions: boolean;
+  renderedAt: string;
+  qaReport?: VideoAssemblyQaReport;
+}
+
+export const BANKIER_CATEGORIES: ReadonlyArray<{
+  id: BankierCategory;
+  label: string;
+  rssUrl: string;
+}> = [
+  {
+    id: 'wiadomosci',
+    label: 'Wiadomości',
+    rssUrl: 'https://www.bankier.pl/rss/wiadomosci.xml',
+  },
+  {
+    id: 'finanse',
+    label: 'Finanse osobiste',
+    rssUrl: 'https://www.bankier.pl/rss/finanse.xml',
+  },
+  {
+    id: 'gielda',
+    label: 'Giełda',
+    rssUrl: 'https://www.bankier.pl/rss/gielda.xml',
+  },
+  {
+    id: 'waluty',
+    label: 'Waluty',
+    rssUrl: 'https://www.bankier.pl/rss/waluty.xml',
+  },
+  {
+    id: 'firma',
+    label: 'Firma',
+    rssUrl: 'https://www.bankier.pl/rss/firma.xml',
+  },
+] as const;
+
+export const HOOK_FORMULAS: ReadonlyArray<{
+  id: HookFormula;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'auto', label: 'Automatyczny dobór (AI)', hint: 'Dobierz najskuteczniejszy typ do newsa' },
+  { id: 'contrarian', label: 'Contrarian Claim', hint: 'Przeciwstawne twierdzenie łamiące schemat' },
+  { id: 'mistake_warning', label: 'Mistake Warning', hint: 'Ostrzeżenie przed stratą ("Stop!")' },
+  { id: 'list_tease', label: 'List Tease / Ranking', hint: 'Zapowiedź listy lub rankingu (#1)' },
+] as const;
+
+export const VIDEO_FORMATS: ReadonlyArray<{
+  id: VideoFormat;
+  label: string;
+}> = [
+  { id: 'auto', label: 'Automatyczny format (AI)' },
+  { id: 'edukacja_rozrywka', label: 'Edukacja + rozrywka' },
+  { id: 'ostrzezenie_przed_bledem', label: 'Ostrzeżenie przed błędem' },
+  { id: 'ranking_porownanie', label: 'Ranking / porównanie' },
+  { id: 'przed_po', label: 'Przed / po (transformacja)' },
+  { id: 'obalanie_mitu', label: 'Obalanie mitu' },
+] as const;
+
+export const SCENE_COUNT_MODES: ReadonlyArray<{
+  id: SceneCountMode;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'auto', label: 'Auto 4–8 scen (AI)', hint: 'Dynamiczny montaż ~18–26 s' },
+  { id: '4-5', label: '4–5 scen (zwięźle)', hint: 'Więcej czasu na ujęcie' },
+  { id: '6-8', label: '6–8 scen (dynamika)', hint: 'Szybkie cięcia co ~2,5–3,5 s' },
+] as const;

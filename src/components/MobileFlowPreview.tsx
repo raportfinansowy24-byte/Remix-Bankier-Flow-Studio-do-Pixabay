@@ -1,0 +1,484 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Download,
+  Eye,
+  Film,
+  Loader2,
+  RefreshCw,
+  Smartphone,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  type AssembledVideoResult,
+  type GeneratedScript,
+  type MatchedStockVideoClip,
+  type ScriptTtsState,
+  type StockMatchState,
+} from '../types.ts';
+import { downloadFileViaBlob } from '../utils/blobDownload.ts';
+
+interface MobileFlowPreviewProps {
+  script: GeneratedScript | null;
+  scriptEntryId?: string | null;
+  activeClipIndex: number;
+  onSelectClip: (index: number) => void;
+  matchedOfferTitle?: string | null;
+  assembledVideo?: AssembledVideoResult | null;
+  assembling?: boolean;
+  assembleError?: string | null;
+  ttsStatus?: ScriptTtsState['status'];
+  stockStatus?: StockMatchState['status'];
+  onAssembleVideo?: () => void;
+  matchedStockClips?: MatchedStockVideoClip[];
+}
+
+function buildPreviewKaraokeChunks(rawText: string): string[][][] {
+  const words = rawText
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => w.replace(/[,.;:]+$/, '') || w)
+    .map((w) => w.toLocaleUpperCase('pl-PL'));
+
+  if (words.length === 0) return [];
+
+  const groups: string[][] = [];
+  let cur: string[] = [];
+  let curLen = 0;
+
+  for (const w of words) {
+    const nextLen = curLen + (cur.length > 0 ? 1 : 0) + w.length;
+    if (cur.length > 0 && (cur.length >= 4 || (nextLen > 24 && cur.length >= 2))) {
+      groups.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(w);
+    curLen += (cur.length > 1 ? 1 : 0) + w.length;
+  }
+  if (cur.length > 0) groups.push(cur);
+
+  return groups.map((g) => {
+    if (g.length <= 2 && g.join(' ').length <= 15) return [g];
+    const mid = Math.ceil(g.length / 2);
+    return [g.slice(0, mid), g.slice(mid)];
+  });
+}
+
+export function MobileFlowPreview({
+  script,
+  scriptEntryId = null,
+  activeClipIndex,
+  onSelectClip,
+  matchedOfferTitle,
+  assembledVideo = null,
+  assembling = false,
+  assembleError = null,
+  ttsStatus = 'idle',
+  stockStatus = 'idle',
+  onAssembleVideo,
+  matchedStockClips = [],
+}: MobileFlowPreviewProps) {
+  const [showFlowRef, setShowFlowRef] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'simulator' | 'video'>(() =>
+    assembledVideo?.videoUrl ? 'video' : 'simulator',
+  );
+  const [activeFlatWordIdx, setActiveFlatWordIdx] = useState(0);
+  const [downloadingMp4, setDownloadingMp4] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [videoLoadError, setVideoLoadError] = useState(false);
+  const lastAutoSwitchedUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setVideoLoadError(false);
+    setDownloadError(null);
+    if (assembledVideo?.videoUrl) {
+      if (lastAutoSwitchedUrlRef.current !== assembledVideo.videoUrl) {
+        lastAutoSwitchedUrlRef.current = assembledVideo.videoUrl;
+        setPreviewMode('video');
+      }
+    } else {
+      lastAutoSwitchedUrlRef.current = null;
+      setPreviewMode('simulator');
+    }
+  }, [assembledVideo?.videoUrl, scriptEntryId]);
+
+  const activeClip =
+    script?.clips.find((c) => c.index === activeClipIndex) ?? script?.clips[0];
+  const activeStockClip = activeClip
+    ? matchedStockClips.find((m) => m.clipIndex === activeClip.index)
+    : undefined;
+  const lastClipIndex =
+    script && script.clips.length > 0
+      ? script.clips[script.clips.length - 1].index
+      : 3;
+
+  const previewSourceText =
+    activeClip?.voiceoverPl?.trim() || activeClip?.onScreenText?.trim() || '';
+
+  const karaokeChunks = useMemo(
+    () => buildPreviewKaraokeChunks(previewSourceText),
+    [previewSourceText],
+  );
+
+  const totalPreviewWords = useMemo(
+    () => karaokeChunks.reduce((acc, ch) => acc + ch.flat().length, 0),
+    [karaokeChunks],
+  );
+
+  useEffect(() => {
+    setActiveFlatWordIdx(0);
+    if (totalPreviewWords <= 1 || previewMode !== 'simulator') return;
+    const timer = window.setInterval(() => {
+      setActiveFlatWordIdx((prev) => (prev + 1) % totalPreviewWords);
+    }, 380);
+    return () => window.clearInterval(timer);
+  }, [totalPreviewWords, previewSourceText, previewMode]);
+
+  const currentChunkView = useMemo(() => {
+    if (karaokeChunks.length === 0) return null;
+    let offset = 0;
+    for (const chunk of karaokeChunks) {
+      const count = chunk.flat().length;
+      if (activeFlatWordIdx < offset + count) {
+        return {
+          lines: chunk,
+          localActiveIdx: activeFlatWordIdx - offset,
+        };
+      }
+      offset += count;
+    }
+    return {
+      lines: karaokeChunks[0],
+      localActiveIdx: 0,
+    };
+  }, [karaokeChunks, activeFlatWordIdx]);
+
+  const isPreparingMedia =
+    !assembledVideo &&
+    (assembling || stockStatus === 'matching' || ttsStatus === 'loading');
+
+  return (
+    <aside
+      id="preview-9-16"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4 transition-colors"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Smartphone className="w-4 h-4 text-slate-700 dark:text-slate-300" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            {assembledVideo && previewMode === 'video'
+              ? 'Podgląd 9:16 (gotowy Short)'
+              : 'Podgląd 9:16 (karaoke)'}
+          </h2>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowFlowRef((v) => !v)}
+          className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          {showFlowRef ? 'Ukryj parametry' : 'Parametry 9:16'}
+        </button>
+      </div>
+
+      {showFlowRef && (
+        <div className="border border-slate-200 dark:border-slate-700 rounded-lg p-3 bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Specyfikacja 9:16: <strong className="text-slate-900 dark:text-slate-100">1080×1920 Full HD · Pixabay & Pexels · 4–8 scen</strong>
+          {matchedOfferTitle ? ` · ${matchedOfferTitle}` : ''}
+        </div>
+      )}
+
+      {script && activeClip ? (
+        <div className="space-y-3">
+          {assembledVideo && (
+            <div className="flex items-center gap-1 p-1 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('video')}
+                className={`flex-1 py-1 px-2 text-xs font-semibold rounded-md transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                  previewMode === 'video'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5" />
+                Gotowy .mp4
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('simulator')}
+                className={`flex-1 py-1 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  previewMode === 'simulator'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Symulator napisów
+              </button>
+            </div>
+          )}
+
+          {assembledVideo && previewMode === 'video' ? (
+            <div className="space-y-2.5">
+              {videoLoadError ? (
+                <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-slate-100 dark:bg-slate-800/70 border border-dashed border-slate-300 dark:border-slate-700 p-4 flex flex-col items-center justify-center text-center space-y-3">
+                  <AlertTriangle className="w-6 h-6 text-amber-600 dark:text-amber-400" />
+                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                    Plik wideo wygasł lub jest chwilowo niedostępny na serwerze.
+                  </p>
+                  {onAssembleVideo && (
+                    <button
+                      type="button"
+                      onClick={onAssembleVideo}
+                      disabled={assembling}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Złóż ponownie (.mp4)
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-slate-950 overflow-hidden border border-slate-800">
+                  <video
+                    key={assembledVideo.videoUrl}
+                    src={assembledVideo.videoUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    onError={() => setVideoLoadError(true)}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>
+                  {assembledVideo.width}×{assembledVideo.height}
+                  <span aria-hidden="true"> · </span>
+                  {assembledVideo.durationSec}s
+                  <span aria-hidden="true"> · </span>
+                  {assembledVideo.hasVoiceover ? 'Z lektorem PL' : 'Bez audio'}
+                  <span aria-hidden="true"> · </span>
+                  {assembledVideo.clipCount} scen
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const slug =
+                    script.scriptTitle
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/gi, '-')
+                      .replace(/^-+|-+$/g, '')
+                      .slice(0, 32) || 'bankier';
+                  setDownloadError(null);
+                  setDownloadingMp4(true);
+                  void downloadFileViaBlob(
+                    assembledVideo.videoUrl,
+                    `short-916-${slug}.mp4`,
+                  )
+                    .catch((err) => {
+                      setDownloadError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Nie udało się pobrać pliku .mp4.',
+                      );
+                    })
+                    .finally(() => setDownloadingMp4(false));
+                }}
+                disabled={downloadingMp4}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg transition-colors"
+              >
+                {downloadingMp4 ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Pobieranie .mp4...
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    Pobierz .mp4 ({assembledVideo.durationSec}s)
+                  </>
+                )}
+              </button>
+              {downloadError && (
+                <p className="text-[11px] text-red-600 dark:text-red-400 leading-snug">
+                  {downloadError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <>
+              {isPreparingMedia && (
+                <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    {assembling
+                      ? 'Składam gotowy Short 9:16 z lektorem i napisami...'
+                      : 'Generuję lektora PL i pobieram sceny 9:16...'}
+                  </span>
+                </div>
+              )}
+
+              {!assembledVideo && assembleError && (
+                <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-800 dark:text-red-300 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span className="leading-snug">{assembleError}</span>
+                  </div>
+                  {onAssembleVideo && (
+                    <button
+                      type="button"
+                      onClick={onAssembleVideo}
+                      disabled={assembling}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-md hover:opacity-90 disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Ponów montaż .mp4
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {!assembledVideo &&
+                !isPreparingMedia &&
+                !assembleError &&
+                matchedStockClips.length > 0 &&
+                onAssembleVideo && (
+                  <button
+                    type="button"
+                    onClick={onAssembleVideo}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors"
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    Złóż gotowy Short 9:16 z lektorem (.mp4)
+                  </button>
+                )}
+
+              <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                {script.clips.map((clip) => (
+                  <button
+                    key={clip.index}
+                    type="button"
+                    onClick={() => onSelectClip(clip.index)}
+                    className={`py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors tabular-nums whitespace-nowrap ${
+                      activeClipIndex === clip.index
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    S{clip.index} ({clip.startSec}–{clip.endSec}s)
+                  </button>
+                ))}
+              </div>
+
+              <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white p-4 flex flex-col justify-between relative overflow-hidden border border-slate-800">
+                {activeStockClip?.localPreviewUrl && (
+                  <>
+                    <video
+                      key={activeStockClip.localPreviewUrl}
+                      src={activeStockClip.localPreviewUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="absolute inset-0 w-full h-full object-cover z-0"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-b from-slate-950/60 via-slate-950/30 to-slate-950/80 z-0" />
+                  </>
+                )}
+
+                <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-200 font-mono tabular-nums">
+                  <span>
+                    9:16 · 1080p ·{' '}
+                    {activeClip.targetDurationSec ??
+                      (Math.max(2, (activeClip.endSec || 4) - (activeClip.startSec || 0)) || 3.8)}
+                    s
+                  </span>
+                  <span className="flex items-center gap-1 text-slate-200">
+                    <VolumeX className="w-3 h-3" />
+                    Karaoke
+                  </span>
+                </div>
+
+                <div className="relative z-10 mt-auto mb-5 space-y-2.5 text-center px-1">
+                  <div className="text-[10px] font-mono text-emerald-400">
+                    {activeClip.roleLabel}
+                  </div>
+                  {currentChunkView && (
+                    <div className="space-y-0.5 text-xl leading-tight caption-montserrat-glow">
+                      {(() => {
+                        let cursor = 0;
+                        return currentChunkView.lines.map((line, lIdx) => (
+                          <div key={lIdx} className="leading-none">
+                            {line.map((word, wIdx) => {
+                              const isAct = cursor++ === currentChunkView.localActiveIdx;
+                              return (
+                                <span key={wIdx}>
+                                  {wIdx > 0 ? ' ' : ''}
+                                  <span className={isAct ? 'text-[#FF1414]' : 'text-white'}>
+                                    {word}
+                                  </span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                  )}
+                  {activeClip.index === lastClipIndex && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] caption-montserrat-glow text-white">
+                      <span>raport-finansowy24.pl</span>
+                      <ArrowRight className="w-3 h-3 text-[#FF1414]" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative z-10 space-y-2 border-t border-slate-700/80 pt-2.5">
+                  <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+                    {activeClip.voiceoverPl}
+                  </p>
+                  <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-200"
+                      style={{
+                        width: `${Math.min(100, Math.round((activeClip.endSec / script.totalDurationSec) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed tabular-nums">
+                Czas całkowity: <strong className="text-slate-900 dark:text-slate-100">{script.totalDurationSec}s</strong>
+                <span aria-hidden="true"> · </span>
+                Hook: <strong className="text-slate-900 dark:text-slate-100">{script.hookAnalysis.wordCount} słów</strong>
+                <span aria-hidden="true"> · </span>
+                {script.hookAnalysis.hasConcreteNumber ? 'Zawiera konkretną liczbę' : 'Dodaj liczbę w hooku'}
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-slate-100 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 p-5 flex flex-col items-center justify-center text-center space-y-2">
+          <VolumeX className="w-6 h-6 text-slate-400 dark:text-slate-500" />
+          <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+            Symulator ekranu 9:16
+          </p>
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            Po wygenerowaniu skryptu zobaczysz tu napisy, lektora i gotowy plik .mp4 po montażu.
+          </p>
+        </div>
+      )}
+    </aside>
+  );
+}

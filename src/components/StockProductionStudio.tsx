@@ -1,0 +1,518 @@
+import { useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Film,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Volume2,
+} from 'lucide-react';
+import {
+  type AssembledVideoResult,
+  type GeneratedScript,
+  type ScriptTtsState,
+  type StockMatchState,
+} from '../types.ts';
+import { downloadFileViaBlob } from '../utils/blobDownload.ts';
+
+interface StockProductionStudioProps {
+  script: GeneratedScript;
+  stockState: StockMatchState;
+  ttsState: ScriptTtsState;
+  assembledVideo: AssembledVideoResult | null;
+  assembling: boolean;
+  assembleError: string | null;
+  onRetryStockMatch: () => void;
+  onRegenerateTts: () => void;
+  onAssembleVideo: () => void;
+  activeClipIndex: number;
+  onSelectClip: (index: number) => void;
+}
+
+function sanitizeSlug(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'bankier-short'
+  );
+}
+
+function formatFileSizeMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+export function StockProductionStudio({
+  script,
+  stockState,
+  ttsState,
+  assembledVideo,
+  assembling,
+  assembleError,
+  onRetryStockMatch,
+  onRegenerateTts,
+  onAssembleVideo,
+  activeClipIndex,
+  onSelectClip,
+}: StockProductionStudioProps) {
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const slug = sanitizeSlug(script.scriptTitle);
+  const canAssemble = stockState.clips.length > 0 && !assembling;
+
+  const triggerDownload = async (key: string, url: string, filename: string) => {
+    setDownloadError(null);
+    setDownloadingKey(key);
+    try {
+      await downloadFileViaBlob(url, filename);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Nie udało się pobrać pliku.',
+      );
+    } finally {
+      setDownloadingKey((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const qaReport = assembledVideo?.qaReport;
+
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+      {/* Header + 4-step pipeline status */}
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+        <div className="space-y-1">
+          <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+            Studio produkcji 9:16 Full HD (Pixabay + Pexels)
+          </h3>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              1. Skrypt ({script.clips.length} scen)
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={`inline-flex items-center gap-1 font-medium ${
+                ttsState.status === 'ready'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : ttsState.status === 'error'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {ttsState.status === 'loading' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : ttsState.status === 'ready' ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : null}
+              2. Lektor PL One-Take
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={`inline-flex items-center gap-1 font-medium ${
+                stockState.status === 'ready'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : stockState.status === 'error'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {stockState.status === 'matching' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : stockState.status === 'ready' ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : null}
+              3. Klipy 9:16 ({stockState.clips.length}/{script.clips.length})
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={`inline-flex items-center gap-1 font-medium ${
+                assembledVideo
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : assembleError
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {assembling ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : assembledVideo ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : null}
+              4. Montaż MP4 9:16
+            </span>
+          </div>
+        </div>
+
+        {/* Action buttons */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {stockState.status === 'ready' && stockState.bundleDownloadUrl && (
+            <button
+              type="button"
+              onClick={() =>
+                void triggerDownload(
+                  'bundle-zip',
+                  stockState.bundleDownloadUrl!,
+                  `bankier-stock-916-${slug}.zip`,
+                )
+              }
+              disabled={downloadingKey === 'bundle-zip'}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {downloadingKey === 'bundle-zip' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Archive className="w-3.5 h-3.5" />
+              )}
+              Pobierz paczkę MP4 (.zip)
+            </button>
+          )}
+
+          {assembledVideo?.videoUrl && (
+            <button
+              type="button"
+              onClick={() =>
+                void triggerDownload(
+                  'final-mp4',
+                  assembledVideo.videoUrl,
+                  `short-916-${slug}.mp4`,
+                )
+              }
+              disabled={downloadingKey === 'final-mp4'}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {downloadingKey === 'final-mp4' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              Pobierz gotowy Short 9:16 (.mp4)
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onAssembleVideo}
+            disabled={!canAssemble}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              assembledVideo
+                ? 'text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                : 'text-white bg-emerald-600 hover:bg-emerald-700'
+            }`}
+          >
+            {assembling ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Składam wideo 9:16...
+              </>
+            ) : (
+              <>
+                <Film className="w-3.5 h-3.5" />
+                {assembledVideo ? 'Złóż ponownie (.mp4)' : 'Złóż wideo 9:16 (.mp4)'}
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Missing Stock Secrets Banner */}
+      {stockState.missingKeys && stockState.missingKeys.length > 0 && (
+        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-lg text-xs text-amber-950 dark:text-amber-200 space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <KeyRound className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  Wymagane klucze API do pobierania pionowych klipów Full HD
+                </div>
+                <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200/90">
+                  Dodaj <code className="font-mono font-semibold">PIXABAY_API_KEY</code> (oraz opcjonalnie{' '}
+                  <code className="font-mono font-semibold">PEXELS_API_KEY</code> jako fallback Full HD) w panelu{' '}
+                  <strong>Settings → Secrets</strong>, a następnie kliknij ponowienie poniżej.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onRetryStockMatch}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Ponów dobór stocków
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Generic Stock Error (when keys are present but search/download failed) */}
+      {stockState.status === 'error' &&
+        (!stockState.missingKeys || stockState.missingKeys.length === 0) &&
+        stockState.error && (
+          <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-lg text-xs text-red-800 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{stockState.error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onRetryStockMatch}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-md whitespace-nowrap"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Ponów dobór stocków
+            </button>
+          </div>
+        )}
+
+      {/* Assembly / TTS / Download Errors */}
+      {(assembleError || ttsState.error || downloadError) && (
+        <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-lg text-xs text-red-800 dark:text-red-300 space-y-1">
+          {assembleError && (
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{assembleError}</span>
+            </div>
+          )}
+          {ttsState.error && (
+            <div className="flex items-center justify-between gap-2">
+              <span>Lektor PL: {ttsState.error}</span>
+              <button
+                type="button"
+                onClick={onRegenerateTts}
+                className="font-semibold underline whitespace-nowrap"
+              >
+                Ponów lektora
+              </button>
+            </div>
+          )}
+          {downloadError && <div>{downloadError}</div>}
+        </div>
+      )}
+
+      {/* One-Take Polish Voiceover Bar */}
+      <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+          <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
+            Lektor PL One-Take
+          </span>
+          {ttsState.result && (
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {ttsState.result.voice} · {ttsState.result.totalDurationSec}s
+            </span>
+          )}
+          {ttsState.isStale && (
+            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+              · Tekst zmieniony — odśwież lektora
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[240px]">
+          {ttsState.status === 'loading' && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+              Generuję spójną ścieżkę lektora...
+            </span>
+          )}
+          {ttsState.result?.fullAudioUrl && (
+            <audio
+              key={ttsState.result.fullAudioUrl}
+              src={ttsState.result.fullAudioUrl}
+              controls
+              className="h-8 max-w-xs w-full"
+            />
+          )}
+          {(ttsState.isStale || ttsState.status === 'error' || ttsState.status === 'idle' || ttsState.status === 'ready') && (
+            <button
+              type="button"
+              onClick={onRegenerateTts}
+              disabled={ttsState.status === 'loading'}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" />
+              {ttsState.result ? 'Odśwież lektora' : 'Generuj lektora'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* QA Report Bar */}
+      {qaReport && (
+        <div
+          className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+            qaReport.status === 'pass'
+              ? 'bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70 text-emerald-950 dark:text-emerald-200'
+              : qaReport.status === 'review'
+              ? 'bg-amber-50/80 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-200'
+              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800/70 text-red-900 dark:text-red-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              {qaReport.status === 'pass' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5" />
+              )}
+              <span>
+                Raport QA montażu 9:16:{' '}
+                {qaReport.status === 'pass'
+                  ? 'PASS (gotowe do publikacji)'
+                  : qaReport.status === 'review'
+                  ? 'REVIEW (sprawdź uwagi)'
+                  : 'BLOCKED'}
+              </span>
+            </div>
+            {assembledVideo && (
+              <span className="font-mono text-[11px] tabular-nums opacity-85">
+                {assembledVideo.width}×{assembledVideo.height} · {assembledVideo.durationSec}s ·{' '}
+                {formatFileSizeMb(assembledVideo.fileSizeBytes)} · {assembledVideo.clipCount} scen
+              </span>
+            )}
+          </div>
+          {qaReport.warnings.length > 0 && (
+            <ul className="list-disc pl-4 text-[11px] space-y-0.5">
+              {qaReport.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
+          {qaReport.errors.length > 0 && (
+            <ul className="list-disc pl-4 text-[11px] space-y-0.5 font-medium">
+              {qaReport.errors.map((e, i) => (
+                <li key={i}>{e}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Warnings from Stock Matching */}
+      {stockState.warnings.length > 0 && (
+        <div className="p-2.5 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-lg text-[11px] text-amber-900 dark:text-amber-200 space-y-0.5">
+          {stockState.warnings.map((w, idx) => (
+            <div key={idx}>· {w}</div>
+          ))}
+        </div>
+      )}
+
+      {/* Loading Skeleton while Stock Matching runs */}
+      {stockState.status === 'matching' && stockState.clips.length === 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {script.clips.map((scene) => (
+            <div
+              key={scene.index}
+              className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-slate-50 dark:bg-slate-950/50 space-y-2 animate-pulse"
+            >
+              <div className="h-3.5 w-1/2 bg-slate-200 dark:bg-slate-800 rounded" />
+              <div className="h-44 w-full bg-slate-200/70 dark:bg-slate-800/70 rounded-md" />
+              <div className="h-3 w-3/4 bg-slate-200 dark:bg-slate-800 rounded" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Matched Vertical Full HD Clips Grid (No manual swap controls) */}
+      {stockState.clips.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {stockState.clips.map((clip) => {
+            const sceneMeta = script.clips.find((s) => s.index === clip.clipIndex);
+            const isSelected = activeClipIndex === clip.clipIndex;
+            const dlKey = `scene-${clip.clipIndex}`;
+            const safeFilename = `scena-${String(clip.clipIndex).padStart(2, '0')}-${clip.provider}-${slug}.mp4`;
+
+            return (
+              <div
+                key={`${clip.clipIndex}-${clip.providerVideoId}`}
+                onClick={() => onSelectClip(clip.clipIndex)}
+                className={`border rounded-lg p-3 space-y-2.5 cursor-pointer transition-colors ${
+                  isSelected
+                    ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/25'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      Scena {clip.clipIndex}
+                      {sceneMeta ? ` · ${sceneMeta.roleLabel}` : ''}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {clip.provider === 'pixabay' ? 'Pixabay' : 'Pexels'} · {clip.width}×{clip.height} · {clip.durationSec}s · {formatFileSizeMb(clip.fileSizeBytes)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void triggerDownload(
+                        dlKey,
+                        `${clip.localPreviewUrl}?download=1`,
+                        safeFilename,
+                      );
+                    }}
+                    disabled={downloadingKey === dlKey}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {downloadingKey === dlKey ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Download className="w-3 h-3" />
+                    )}
+                    Pobierz .mp4
+                  </button>
+                </div>
+
+                <div className="mx-auto w-full max-w-[165px] aspect-[9/16] rounded-lg overflow-hidden bg-slate-950 border border-slate-800">
+                  <video
+                    src={clip.localPreviewUrl}
+                    poster={clip.previewImageUrl || undefined}
+                    controls
+                    muted
+                    loop
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+
+                <div className="space-y-1 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                  <div>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Dobór AI:</span>{' '}
+                    {clip.matchConfidenceReason}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+                    <span className="truncate font-mono">
+                      Zapytanie: „{clip.queryUsed}”
+                    </span>
+                    <a
+                      href={clip.pageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200 shrink-0"
+                    >
+                      {clip.authorName}
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,1020 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer as createViteServer } from 'vite';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { Modality, type LiveServerMessage } from '@google/genai';
+import {
+  type OfferCategory,
+  type ScriptGenerationRequest,
+} from './src/types.ts';
+import {
+  fetchAiCuratedViralNews,
+  searchBankierNewsWithGemini,
+} from './server/bankier.ts';
+import {
+  acquireSlotThrottle,
+  createClientForSlot,
+  formatGeminiError,
+  getGeminiKeyPool,
+  getGeminiQuotaStatus,
+  getOrderedKeyPool,
+  isQuotaOrAuthError,
+  markKeyCooldown,
+  setPreferredKeySlot,
+  transformNewsToScript,
+  type GeminiKeySlot,
+} from './server/gemini.ts';
+import {
+  addOrUpdateCustomOffer,
+  deleteCustomOffer,
+  ensureInitialOfferSync,
+  getOfferCatalog,
+  matchOffersToNews,
+  recordAffiliateLinkEvent,
+  startPeriodicOfferSync,
+  syncOffersFromPortal,
+  toggleOfferEnabled,
+} from './server/offers.ts';
+import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
+import {
+  autoMatchAndDownloadStockForScript,
+  createStockBundleZip,
+  isStrictFullHdPortrait,
+  MIN_STOCK_PORTRAIT_HEIGHT,
+  MIN_STOCK_PORTRAIT_WIDTH,
+  MissingStockKeysError,
+  StockQualityValidationError,
+} from './server/stockVideo.ts';
+import {
+  generatePolishTtsForScript,
+  inspectAssemblyJob,
+  renderFinalShortVideo,
+  resolveJobFilePath,
+  type RenderClipSpec,
+} from './server/videoAssembly.ts';
+import type { GeminiTtsVoice, GeneratedScript } from './src/types.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 3000);
+
+async function bootstrap() {
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  startPeriodicOfferSync();
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'bankier-flow-studio' });
+  });
+
+  app.get('/api/quota-status', (_req, res) => {
+    res.json(getGeminiQuotaStatus());
+  });
+
+  app.get('/api/news', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1';
+      const result = await fetchAiCuratedViralNews(forceRefresh);
+      res.json({
+        mode: result.mode,
+        items: result.items,
+        ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
+        ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
+      });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
+        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
+      });
+    }
+  });
+
+  app.post('/api/news/search', async (req, res) => {
+    try {
+      const query = String(req.body?.query || '').trim();
+      if (!query) {
+        res.status(400).json({ error: 'Podaj frazę do wyszukania w Bankier.pl.' });
+        return;
+      }
+      const result = await searchBankierNewsWithGemini(query);
+      res.json({
+        query,
+        mode: result.mode,
+        items: result.items,
+        ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
+        ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
+      });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
+        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
+      });
+    }
+  });
+
+  app.get('/api/offers', async (_req, res) => {
+    const catalog = await ensureInitialOfferSync();
+    res.json(catalog);
+  });
+
+  app.post('/api/offers/sync', async (_req, res) => {
+    try {
+      const catalog = await syncOffersFromPortal();
+      res.json(catalog);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Błąd synchronizacji ofert z panelem.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post('/api/offers/match-preview', async (req, res) => {
+    await ensureInitialOfferSync();
+    const title = String(req.body?.title || '');
+    const summary = String(req.body?.summary || '');
+    const category = req.body?.category ? String(req.body.category) : undefined;
+    const ranked = matchOffersToNews(title, summary, category).slice(0, 3);
+    res.json({ matches: ranked });
+  });
+
+  app.post('/api/offers/custom', (req, res) => {
+    const { id, title, category, targetUrl, keyBenefit, enabled } = req.body ?? {};
+    if (!title || !category) {
+      res.status(400).json({ error: 'Wymagane pola: nazwa oferty i kategoria.' });
+      return;
+    }
+    const catalog = addOrUpdateCustomOffer({
+      id,
+      title: String(title),
+      category: category as OfferCategory,
+      targetUrl: String(targetUrl || ''),
+      keyBenefit: String(keyBenefit || ''),
+      enabled: typeof enabled === 'boolean' ? enabled : true,
+    });
+    res.json(catalog);
+  });
+
+  app.patch('/api/offers/:id/toggle', (req, res) => {
+    const catalog = toggleOfferEnabled(req.params.id);
+    res.json(catalog);
+  });
+
+  app.post('/api/offers/:id/track', (req, res) => {
+    const rawType = String(req.body?.eventType || 'click');
+    const eventType: 'click' | 'impression' | 'script_use' =
+      rawType === 'impression' || rawType === 'script_use' ? rawType : 'click';
+    const targetUrl = req.body?.targetUrl ? String(req.body.targetUrl) : undefined;
+    const catalog = recordAffiliateLinkEvent({
+      offerId: req.params.id,
+      targetUrl,
+      eventType,
+    });
+    res.json(catalog);
+  });
+
+  app.delete('/api/offers/custom/:id', (req, res) => {
+    const catalog = deleteCustomOffer(req.params.id);
+    res.json(catalog);
+  });
+
+  app.post('/api/media/discover', async (req, res) => {
+    try {
+      const {
+        articleUrl,
+        articleTitle,
+        offerUrl,
+        offerTitle,
+        offerLogoUrl,
+        useSearchFallback,
+        forceSearch,
+      } = req.body ?? {};
+      const result = await discoverMediaAssets({
+        articleUrl: articleUrl ? String(articleUrl) : undefined,
+        articleTitle: String(articleTitle || 'Artykuł finansowy'),
+        offerUrl: offerUrl ? String(offerUrl) : undefined,
+        offerTitle: offerTitle ? String(offerTitle) : undefined,
+        offerLogoUrl: offerLogoUrl ? String(offerLogoUrl) : undefined,
+        useSearchFallback: Boolean(useSearchFallback),
+        forceSearch: Boolean(forceSearch),
+      });
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Nie udało się pobrać grafik ze stron źródłowych.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get('/api/media/proxy', async (req, res) => {
+    try {
+      const targetUrl = String(req.query.url || '');
+      if (!targetUrl) {
+        res.status(400).json({ error: 'Brak parametru url.' });
+        return;
+      }
+      const format916 = req.query.format === '916';
+      const rawKind = String(req.query.kind || '');
+      const kind: 'logo' | 'banner' | 'photo' =
+        rawKind === 'logo' || rawKind === 'banner' ? rawKind : 'photo';
+
+      const { buffer, contentType, filename, aspectRatio } = await proxyMediaAsset(
+        targetUrl,
+        { format916, kind },
+      );
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      if (aspectRatio === '9:16') {
+        res.setHeader('X-Aspect-Ratio', '9:16');
+        res.setHeader('X-Dimensions', '1080x1920');
+      }
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      }
+      res.send(buffer);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Błąd pobierania zasobu multimedialnego.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post('/api/generate-script', async (req, res) => {
+    try {
+      const body = req.body as Partial<ScriptGenerationRequest>;
+      if (!body.articleTitle?.trim() || !body.articleText?.trim()) {
+        res.status(400).json({
+          error: 'Wybierz news z Bankier.pl lub wpisz tytuł i treść artykułu.',
+        });
+        return;
+      }
+
+      const result = await transformNewsToScript({
+        articleTitle: body.articleTitle.trim(),
+        articleText: body.articleText.trim(),
+        articleUrl: body.articleUrl?.trim(),
+        articleCategory: body.articleCategory,
+        hookFormula: body.hookFormula ?? 'auto',
+        videoFormat: body.videoFormat ?? 'auto',
+        sceneCountMode: body.sceneCountMode ?? 'auto',
+        offerMode: body.offerMode ?? 'bridge_and_comment',
+        lockedOfferId: body.lockedOfferId,
+        useSearchGrounding: body.useSearchGrounding ?? true,
+        selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
+        ...(typeof body.systemPromptDirective === 'string' && body.systemPromptDirective.trim()
+          ? { systemPromptDirective: body.systemPromptDirective.trim().slice(0, 1200) }
+          : {}),
+      });
+
+      if (result.matchedOffer) {
+        recordAffiliateLinkEvent({
+          offerId: result.matchedOffer.offerId,
+          targetUrl: result.matchedOffer.targetUrl,
+          eventType: 'script_use',
+        });
+      }
+
+      res.json(result);
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
+        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
+      });
+    }
+  });
+
+  app.post('/api/tts/generate', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        jobId?: string;
+        voice?: GeminiTtsVoice;
+        clips?: Array<{ clipIndex: number; text: string }>;
+      };
+
+      const clips = Array.isArray(body.clips)
+        ? body.clips.filter(
+            (c): c is { clipIndex: number; text: string } =>
+              Number.isInteger(c?.clipIndex) &&
+              c.clipIndex >= 1 &&
+              c.clipIndex <= 8 &&
+              typeof c?.text === 'string',
+          )
+        : [];
+
+      if (clips.length === 0) {
+        res.status(400).json({ error: 'Przekaż co najmniej jeden tekst sceny dla lektora PL.' });
+        return;
+      }
+
+      const result = await generatePolishTtsForScript({
+        jobId: body.jobId,
+        voice: body.voice ?? 'Charon',
+        clips,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
+        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
+      });
+    }
+  });
+
+  app.post('/api/stock/auto-match-and-download', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        jobId?: string;
+        script?: GeneratedScript;
+        clips?: Array<{ clipIndex?: number; index?: number; width?: number; height?: number }>;
+      };
+      if (!body.script || !Array.isArray(body.script.clips) || body.script.clips.length === 0) {
+        res.status(400).json({ error: 'Przekaż wygenerowany skrypt scen (4–8 scen) do dopasowania stocków.' });
+        return;
+      }
+
+      if (Array.isArray(body.clips)) {
+        for (const item of body.clips) {
+          const w = Number(item?.width);
+          const h = Number(item?.height);
+          if (
+            (Number.isFinite(w) || Number.isFinite(h)) &&
+            !isStrictFullHdPortrait(w || 0, h || 0)
+          ) {
+            res.status(422).json({
+              error: `Odrzucono klip (${w || 0}×${h || 0}): wymagana rozdzielczość pionowa co najmniej 1080p (${MIN_STOCK_PORTRAIT_WIDTH}×${MIN_STOCK_PORTRAIT_HEIGHT}).`,
+              code: 'RESOLUTION_BELOW_1080P',
+            });
+            return;
+          }
+        }
+      }
+
+      const result = await autoMatchAndDownloadStockForScript({
+        jobId: body.jobId,
+        script: body.script,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof MissingStockKeysError) {
+        res.status(422).json({
+          error: err.message,
+          missingKeys: err.missingKeys,
+        });
+        return;
+      }
+      if (err instanceof StockQualityValidationError) {
+        res.status(422).json({
+          error: err.message,
+          code: 'RESOLUTION_BELOW_1080P',
+        });
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Nie udało się automatycznie dopasować i pobrać klipów 9:16 z Pixabay/Pexels.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get('/api/stock/download-bundle/:jobId', async (req, res) => {
+    try {
+      const zip = await createStockBundleZip(req.params.jobId);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${zip.filename}"`);
+      res.send(zip.buffer);
+    } catch (err) {
+      res.status(404).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Paczka klipów stockowych nie została znaleziona.',
+      });
+    }
+  });
+
+  app.post('/api/assembly/render', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        jobId?: string;
+        clips?: RenderClipSpec[];
+        burnCaptions?: boolean;
+        showCtaBannerOnClip3?: boolean;
+        ctaDomainText?: string;
+        strictQa?: boolean;
+        requireVoiceover?: boolean;
+        allowSilentVideo?: boolean;
+      };
+
+      if (!body.jobId) {
+        res.status(400).json({ error: 'Brak identyfikatora sesji montażu (jobId).' });
+        return;
+      }
+
+      const clips = Array.isArray(body.clips) ? body.clips : [];
+      if (clips.length === 0) {
+        res.status(400).json({ error: 'Dodaj co najmniej jedną scenę wideo lub grafikę 9:16.' });
+        return;
+      }
+
+      const result = await renderFinalShortVideo({
+        jobId: body.jobId,
+        clips,
+        burnCaptions: body.burnCaptions ?? true,
+        showCtaBannerOnClip3: body.showCtaBannerOnClip3 ?? true,
+        ctaDomainText: body.ctaDomainText,
+        strictQa: Boolean(body.strictQa),
+        requireVoiceover: body.requireVoiceover,
+        allowSilentVideo: Boolean(body.allowSilentVideo),
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isQaBlocked = msg.startsWith('QA_BLOCKED:');
+      const cleanMessage = isQaBlocked
+        ? msg.replace(/^QA_BLOCKED:\s*/, '')
+        : msg
+        ? `Błąd montażu 9:16: ${msg}`
+        : 'Nie udało się wyrenderować finalnego pliku wideo 9:16.';
+      res.status(isQaBlocked ? 422 : 500).json({
+        error: cleanMessage,
+        ...(isQaBlocked ? { qaStatus: 'blocked' } : {}),
+      });
+    }
+  });
+
+  app.get('/api/assembly/job/:jobId', async (req, res) => {
+    try {
+      const status = await inspectAssemblyJob(req.params.jobId);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Nie udało się sprawdzić statusu plików montażu.',
+      });
+    }
+  });
+
+  app.get('/api/assembly/files/:jobId/:filename', (req, res) => {
+    const filePath = resolveJobFilePath(req.params.jobId, req.params.filename);
+    if (!filePath) {
+      res.status(404).json({ error: 'Plik sesji montażu nie został znaleziony lub wygasł.' });
+      return;
+    }
+    if (req.query.download === '1') {
+      res.download(filePath, path.basename(filePath));
+      return;
+    }
+    res.sendFile(filePath);
+  });
+
+  app.post('/api/notebooklm/export', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      accessToken?: string;
+      notebookTitle?: string;
+      sourceTitle?: string;
+      flowMarkdownContent?: string;
+      articleUrl?: string;
+      articleTitle?: string;
+    };
+
+    const bodyToken = String(body.accessToken || '').trim();
+    const customTokenHeader = String(req.headers['x-google-access-token'] || '').trim();
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const accessToken = bodyToken || customTokenHeader || match?.[1]?.trim() || '';
+
+    if (!accessToken) {
+      res.status(401).json({
+        error: 'Brak tokenu OAuth Google. Połącz konto Google, aby wysłać skrypt.',
+        code: 'TOKEN_MISSING',
+      });
+      return;
+    }
+
+    const notebookTitle = String(body.notebookTitle || '').trim();
+    const sourceTitle = String(body.sourceTitle || 'Scenariusz 9:16 (Pixabay & Pexels)').trim();
+    const flowMarkdownContent = String(body.flowMarkdownContent || '').trim();
+    const articleUrl = String(body.articleUrl || '').trim();
+    const articleTitle = String(body.articleTitle || 'Artykuł źródłowy Bankier.pl').trim();
+
+    if (!notebookTitle || !flowMarkdownContent) {
+      res.status(400).json({
+        error: 'Wymagane pola: notebookTitle oraz flowMarkdownContent.',
+      });
+      return;
+    }
+
+    let projectId = '';
+    try {
+      const cfgRaw = fs.readFileSync(
+        path.join(__dirname, 'firebase-applet-config.json'),
+        'utf-8',
+      );
+      const cfg = JSON.parse(cfgRaw) as { projectId?: string };
+      projectId = String(cfg.projectId || '').trim();
+    } catch {
+      projectId = '';
+    }
+
+    const baseHeaders: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    };
+    let activeGoogleHeaders: Record<string, string> = projectId
+      ? { ...baseHeaders, 'x-goog-user-project': projectId }
+      : { ...baseHeaders };
+
+    const parseGoogleErrorDetails = async (resp: Response): Promise<string> => {
+      const raw = await resp.text().catch(() => '');
+      try {
+        const parsed = JSON.parse(raw) as { error?: { message?: string } };
+        return parsed.error?.message || raw;
+      } catch {
+        return raw;
+      }
+    };
+
+    try {
+      // 1. Always create a new dedicated notebook for each generated script
+      let createRes = await fetch('https://notebook.googleapis.com/v1/notebooks', {
+        method: 'POST',
+        headers: activeGoogleHeaders,
+        body: JSON.stringify({ display_name: notebookTitle }),
+      });
+
+      // If x-goog-user-project triggers 403 (e.g. API disabled on applet Firebase project), retry without header
+      if (createRes.status === 403 && projectId) {
+        const retryRes = await fetch('https://notebook.googleapis.com/v1/notebooks', {
+          method: 'POST',
+          headers: baseHeaders,
+          body: JSON.stringify({ display_name: notebookTitle }),
+        });
+        if (retryRes.ok || retryRes.status !== 403) {
+          createRes = retryRes;
+          activeGoogleHeaders = baseHeaders;
+        }
+      }
+
+      if (!createRes.ok) {
+        const detail = await parseGoogleErrorDetails(createRes);
+        if (createRes.status === 401) {
+          res.status(401).json({
+            error: 'Sesja Google wygasła (401). Połącz ponownie konto Google, aby zapisać notatnik.',
+            code: 'TOKEN_EXPIRED',
+          });
+          return;
+        }
+        if (createRes.status === 403) {
+          res.status(403).json({
+            error: `Brak dostępu lub wyłączone API notebook.googleapis.com w projekcie GCP (${projectId || 'brak ID'}). Możesz zapisać skrypt jako Google Doc do importu w NotebookLM. Szczegóły: ${detail}`,
+            code: 'API_FORBIDDEN',
+            needsFallback: true,
+          });
+          return;
+        }
+        if (createRes.status === 404) {
+          res.status(404).json({
+            error: `NotebookLM API zwróciło 404 (otwórz raz notebooklm.google.com na tym koncie lub sprawdź aktywację Gemini Notebook API). W międzyczasie możesz użyć zapisu Google Doc. Szczegóły: ${detail}`,
+            code: 'NOTEBOOKLM_NOT_FOUND',
+            needsFallback: true,
+          });
+          return;
+        }
+        res.status(502).json({
+          error: `Błąd tworzenia notatnika w NotebookLM (${createRes.status}): ${detail}`,
+          code: 'NOTEBOOK_CREATE_FAILED',
+          needsFallback: true,
+        });
+        return;
+      }
+
+      const created = (await createRes.json()) as {
+        name?: string;
+        notebookId?: string;
+        display_name?: string;
+        displayName?: string;
+      };
+      const notebookName =
+        created.name || (created.notebookId ? `notebooks/${created.notebookId}` : '');
+      const notebookId =
+        created.notebookId || notebookName.replace(/^notebooks\//, '');
+
+      if (!notebookName || !notebookId) {
+        res.status(502).json({
+          error: 'NotebookLM API nie zwróciło identyfikatora nowego notatnika.',
+          needsFallback: true,
+        });
+        return;
+      }
+
+      // 2. Add the structured 9:16 Stock Short production source
+      const textSourceRes = await fetch(
+        `https://notebook.googleapis.com/v1/${notebookName}/sources`,
+        {
+          method: 'POST',
+          headers: activeGoogleHeaders,
+          body: JSON.stringify({
+            display_name: sourceTitle,
+            text_content: {
+              content: flowMarkdownContent,
+            },
+          }),
+        },
+      );
+
+      if (!textSourceRes.ok) {
+        const detail = await parseGoogleErrorDetails(textSourceRes);
+        res.status(textSourceRes.status === 401 ? 401 : 502).json({
+          error: `Utworzono notatnik, ale nie udało się dodać źródła skryptu (${textSourceRes.status}): ${detail}`,
+          code: textSourceRes.status === 401 ? 'TOKEN_EXPIRED' : 'SOURCE_ADD_FAILED',
+          needsFallback: textSourceRes.status !== 401,
+        });
+        return;
+      }
+
+      let sourceCount = 1;
+      let articleSourceAdded = false;
+      let warning: string | undefined;
+
+      // 3. Optionally add the Bankier.pl article URL as a second web source (non-fatal)
+      if (/^https?:\/\//i.test(articleUrl)) {
+        try {
+          const webSourceRes = await fetch(
+            `https://notebook.googleapis.com/v1/${notebookName}/sources`,
+            {
+              method: 'POST',
+              headers: activeGoogleHeaders,
+              body: JSON.stringify({
+                display_name: articleTitle.slice(0, 120),
+                web_content: {
+                  url: articleUrl,
+                },
+              }),
+            },
+          );
+          if (webSourceRes.ok) {
+            sourceCount += 1;
+            articleSourceAdded = true;
+          } else {
+            warning = 'Notatnik i skrypt zapisano poprawnie, ale nie udało się dołączyć linku artykułu jako drugiego źródła web.';
+          }
+        } catch {
+          warning = 'Notatnik i skrypt zapisano poprawnie, ale nie udało się dołączyć linku artykułu jako drugiego źródła web.';
+        }
+      }
+
+      res.json({
+        notebookId,
+        notebookTitle: created.display_name || created.displayName || notebookTitle,
+        notebookUrl: `https://notebooklm.google.com/notebook/${notebookId}`,
+        syncedAt: new Date().toISOString(),
+        sourceCount,
+        articleSourceAdded,
+        ...(warning ? { warning } : {}),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? `Błąd połączenia z NotebookLM API: ${err.message}`
+            : 'Błąd połączenia z NotebookLM API.',
+        needsFallback: true,
+      });
+    }
+  });
+
+  const server = http.createServer(app);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        allowedHosts: true,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  // WebSocket bridge for Gemini 3.8 Live API voice conversations
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://localhost');
+      if (reqUrl.pathname === '/live') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (clientWs: WebSocket) => {
+    type LiveSession = Awaited<ReturnType<ReturnType<typeof createClientForSlot>['live']['connect']>>;
+    let liveSession: LiveSession | null = null;
+    let activeSlot: GeminiKeySlot | null = null;
+    let isClosed = false;
+    let isReconnecting = false;
+    let baseStudioContext = '';
+    const triedSlotIndices = new Set<number>();
+    const transcriptLog: Array<{ role: 'Twórca' | 'Asystent'; text: string }> = [];
+
+    const sendJson = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState === clientWs.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const buildContextSummary = (): string => {
+      const parts: string[] = [];
+      if (baseStudioContext.trim()) {
+        const firstLines = baseStudioContext
+          .trim()
+          .split('\n')
+          .slice(0, 3)
+          .join(' | ');
+        parts.push(firstLines);
+      }
+      if (transcriptLog.length > 0) {
+        const recent = transcriptLog
+          .slice(-4)
+          .map((t) => `${t.role}: ${t.text}`)
+          .join(' / ');
+        parts.push(`Ostatni wątek rozmowy: ${recent}`);
+      }
+      return parts.join(' — ') || 'Konsultacja głosowa skryptu 9:16 (Pixabay & Pexels)';
+    };
+
+    const buildSystemInstruction = (isFailoverContinuation: boolean): string => {
+      const studioSection = baseStudioContext.trim()
+        ? `\n\nAKTUALNY KONTEKST W STUDIO:\n${baseStudioContext.trim()}`
+        : '';
+      const historySection =
+        isFailoverContinuation && transcriptLog.length > 0
+          ? `\n\nKONTYNUACJA PO PRZEŁĄCZENIU KLUCZA API — DOTYCHCZASOWA ROZMOWA:\n${transcriptLog
+              .slice(-12)
+              .map((t) => `- ${t.role}: ${t.text}`)
+              .join('\n')}\nZacznij od krótkiego potwierdzenia po polsku, nad czym pracowaliśmy i płynnie kontynuuj bez powtarzania wszystkiego od zera.`
+          : '';
+
+      return `Jesteś polskim producentem i strategiem viralowych Shortów finansowych dla portalu raport-finansowy24.pl.
+Rozmawiasz głosowo na żywo z twórcą, pomagając mu dopracować ~22-sekundowy skrypt 9:16 złożony z 4 do 8 dynamicznych scen na pionowych klipach stockowych Full HD z Pixabay i Pexels.
+Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. scenie, konkretnych liczb z Bankier.pl oraz tego, by oferta partnerska z toomasz-money.oferty-kredytowe.pl pojawiała się naturalnie dopiero w ostatniej scenie CTA na raport-finansowy24.pl (bez zabijania retencji w pierwszych sekundach).${studioSection}${historySection}`;
+    };
+
+    const connectWithFailover = async (
+      isFailover: boolean,
+      switchedFromLabel?: string,
+      switchReason?: string,
+    ): Promise<void> => {
+      const ordered = getOrderedKeyPool(triedSlotIndices);
+      if (ordered.length === 0) {
+        const configuredNames = getGeminiKeyPool()
+          .map((k) => k.envName)
+          .join(', ');
+        sendJson({
+          type: 'error',
+          error: `Wszystkie klucze Gemini API (${configuredNames || 'GEMINI_API_KEY'}) osiągnęły limit zapytań w sesji Live API.`,
+          contextSummary: buildContextSummary(),
+        });
+        return;
+      }
+
+      let lastErr: unknown = null;
+      let prevFailedLabel = switchedFromLabel;
+      let prevReason = switchReason;
+
+      for (const slot of ordered) {
+        if (isClosed) return;
+        const ai = createClientForSlot(slot);
+
+        try {
+          const isContinuation = isFailover || Boolean(prevFailedLabel);
+          await acquireSlotThrottle(slot.index, isContinuation ? 350 : 0);
+          if (isClosed) return;
+          const session = await ai.live.connect({
+            model: 'gemini-3.8-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+                },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              systemInstruction: buildSystemInstruction(isContinuation),
+            },
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (isClosed || liveSession !== session) return;
+                const content = message.serverContent;
+                if (content?.inputTranscription?.text) {
+                  const text = content.inputTranscription.text;
+                  transcriptLog.push({ role: 'Twórca', text });
+                  sendJson({ type: 'inputTranscript', text });
+                }
+                if (content?.outputTranscription?.text) {
+                  const text = content.outputTranscription.text;
+                  transcriptLog.push({ role: 'Asystent', text });
+                  sendJson({ type: 'outputTranscript', text });
+                }
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    sendJson({ type: 'audio', audio: part.inlineData.data });
+                  }
+                }
+                if (content?.interrupted) {
+                  sendJson({ type: 'interrupted' });
+                }
+              },
+              onerror: (e) => {
+                if (isClosed || liveSession !== session) return;
+                const check = isQuotaOrAuthError(e);
+                if (check.match && activeSlot && !isReconnecting) {
+                  void handleRuntimeFailover(
+                    activeSlot,
+                    check.isAuth,
+                    check.isQuota
+                      ? 'Przekroczono limit zapytań (429 RESOURCE_EXHAUSTED)'
+                      : 'Błąd autoryzacji klucza (403)',
+                  );
+                  return;
+                }
+                sendJson({
+                  type: 'error',
+                  error: e instanceof Error ? e.message : 'Błąd połączenia Gemini Live API.',
+                  contextSummary: buildContextSummary(),
+                });
+              },
+              onclose: (ev) => {
+                if (isClosed || liveSession !== session || isReconnecting) return;
+                const reasonText =
+                  ev && typeof ev === 'object' && 'reason' in ev
+                    ? String((ev as { reason?: unknown }).reason || '')
+                    : '';
+                const check = isQuotaOrAuthError(reasonText);
+                if (check.match && activeSlot) {
+                  void handleRuntimeFailover(
+                    activeSlot,
+                    check.isAuth,
+                    check.isQuota
+                      ? 'Limit zapytań w trakcie sesji Live (429)'
+                      : 'Błąd autoryzacji sesji Live',
+                  );
+                  return;
+                }
+                sendJson({ type: 'closed' });
+              },
+            },
+          });
+
+          liveSession = session;
+          activeSlot = slot;
+          setPreferredKeySlot(slot.index);
+
+          sendJson({ type: 'ready', activeKeyLabel: slot.label });
+          if (isContinuation && prevFailedLabel) {
+            sendJson({
+              type: 'failover',
+              notice: {
+                switchedFromLabel: prevFailedLabel,
+                activeKeyLabel: slot.label,
+                reason: prevReason || 'Przełączenie po błędzie limitu',
+                contextSummary: buildContextSummary(),
+                switchedAt: new Date().toISOString(),
+              },
+            });
+          }
+          return;
+        } catch (err) {
+          lastErr = err;
+          const check = isQuotaOrAuthError(err);
+          if (check.match) {
+            markKeyCooldown(slot.index, check.isAuth);
+            triedSlotIndices.add(slot.index);
+            if (!prevFailedLabel) {
+              prevFailedLabel = slot.label;
+              prevReason = check.isQuota
+                ? 'Przekroczono limit zapytań (429 RESOURCE_EXHAUSTED)'
+                : 'Błąd autoryzacji klucza (403)';
+            }
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      const formatted = formatGeminiError(lastErr);
+      sendJson({
+        type: 'error',
+        error: formatted.message,
+        contextSummary: buildContextSummary(),
+      });
+    };
+
+    const handleRuntimeFailover = async (
+      failedSlot: GeminiKeySlot,
+      isAuth: boolean,
+      reason: string,
+    ) => {
+      if (isClosed || isReconnecting) return;
+      isReconnecting = true;
+      try {
+        markKeyCooldown(failedSlot.index, isAuth);
+        triedSlotIndices.add(failedSlot.index);
+        try {
+          liveSession?.close();
+        } catch {
+          // ignore close error on broken socket
+        }
+        liveSession = null;
+        await connectWithFailover(true, failedSlot.label, reason);
+      } finally {
+        isReconnecting = false;
+      }
+    };
+
+    clientWs.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          audio?: string;
+          text?: string;
+          context?: string;
+        };
+
+        if (msg.type === 'start' && !liveSession && !isReconnecting) {
+          baseStudioContext = msg.context || '';
+          triedSlotIndices.clear();
+          await connectWithFailover(false);
+          return;
+        }
+
+        if (msg.type === 'audio' && msg.audio && liveSession && !isReconnecting) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+          return;
+        }
+
+        if (msg.type === 'text' && msg.text && liveSession && !isReconnecting) {
+          transcriptLog.push({ role: 'Twórca', text: msg.text });
+          liveSession.sendRealtimeInput({ text: msg.text });
+        }
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        sendJson({
+          type: 'error',
+          error: formatted.message,
+          contextSummary: buildContextSummary(),
+        });
+      }
+    });
+
+    clientWs.on('close', () => {
+      isClosed = true;
+      try {
+        liveSession?.close();
+      } catch {
+        // Ignore close cleanup errors
+      }
+      liveSession = null;
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Bankier Flow Studio listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+bootstrap();

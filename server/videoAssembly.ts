@@ -1,0 +1,1632 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import sharp from 'sharp';
+import {
+  type AssembledVideoResult,
+  type FailoverNotice,
+  type GeneratedTtsClipAudio,
+  type GeminiTtsVoice,
+  type GeneratedTtsResult,
+  type VideoAssemblyQaReport,
+} from '../src/types.ts';
+import {
+  evaluatePreRenderQa,
+  normalizeVoiceoverForKaraokeDisplay,
+} from '../src/utils/scriptQa.ts';
+import { runWithGeminiFailover } from './gemini.ts';
+import { proxyMediaAsset } from './media.ts';
+
+const execFileAsync = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ASSEMBLY_DATA_DIR = path.join(__dirname, '..', 'data', 'video-assembly');
+const FONTS_DIR = path.join(__dirname, '..', 'public', 'fonts');
+const JOB_TTL_MS = 6 * 60 * 60 * 1000;
+
+function ensureAssemblyRoot(): void {
+  fs.mkdirSync(ASSEMBLY_DATA_DIR, { recursive: true });
+}
+
+export function sanitizeJobId(raw?: string): string {
+  const cleaned = String(raw || '').trim();
+  if (/^[a-zA-Z0-9_-]{6,64}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return `job_${crypto.randomBytes(6).toString('hex')}`;
+}
+
+export function sanitizeSafeFilename(raw: string): string {
+  const base = path.basename(String(raw || 'file')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!base || base === '.' || base === '..') {
+    return `asset_${Date.now()}`;
+  }
+  return base;
+}
+
+export function getJobDir(jobId: string): string {
+  ensureAssemblyRoot();
+  const safeId = sanitizeJobId(jobId);
+  const dir = path.join(ASSEMBLY_DATA_DIR, safeId);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function resolveJobFilePath(jobId: string, filename: string): string | null {
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) return null;
+  const safeFile = sanitizeSafeFilename(filename);
+  const full = path.resolve(ASSEMBLY_DATA_DIR, jobId, safeFile);
+  const expectedPrefix = path.resolve(ASSEMBLY_DATA_DIR, jobId) + path.sep;
+  if (!full.startsWith(expectedPrefix)) return null;
+  if (!fs.existsSync(full)) return null;
+  return full;
+}
+
+export function cleanupExpiredAssemblyJobs(): void {
+  try {
+    ensureAssemblyRoot();
+    const now = Date.now();
+    for (const entry of fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const fullPath = path.join(ASSEMBLY_DATA_DIR, entry.name);
+      const stat = fs.statSync(fullPath);
+      if (now - stat.mtimeMs > JOB_TTL_MS) {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+export interface ProbeResult {
+  durationSec: number;
+  videoDurationSec: number;
+  audioDurationSec: number;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+}
+
+export async function probeMediaFile(filePath: string): Promise<ProbeResult> {
+  const { stdout } = await execFileAsync('ffprobe', [
+    '-v',
+    'quiet',
+    '-print_format',
+    'json',
+    '-show_format',
+    '-show_streams',
+    filePath,
+  ]);
+  const parsed = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: Array<{
+      codec_type?: string;
+      width?: number;
+      height?: number;
+      duration?: string;
+    }>;
+  };
+  const streams = parsed.streams ?? [];
+  const videoStream = streams.find((s) => s.codec_type === 'video');
+  const audioStream = streams.find((s) => s.codec_type === 'audio');
+  const videoDurRaw = Number(videoStream?.duration) || 0;
+  const audioDurRaw = Number(audioStream?.duration) || 0;
+  const durationRaw =
+    Number(parsed.format?.duration) ||
+    videoDurRaw ||
+    audioDurRaw ||
+    0;
+
+  return {
+    durationSec: Number.isFinite(durationRaw) && durationRaw > 0 ? Number(durationRaw.toFixed(2)) : 0,
+    videoDurationSec:
+      Number.isFinite(videoDurRaw) && videoDurRaw > 0
+        ? Number(videoDurRaw.toFixed(2))
+        : Number.isFinite(durationRaw) && durationRaw > 0
+        ? Number(durationRaw.toFixed(2))
+        : 0,
+    audioDurationSec:
+      Number.isFinite(audioDurRaw) && audioDurRaw > 0
+        ? Number(audioDurRaw.toFixed(2))
+        : Number.isFinite(durationRaw) && durationRaw > 0
+        ? Number(durationRaw.toFixed(2))
+        : 0,
+    width: Number(videoStream?.width) || 0,
+    height: Number(videoStream?.height) || 0,
+    hasAudio: Boolean(audioStream),
+  };
+}
+
+
+
+const VOICE_STYLE_HINTS: Record<GeminiTtsVoice, string> = {
+  Charon:
+    'Confident, authoritative Polish financial journalist and viral Shorts narrator. Crisp articulation, natural energetic pacing without rushing.',
+  Kore:
+    'Bright, clear, engaging Polish creator voice for YouTube Shorts and TikTok finance hooks. Crisp diction and energetic emphasis on numbers.',
+  Puck:
+    'Fast-paced, punchy Polish short-form video host. High energy on opening hook, clear numbers.',
+  Fenrir:
+    'Urgent, bold Polish warning-style narrator. Strong emphasis on percentages and key amounts.',
+  Zephyr:
+    'Calm, trustworthy Polish financial analyst explaining numbers clearly and persuasively.',
+};
+
+function ensureSentenceEnd(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (/[.!?…]$/.test(clean)) return clean;
+  return `${clean}.`;
+}
+
+function estimateSpeechWeight(text: string): number {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const charFactor = text.replace(/\s+/g, '').length / 6;
+  const pauseWeight = (text.match(/[.!?…,;]/g) ?? []).length * 1.4;
+  return Math.max(1, words * 0.65 + charFactor * 0.35 + pauseWeight);
+}
+
+interface SilenceGap {
+  start: number;
+  end: number;
+  mid: number;
+  duration: number;
+}
+
+async function detectAudioSilenceGaps(
+  wavPath: string,
+  noiseDb: string,
+  minDurSec: number,
+): Promise<SilenceGap[]> {
+  const { stderr } = await execFileAsync('ffmpeg', [
+    '-hide_banner',
+    '-i',
+    wavPath,
+    '-af',
+    `silencedetect=noise=${noiseDb}:d=${minDurSec}`,
+    '-f',
+    'null',
+    '-',
+  ]);
+
+  const gaps: SilenceGap[] = [];
+  let pendingStart: number | null = null;
+
+  for (const line of stderr.split('\n')) {
+    const startMatch = line.match(/silence_start:\s*([0-9.]+)/);
+    if (startMatch) {
+      pendingStart = Number(startMatch[1]);
+      continue;
+    }
+    const endMatch = line.match(/silence_end:\s*([0-9.]+)/);
+    if (endMatch && pendingStart !== null) {
+      const end = Number(endMatch[1]);
+      const dur = Math.max(0, end - pendingStart);
+      gaps.push({
+        start: pendingStart,
+        end,
+        mid: Number(((pendingStart + end) / 2).toFixed(3)),
+        duration: dur,
+      });
+      pendingStart = null;
+    }
+  }
+
+  return gaps;
+}
+
+export async function generatePolishTtsForScript(params: {
+  jobId?: string;
+  voice?: GeminiTtsVoice;
+  clips: Array<{ clipIndex: number; text: string }>;
+}): Promise<GeneratedTtsResult> {
+  cleanupExpiredAssemblyJobs();
+  const jobId = sanitizeJobId(params.jobId);
+  const jobDir = getJobDir(jobId);
+  const voice: GeminiTtsVoice =
+    params.voice &&
+    ['Charon', 'Kore', 'Puck', 'Fenrir', 'Zephyr'].includes(params.voice)
+      ? params.voice
+      : 'Charon';
+
+  const nonEmptyClips = [...params.clips]
+    .sort((a, b) => a.clipIndex - b.clipIndex)
+    .map((c) => ({
+      clipIndex: c.clipIndex,
+      text: ensureSentenceEnd(String(c.text || '')),
+    }))
+    .filter((c) => c.text.length > 0);
+
+  if (nonEmptyClips.length === 0) {
+    throw new Error('Brak tekstu lektora do wygenerowania mowy.');
+  }
+
+  // Single-pass One-Take prompt with crisp natural paragraph pauses so tone, pitch, and pace stay 100% consistent
+  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n\n');
+
+  const result = await runWithGeminiFailover(
+    `Generowanie spójnego lektora PL One-Take (Gemini TTS ${voice})`,
+    async (ai) => {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: combinedScriptText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: `${VOICE_STYLE_HINTS[voice]} Maintain completely uniform vocal tone, volume, and steady pacing across every paragraph, with a brief clean pause between paragraphs.`,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'pl-PL',
+              voice,
+            },
+          ],
+        },
+      });
+
+      const audioOut = interaction.output_audio;
+      if (!audioOut?.data) {
+        throw new Error('Gemini TTS nie zwrócił ścieżki dźwiękowej.');
+      }
+      return Buffer.from(audioOut.data, 'base64');
+    },
+    { apiVersion: 'v1beta', timeoutMs: 30_000 },
+  );
+
+  const latestFailoverNotice: FailoverNotice | undefined = result.failoverNotice;
+  const stamp = Date.now();
+  const rawPath = path.join(jobDir, `tts-raw-${stamp}.wav`);
+  const fullFilename = `tts-full-${stamp}.wav`;
+  const fullPath = path.join(jobDir, fullFilename);
+  fs.writeFileSync(rawPath, result.data);
+
+  // Normalize loudness to consistent broadcast level without clipping
+  try {
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i',
+      rawPath,
+      '-af',
+      'loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000',
+      fullPath,
+    ]);
+  } catch {
+    fs.copyFileSync(rawPath, fullPath);
+  } finally {
+    fs.rmSync(rawPath, { force: true });
+  }
+
+  const fullProbe = await probeMediaFile(fullPath);
+  const totalDur = fullProbe.durationSec > 0 ? fullProbe.durationSec : 18;
+  const generatedClips: GeneratedTtsClipAudio[] = [];
+
+  if (nonEmptyClips.length === 1) {
+    const clipFilename = `tts-clip-${nonEmptyClips[0].clipIndex}-${stamp}.wav`;
+    fs.copyFileSync(fullPath, path.join(jobDir, clipFilename));
+    generatedClips.push({
+      clipIndex: nonEmptyClips[0].clipIndex,
+      filename: clipFilename,
+      audioUrl: `/api/assembly/files/${jobId}/${clipFilename}`,
+      durationSec: totalDur,
+      text: nonEmptyClips[0].text,
+    });
+
+    return {
+      jobId,
+      voice,
+      clips: generatedClips,
+      fullAudioUrl: `/api/assembly/files/${jobId}/${fullFilename}`,
+      totalDurationSec: totalDur,
+      isOneTake: true,
+      splitMode: 'single',
+      ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
+    };
+  }
+
+  // Detect natural silence gaps in the One-Take recording to slice cleanly between scenes
+  let gaps = await detectAudioSilenceGaps(fullPath, '-32dB', 0.14);
+  if (gaps.length < nonEmptyClips.length - 1) {
+    gaps = await detectAudioSilenceGaps(fullPath, '-26dB', 0.08);
+  }
+  const interiorGaps = gaps.filter(
+    (g) => g.mid > 0.5 && g.mid < Math.max(1, totalDur - 0.5),
+  );
+
+  const weights = nonEmptyClips.map((c) => estimateSpeechWeight(c.text));
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+
+  const splitPoints: number[] = [0];
+  let cumulativeWeight = 0;
+  let allMatchedSilence = true;
+
+  for (let i = 0; i < nonEmptyClips.length - 1; i++) {
+    cumulativeWeight += weights[i];
+    const targetTime = (cumulativeWeight / totalWeight) * totalDur;
+    const minAllowed = splitPoints[splitPoints.length - 1] + 0.7;
+    const maxAllowed = totalDur - 0.7 * (nonEmptyClips.length - 1 - i);
+
+    const candidateGaps = interiorGaps.filter(
+      (g) =>
+        g.mid >= minAllowed &&
+        g.mid <= maxAllowed &&
+        Math.abs(g.mid - targetTime) <= 2.4,
+    );
+
+    if (candidateGaps.length > 0) {
+      candidateGaps.sort((a, b) => {
+        const scoreA = Math.abs(a.mid - targetTime) - Math.min(0.45, a.duration) * 0.6;
+        const scoreB = Math.abs(b.mid - targetTime) - Math.min(0.45, b.duration) * 0.6;
+        return scoreA - scoreB;
+      });
+      splitPoints.push(Number(candidateGaps[0].mid.toFixed(3)));
+    } else {
+      allMatchedSilence = false;
+      const clamped = Math.min(maxAllowed, Math.max(minAllowed, targetTime));
+      splitPoints.push(Number(clamped.toFixed(3)));
+    }
+  }
+  splitPoints.push(totalDur);
+
+  for (let i = 0; i < nonEmptyClips.length; i++) {
+    const clip = nonEmptyClips[i];
+    const startSec = splitPoints[i];
+    const endSec = splitPoints[i + 1];
+    const segDur = Math.max(0.4, endSec - startSec);
+    const clipFilename = `tts-clip-${clip.clipIndex}-${stamp}.wav`;
+    const clipOutPath = path.join(jobDir, clipFilename);
+
+    const fadeOutStart = Math.max(0.05, segDur - 0.015);
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i',
+      fullPath,
+      '-ss',
+      startSec.toFixed(3),
+      '-to',
+      endSec.toFixed(3),
+      '-af',
+      `afade=t=in:st=0:d=0.015,afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.015`,
+      clipOutPath,
+    ]);
+
+    const segProbe = await probeMediaFile(clipOutPath);
+    generatedClips.push({
+      clipIndex: clip.clipIndex,
+      filename: clipFilename,
+      audioUrl: `/api/assembly/files/${jobId}/${clipFilename}`,
+      durationSec: segProbe.durationSec || Number(segDur.toFixed(2)),
+      text: clip.text,
+    });
+  }
+
+  return {
+    jobId,
+    voice,
+    clips: generatedClips,
+    fullAudioUrl: `/api/assembly/files/${jobId}/${fullFilename}`,
+    totalDurationSec: totalDur,
+    isOneTake: true,
+    splitMode: allMatchedSilence ? 'silence' : 'proportional',
+    ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
+  };
+}
+
+interface KaraokeWordToken {
+  display: string;
+  weight: number;
+  sentenceEnd: boolean;
+  clausePause: boolean;
+}
+
+interface KaraokeChunk {
+  lines: KaraokeWordToken[][];
+  words: KaraokeWordToken[];
+  endsWithSentence: boolean;
+}
+
+function formatAssTime(sec: number): string {
+  const safe = Math.max(0, sec);
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const cs = Math.min(99, Math.round((safe - Math.floor(safe)) * 100));
+  return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(
+    2,
+    '0',
+  )}.${String(cs).padStart(2, '0')}`;
+}
+
+function escapeAssText(text: string): string {
+  return text.replace(/\{/g, '(').replace(/\}/g, ')');
+}
+
+function tokenizeForKaraoke(rawText: string): KaraokeWordToken[] {
+  const displayNormalized = normalizeVoiceoverForKaraokeDisplay(rawText);
+  const clean = escapeAssText(
+    displayNormalized.replace(/[ \t\r\n]+/g, ' ').trim(),
+  );
+  if (!clean) return [];
+  const rawTokens = clean.split(' ').filter(Boolean);
+
+  return rawTokens
+    .map((tok) => {
+      const hasMajorPause = /[.!?…;]$/.test(tok);
+      const hasMinorPause = /[,:]$/.test(tok);
+      // Strip trailing commas/periods for clean Shorts typography while keeping ! ? % and domain dots intact
+      const stripped = tok.replace(/[,.;:]+$/, '') || tok;
+      // Convert glued non-breaking spaces back to clean spaces for Anton font rendering
+      const upperDisplay = stripped.replace(/\u00A0/g, ' ').toLocaleUpperCase('pl-PL');
+      const letterCount = upperDisplay.replace(/[^\p{L}\p{N}]/gu, '').length;
+      const pauseBonus = hasMajorPause ? 2.1 : hasMinorPause ? 1.0 : 0;
+      const weight = Math.max(1.8, letterCount * 0.45 + 1.1) + pauseBonus;
+      return {
+        display: upperDisplay,
+        weight,
+        sentenceEnd: hasMajorPause,
+        clausePause: hasMinorPause,
+      };
+    })
+    .filter((t) => t.display.length > 0);
+}
+
+function balanceChunkIntoLines(words: KaraokeWordToken[]): KaraokeWordToken[][] {
+  if (words.length <= 1) return [words];
+  const fullLen = words.map((w) => w.display).join(' ').length;
+  if (words.length === 2 && fullLen <= 16) {
+    return [words];
+  }
+
+  let bestSplitIdx = 1;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < words.length; i++) {
+    const leftLen = words
+      .slice(0, i)
+      .map((w) => w.display)
+      .join(' ').length;
+    const rightLen = words
+      .slice(i)
+      .map((w) => w.display)
+      .join(' ').length;
+    // Slight preference for slightly shorter or balanced top line like "TU NIE / MA TAKICH ROZMIARÓW"
+    const penalty = Math.max(leftLen, rightLen) * 1.1 + Math.abs(leftLen - rightLen) * 0.4;
+    if (penalty < bestScore) {
+      bestScore = penalty;
+      bestSplitIdx = i;
+    }
+  }
+
+  return [words.slice(0, bestSplitIdx), words.slice(bestSplitIdx)];
+}
+
+function groupTokensIntoKaraokeChunks(tokens: KaraokeWordToken[]): KaraokeChunk[] {
+  const chunks: KaraokeChunk[] = [];
+  let current: KaraokeWordToken[] = [];
+  let currentChars = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const nextChars = currentChars + (current.length > 0 ? 1 : 0) + tok.display.length;
+
+    const shouldFlushBefore =
+      current.length > 0 &&
+      (current.length >= 4 || (nextChars > 26 && current.length >= 2));
+
+    if (shouldFlushBefore) {
+      chunks.push({
+        lines: balanceChunkIntoLines(current),
+        words: current,
+        endsWithSentence: current[current.length - 1]?.sentenceEnd ?? false,
+      });
+      current = [];
+      currentChars = 0;
+    }
+
+    current.push(tok);
+    currentChars += (current.length > 1 ? 1 : 0) + tok.display.length;
+
+    const shouldFlushAfter =
+      tok.sentenceEnd ||
+      current.length >= 4 ||
+      (tok.clausePause && current.length >= 2) ||
+      (currentChars >= 22 && current.length >= 3);
+
+    if (shouldFlushAfter) {
+      chunks.push({
+        lines: balanceChunkIntoLines(current),
+        words: current,
+        endsWithSentence: tok.sentenceEnd,
+      });
+      current = [];
+      currentChars = 0;
+    }
+  }
+
+  if (current.length > 0) {
+    // Only merge a trailing 1-word orphan if the previous chunk did NOT already end a sentence
+    if (current.length === 1 && chunks.length > 0 && !chunks[chunks.length - 1].endsWithSentence) {
+      const prev = chunks[chunks.length - 1];
+      if (prev.words.length <= 3) {
+        const merged = [...prev.words, ...current];
+        chunks[chunks.length - 1] = {
+          lines: balanceChunkIntoLines(merged),
+          words: merged,
+          endsWithSentence: current[current.length - 1]?.sentenceEnd ?? false,
+        };
+        current = [];
+      }
+    }
+    if (current.length > 0) {
+      chunks.push({
+        lines: balanceChunkIntoLines(current),
+        words: current,
+        endsWithSentence: current[current.length - 1]?.sentenceEnd ?? false,
+      });
+    }
+  }
+
+  return chunks;
+}
+
+function buildAssSubtitlesContent(params: {
+  timings: Array<{
+    clipIndex: number;
+    startSec: number;
+    endSec: number;
+    speechStartSec: number;
+    speechEndSec: number;
+    karaokeText: string;
+  }>;
+  burnCaptions: boolean;
+  endCard?: {
+    startSec: number;
+    endSec: number;
+    ctaDomainText: string;
+  };
+}): string {
+  const events: string[] = [];
+
+  if (params.burnCaptions) {
+    for (const item of params.timings) {
+      const tokens = tokenizeForKaraoke(item.karaokeText);
+      const chunks = groupTokensIntoKaraokeChunks(tokens);
+      const totalWeight = tokens.reduce((sum, t) => sum + t.weight, 0);
+      const hardCapEnd = params.endCard
+        ? Math.min(item.endSec, params.endCard.startSec - 0.03)
+        : item.endSec;
+      const safeSpeechEnd = Math.min(hardCapEnd, Math.max(item.speechStartSec + 0.35, item.speechEndSec));
+      const activeWindow = Math.max(0.35, safeSpeechEnd - item.speechStartSec);
+
+      if (chunks.length > 0 && totalWeight > 0) {
+        let timeCursor = item.speechStartSec;
+
+        for (const chunk of chunks) {
+          const wordSlots: Array<{ start: number; end: number }> = [];
+          for (const w of chunk.words) {
+            const wDur = (w.weight / totalWeight) * activeWindow;
+            const wStart = timeCursor;
+            const wEnd = Math.min(hardCapEnd, wStart + wDur);
+            wordSlots.push({ start: wStart, end: Math.max(wStart + 0.04, wEnd) });
+            timeCursor = wEnd;
+          }
+
+          for (let activeIdx = 0; activeIdx < chunk.words.length; activeIdx++) {
+            const slot = wordSlots[activeIdx];
+            if (slot.start >= hardCapEnd) continue;
+            const startStr = formatAssTime(slot.start);
+            const endStr = formatAssTime(Math.min(hardCapEnd, slot.end));
+
+            let wordCounterGlow = 0;
+            const glowLineStr = chunk.lines
+              .map((line) =>
+                line
+                  .map((w) => {
+                    const isAct = wordCounterGlow++ === activeIdx;
+                    return isAct
+                      ? `{\\c&H001C26FF&\\3c&H001218D8&\\blur5}${w.display}`
+                      : `{\\alpha&HFF&}${w.display}`;
+                  })
+                  .join(' '),
+              )
+              .join('\\N');
+
+            let wordCounterMain = 0;
+            const mainLineStr = chunk.lines
+              .map((line) =>
+                line
+                  .map((w) => {
+                    const isAct = wordCounterMain++ === activeIdx;
+                    return isAct
+                      ? `{\\c&H00262DFF&}${w.display}`
+                      : `{\\c&H00FFFFFF&}${w.display}`;
+                  })
+                  .join(' '),
+              )
+              .join('\\N');
+
+            events.push(
+              `Dialogue: 0,${startStr},${endStr},KaraokeGlow,,0,0,0,,${glowLineStr}`,
+            );
+            events.push(
+              `Dialogue: 1,${startStr},${endStr},KaraokeMain,,0,0,0,,${mainLineStr}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (params.endCard && params.endCard.ctaDomainText) {
+    const start = formatAssTime(params.endCard.startSec);
+    const end = formatAssTime(params.endCard.endSec);
+    const domainUpper = escapeAssText(
+      params.endCard.ctaDomainText.toLocaleUpperCase('pl-PL'),
+    );
+    const domainFontSize = domainUpper.length > 26 ? 62 : 78;
+
+    events.push(
+      `Dialogue: 1,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(540,745)\\fad(180,100)}PEŁNE ZESTAWIENIE I WARUNKI`,
+    );
+    events.push(
+      `Dialogue: 0,${start},${end},EndCardGlow,,0,0,0,,{\\an5\\pos(540,940)\\fs${domainFontSize}\\blur6\\fad(180,100)}${domainUpper}`,
+    );
+    events.push(
+      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(540,940)\\fs${domainFontSize}\\fad(180,100)}${domainUpper}`,
+    );
+    events.push(
+      `Dialogue: 1,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(540,1155)\\fad(220,100)}LINK W PRZYPIĘTYM KOMENTARZU`,
+    );
+  }
+
+  return `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 1
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: KaraokeGlow,Anton,86,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,72,440,1
+Style: KaraokeMain,Anton,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,72,72,440,1
+Style: EndCardKicker,Anton,52,&H00A7E66E,&H00A7E66E,&H00081814,&H00000000,0,0,0,0,100,100,2,0,1,4.5,0,5,72,72,0,1
+Style: EndCardGlow,Anton,78,&H0075E034,&H0075E034,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,7,0,5,72,72,0,1
+Style: EndCardDomain,Anton,78,&H00FFFFFF,&H00FFFFFF,&H00061410,&H80000000,0,0,0,0,100,100,2,0,1,6,2,5,72,72,0,1
+Style: EndCardSub,Anton,48,&H0055D8FA,&H0055D8FA,&H00081814,&H00000000,0,0,0,0,100,100,1.5,0,1,4.5,0,5,72,72,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+${events.join('\n')}
+`;
+}
+
+async function resolveImageFallbackToFile(
+  jobDir: string,
+  clipIndex: number,
+  imageUrl: string,
+): Promise<string> {
+  const outPath = path.join(jobDir, `fallback-img-${clipIndex}-${Date.now()}.png`);
+
+  if (imageUrl.startsWith('data:image/')) {
+    const match = imageUrl.match(/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/);
+    if (!match) {
+      throw new Error(`Nieprawidłowy format obrazu dla Klipu ${clipIndex}.`);
+    }
+    fs.writeFileSync(outPath, Buffer.from(match[1], 'base64'));
+    return outPath;
+  }
+
+  let targetUrl = imageUrl;
+  let kind: 'logo' | 'banner' | 'photo' = 'photo';
+
+  if (imageUrl.startsWith('/api/media/proxy')) {
+    const u = new URL(imageUrl, 'http://localhost');
+    targetUrl = u.searchParams.get('url') || '';
+    const rawKind = u.searchParams.get('kind') || '';
+    if (rawKind === 'logo' || rawKind === 'banner') {
+      kind = rawKind;
+    }
+  }
+
+  if (!targetUrl) {
+    throw new Error(`Brak poprawnego URL grafiki dla Klipu ${clipIndex}.`);
+  }
+
+  const proxied = await proxyMediaAsset(targetUrl, {
+    format916: true,
+    kind,
+  });
+  fs.writeFileSync(outPath, proxied.buffer);
+  return outPath;
+}
+
+async function generateLowerThirdVignettePng(outPath: string): Promise<void> {
+  const width = 1080;
+  const height = 1920;
+  const raw = Buffer.alloc(width * height * 4);
+  const fadeStartY = Math.floor(height * 0.50);
+
+  for (let y = fadeStartY; y < height; y++) {
+    const progress = (y - fadeStartY) / (height - fadeStartY);
+    const alpha = Math.min(255, Math.round(Math.pow(progress, 1.25) * 0.80 * 255));
+    const rowStart = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      const idx = rowStart + x * 4;
+      raw[idx] = 6;
+      raw[idx + 1] = 10;
+      raw[idx + 2] = 16;
+      raw[idx + 3] = alpha;
+    }
+  }
+
+  await sharp(raw, {
+    raw: { width, height, channels: 4 },
+  })
+    .png()
+    .toFile(outPath);
+}
+
+async function generateBrandCtaEndCardPng(outPath: string): Promise<void> {
+  const svg = `<svg width="1080" height="1920" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
+        <stop offset="0%" stop-color="#132934"/>
+        <stop offset="50%" stop-color="#113831"/>
+        <stop offset="100%" stop-color="#10242c"/>
+      </linearGradient>
+      <radialGradient id="glow" cx="50%" cy="50%" r="55%">
+        <stop offset="0%" stop-color="#10b981" stop-opacity="0.32"/>
+        <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <rect width="1080" height="1920" fill="url(#bg)"/>
+    <rect width="1080" height="1920" fill="url(#glow)"/>
+    <rect x="64" y="610" width="952" height="680" rx="36" fill="#0f2c27" fill-opacity="0.94" stroke="#10b981" stroke-opacity="0.88" stroke-width="4"/>
+    <rect x="330" y="665" width="420" height="6" rx="3" fill="#34d399" fill-opacity="0.9"/>
+    <rect x="240" y="1045" width="600" height="4" rx="2" fill="#facc15" fill-opacity="0.55"/>
+  </svg>`;
+
+  await sharp(Buffer.from(svg)).png().toFile(outPath);
+}
+
+async function createCtaEndCardSegment(params: {
+  jobDir: string;
+  stamp: number;
+  durationSec: number;
+  tempFilesToClean: string[];
+}): Promise<string> {
+  const bgPath = path.join(params.jobDir, `cta-bg-${params.stamp}.png`);
+  const endCardVideoPath = path.join(params.jobDir, `cta-endcard-${params.stamp}.mp4`);
+  params.tempFilesToClean.push(bgPath, endCardVideoPath);
+
+  await generateBrandCtaEndCardPng(bgPath);
+  const totalFrames = Math.max(30, Math.round(params.durationSec * 30));
+
+  await execFileAsync(
+    'ffmpeg',
+    [
+      '-y',
+      '-framerate',
+      '30',
+      '-loop',
+      '1',
+      '-t',
+      params.durationSec.toFixed(3),
+      '-i',
+      bgPath,
+      '-f',
+      'lavfi',
+      '-t',
+      params.durationSec.toFixed(3),
+      '-i',
+      'anullsrc=r=48000:cl=stereo',
+      '-filter_complex',
+      `[0:v]scale=1120:1992,zoompan=z='1+0.035*min(1,on/${totalFrames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30,setsar=1[vout];[1:a]aresample=48000,aformat=channel_layouts=stereo[aout]`,
+      '-map',
+      '[vout]',
+      '-map',
+      '[aout]',
+      '-t',
+      params.durationSec.toFixed(3),
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '19',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      endCardVideoPath,
+    ],
+    { timeout: 60_000 },
+  );
+
+  return endCardVideoPath;
+}
+
+async function verifyRenderedVideoPostQa(params: {
+  finalPath: string;
+  finalProbe: ProbeResult;
+  fileSizeBytes: number;
+  usedVoiceover: boolean;
+  allowSilentVideo?: boolean;
+  bodyEndSec?: number;
+  preQa: ReturnType<typeof evaluatePreRenderQa>;
+}): Promise<VideoAssemblyQaReport> {
+  const warnings = [...params.preQa.warnings];
+  const errors = [...params.preQa.errors];
+
+  const resolutionOk =
+    params.finalProbe.width === 1080 && params.finalProbe.height === 1920;
+  if (!resolutionOk) {
+    errors.push(
+      `Nieprawidłowa rozdzielczość wyjściowa (${params.finalProbe.width}×${params.finalProbe.height}, wymagane 1080×1920).`,
+    );
+  }
+
+  const durationOk =
+    params.finalProbe.durationSec >= 3 &&
+    params.finalProbe.durationSec <= 65 &&
+    params.fileSizeBytes > 10_000;
+  if (!durationOk) {
+    errors.push(
+      `Nieprawidłowy czas lub rozmiar finalnego MP4 (${params.finalProbe.durationSec}s, ${params.fileSizeBytes} B).`,
+    );
+  }
+
+  const audioPresent = params.finalProbe.hasAudio;
+  if (!audioPresent) {
+    errors.push('Brak ścieżki audio w wyrenderowanym pliku MP4.');
+  }
+
+  const streamDeltaSec = Math.abs(
+    params.finalProbe.videoDurationSec - params.finalProbe.audioDurationSec,
+  );
+  const audioVideoSynced = !audioPresent || streamDeltaSec <= 0.35;
+  if (!audioVideoSynced) {
+    warnings.push(
+      `Różnica czasu między wideo (${params.finalProbe.videoDurationSec}s) a audio (${params.finalProbe.audioDurationSec}s).`,
+    );
+  }
+
+  let audioLevelOk = Boolean(params.allowSilentVideo);
+  if (audioPresent && !params.allowSilentVideo) {
+    try {
+      const { stderr } = await execFileAsync(
+        'ffmpeg',
+        ['-hide_banner', '-i', params.finalPath, '-af', 'volumedetect', '-f', 'null', '-'],
+        { timeout: 45_000 },
+      );
+      const maxVolMatch = stderr.match(/max_volume:\s*(-?[0-9.]+)\s*dB/i);
+      const maxVolDb = maxVolMatch ? Number(maxVolMatch[1]) : -100;
+      audioLevelOk = Number.isFinite(maxVolDb) && maxVolDb > -45;
+      if (!audioLevelOk) {
+        errors.push(
+          `Ścieżka audio wyrenderowanego MP4 jest wyciszona lub pusta (max_volume ${maxVolDb} dB).`,
+        );
+      }
+    } catch {
+      audioLevelOk = false;
+      errors.push('Nie udało się zweryfikować głośności ścieżki audio w MP4.');
+    }
+  }
+
+  let noBlackFrames = true;
+  let noFreezeFrames = true;
+  try {
+    const { stderr } = await execFileAsync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-i',
+        params.finalPath,
+        '-vf',
+        'blackdetect=d=0.6:pix_th=0.08,freezedetect=n=-45dB:d=1.6',
+        '-f',
+        'null',
+        '-',
+      ],
+      { timeout: 45_000 },
+    );
+    const blackMatches = stderr.match(/black_duration:\s*([0-9.]+)/g) ?? [];
+    if (blackMatches.length > 0) {
+      noBlackFrames = false;
+      errors.push(
+        `Wykryto puste/czarne klatki w wyrenderowanym pliku (${blackMatches[0]}).`,
+      );
+    }
+
+    const bodyLimit = params.bodyEndSec ?? params.finalProbe.videoDurationSec;
+    const freezeStarts = [...stderr.matchAll(/freeze_start:\s*([0-9.]+)/g)].map((m) =>
+      Number(m[1]),
+    );
+    const freezeDurs = [...stderr.matchAll(/freeze_duration:\s*([0-9.]+)/g)].map((m) =>
+      Number(m[1]),
+    );
+    for (let idx = 0; idx < freezeDurs.length; idx++) {
+      const fStart = freezeStarts[idx] ?? 0;
+      const fDur = freezeDurs[idx] ?? 0;
+      if (fStart < bodyLimit - 0.15 && fDur >= 1.6) {
+        noFreezeFrames = false;
+        warnings.push(
+          `Wykryto zatrzymanie ruchu obrazu (${fDur.toFixed(1)}s od ${fStart.toFixed(1)}s).`,
+        );
+        break;
+      }
+    }
+  } catch {
+    warnings.push('Nie udało się przeprowadzić pełnej detekcji czarnych klatek lub zastoju ruchu.');
+  }
+
+  const status =
+    errors.length > 0 ? 'blocked' : warnings.length > 0 ? 'review' : 'pass';
+
+  return {
+    status,
+    warnings,
+    errors,
+    checks: {
+      resolutionOk,
+      durationOk,
+      audioPresent,
+      audioLevelOk,
+      noBlackFrames,
+      noDuplicateSentences: params.preQa.noDuplicateSentences,
+      wordBudgetOk: params.preQa.wordBudgetOk,
+      audioVideoSynced,
+      noFreezeFrames,
+    },
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export interface RenderClipSpec {
+  index: number;
+  sourceType: 'uploaded_video' | 'image_fallback';
+  clipFilename?: string;
+  imageUrl?: string;
+  targetDurationSec?: number;
+  fallbackDurationSec?: number;
+  sourceStartOffsetSec?: number;
+  onScreenText: string;
+  voiceoverPl?: string;
+  ttsFilename?: string;
+  keepOriginalAudio: boolean;
+}
+
+export async function renderFinalShortVideo(params: {
+  jobId: string;
+  clips: RenderClipSpec[];
+  burnCaptions: boolean;
+  showCtaBannerOnClip3: boolean;
+  ctaDomainText?: string;
+  strictQa?: boolean;
+  requireVoiceover?: boolean;
+  allowSilentVideo?: boolean;
+}): Promise<AssembledVideoResult> {
+  cleanupExpiredAssemblyJobs();
+  const jobId = sanitizeJobId(params.jobId);
+  const jobDir = getJobDir(jobId);
+
+  const orderedClips = [...params.clips].sort((a, b) => a.index - b.index);
+  if (orderedClips.length === 0) {
+    throw new Error('Brak scen wideo lub grafik 9:16 do zmontowania filmu.');
+  }
+
+  const hasAnyResolvableAudioInput = orderedClips.some((clip) => {
+    if (clip.keepOriginalAudio) return true;
+    if (!clip.ttsFilename) return false;
+    return Boolean(resolveJobFilePath(jobId, clip.ttsFilename));
+  });
+
+  if (params.requireVoiceover !== false && !params.allowSilentVideo && !hasAnyResolvableAudioInput) {
+    throw new Error(
+      'QA_BLOCKED: Brak ścieżki audio lektora PL (TTS). Montaż został zablokowany, aby nie utworzyć niemego pliku MP4.',
+    );
+  }
+
+  const preQa = evaluatePreRenderQa({ clips: orderedClips });
+  if (preQa.status === 'blocked' || (params.strictQa && preQa.status !== 'pass')) {
+    const reasons = [...preQa.errors, ...preQa.warnings].join(' ');
+    throw new Error(`QA_BLOCKED: ${reasons || 'Skrypt nie przeszedł kontroli jakości przed montażem.'}`);
+  }
+
+  const stamp = Date.now();
+  const tempFilesToClean: string[] = [];
+  const normalizedSegments: Array<{
+    filePath: string;
+    durationSec: number;
+    clipIndex: number;
+    speechOffsetStart: number;
+    speechOffsetEnd: number;
+    karaokeText: string;
+  }> = [];
+
+  let usedVoiceover = false;
+
+  try {
+    for (let idx = 0; idx < orderedClips.length; idx++) {
+      const clip = orderedClips[idx];
+      const ttsPath = clip.ttsFilename
+        ? resolveJobFilePath(jobId, clip.ttsFilename)
+        : null;
+      const ttsDuration = ttsPath ? (await probeMediaFile(ttsPath)).durationSec : 0;
+      if (ttsPath) usedVoiceover = true;
+
+      // Pad small pre-roll silence on scenes after a cut/transition so acrossfade never clips opening syllables
+      const preRollMs = idx > 0 && ttsPath ? 140 : 0;
+      const preRollSec = preRollMs / 1000;
+      const normOutPath = path.join(jobDir, `norm-clip-${clip.index}-${stamp}.mp4`);
+      tempFilesToClean.push(normOutPath);
+
+      if (clip.sourceType === 'uploaded_video') {
+        if (!clip.clipFilename) {
+          throw new Error(`Brak pliku wideo dla Sceny ${clip.index}.`);
+        }
+        const videoPath = resolveJobFilePath(jobId, clip.clipFilename);
+        if (!videoPath) {
+          throw new Error(`Nie znaleziono pliku wideo dla Sceny ${clip.index}.`);
+        }
+
+        const vProbe = await probeMediaFile(videoPath);
+        const baseDur = vProbe.durationSec > 0 ? vProbe.durationSec : 5;
+        const neededVoiceDur =
+          ttsDuration > 0
+            ? Math.max(2.0, preRollSec + ttsDuration + 0.25)
+            : Math.max(2.2, clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5);
+        const targetDur = neededVoiceDur;
+
+        const args: string[] = ['-y'];
+        const filters: string[] = [];
+        const videoFilterSteps: string[] = [
+          'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1',
+        ];
+
+        if (baseDur >= targetDur) {
+          // Smart middle trim: skip fade-ins/slow start if clip has ample headroom
+          const headroom = baseDur - targetDur;
+          const startOffset =
+            typeof clip.sourceStartOffsetSec === 'number' && clip.sourceStartOffsetSec >= 0
+              ? Math.min(headroom, clip.sourceStartOffsetSec)
+              : headroom > 1.2
+              ? Math.min(0.65, headroom * 0.3)
+              : 0;
+          if (startOffset > 0.05) {
+            args.push('-ss', startOffset.toFixed(3));
+          }
+          args.push('-i', videoPath);
+        } else {
+          // Stock clip shorter than speech segment: gentle slow-down up to 1.2x or seamless loop without freeze frames
+          const slowFactor = Math.min(1.2, targetDur / baseDur);
+          if (targetDur <= baseDur * 1.2 + 0.05) {
+            args.push('-i', videoPath);
+            if (slowFactor > 1.01) {
+              videoFilterSteps.push(`setpts=${slowFactor.toFixed(4)}*PTS,fps=30`);
+            }
+          } else {
+            args.push('-stream_loop', '-1', '-i', videoPath);
+          }
+        }
+
+        filters.push(`[0:v]${videoFilterSteps.join(',')}[vout]`);
+
+        const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
+        if (ttsPath) {
+          args.push('-i', ttsPath);
+          if (clip.keepOriginalAudio && vProbe.hasAudio) {
+            filters.push(
+              `[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.15,apad=whole_dur=${targetDur.toFixed(
+                3,
+              )}[bga]`,
+            );
+            filters.push(
+              `[1:a]${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
+                3,
+              )}[voa]`,
+            );
+            filters.push('[bga][voa]amix=inputs=2:duration=first:normalize=0[aout]');
+          } else {
+            filters.push(
+              `[1:a]${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
+                3,
+              )}[aout]`,
+            );
+          }
+        } else if (clip.keepOriginalAudio && vProbe.hasAudio) {
+          filters.push(
+            `[0:a]aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur=${targetDur.toFixed(
+              3,
+            )}[aout]`,
+          );
+        } else {
+          args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+          filters.push('[1:a]anull[aout]');
+        }
+
+        args.push(
+          '-filter_complex',
+          filters.join(';'),
+          '-map',
+          '[vout]',
+          '-map',
+          '[aout]',
+          '-t',
+          targetDur.toFixed(3),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '20',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          normOutPath,
+        );
+
+        await execFileAsync('ffmpeg', args, { timeout: 120_000 });
+      } else {
+        if (!clip.imageUrl) {
+          throw new Error(`Wybierz grafikę 9:16 dla Sceny ${clip.index}.`);
+        }
+        const imagePath = await resolveImageFallbackToFile(
+          jobDir,
+          clip.index,
+          clip.imageUrl,
+        );
+        tempFilesToClean.push(imagePath);
+        const defaultDur = clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5;
+        const targetDur = Math.max(
+          defaultDur,
+          ttsDuration > 0 ? preRollSec + ttsDuration + 0.25 : 0,
+        );
+        const totalFrames = Math.max(30, Math.round(targetDur * 30));
+
+        const args: string[] = [
+          '-y',
+          '-framerate',
+          '30',
+          '-loop',
+          '1',
+          '-t',
+          targetDur.toFixed(3),
+          '-i',
+          imagePath,
+        ];
+        const filters: string[] = [
+          `[0:v]scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='1+0.075*min(1,on/${totalFrames})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,setsar=1[vout]`,
+        ];
+
+        const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
+        if (ttsPath) {
+          args.push('-i', ttsPath);
+          filters.push(
+            `[1:a]${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
+              3,
+            )}[aout]`,
+          );
+        } else {
+          args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+          filters.push('[1:a]anull[aout]');
+        }
+
+        args.push(
+          '-filter_complex',
+          filters.join(';'),
+          '-map',
+          '[vout]',
+          '-map',
+          '[aout]',
+          '-t',
+          targetDur.toFixed(3),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '20',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          normOutPath,
+        );
+
+        await execFileAsync('ffmpeg', args, { timeout: 120_000 });
+      }
+
+      const normProbe = await probeMediaFile(normOutPath);
+      const segDur =
+        normProbe.videoDurationSec > 0
+          ? normProbe.videoDurationSec
+          : normProbe.durationSec > 0
+          ? normProbe.durationSec
+          : 6;
+
+      let speechOffsetStart = preRollSec + 0.03;
+      let speechOffsetEnd =
+        ttsDuration > 0.4
+          ? Math.min(segDur - 0.1, preRollSec + ttsDuration)
+          : Math.max(0.5, segDur - 0.15);
+      if (ttsPath && ttsDuration > 0.5) {
+        try {
+          const gaps = await detectAudioSilenceGaps(ttsPath, '-40dB', 0.06);
+          const leading = gaps.find((g) => g.start <= 0.08 && g.end < ttsDuration * 0.35);
+          const trailing = [...gaps]
+            .reverse()
+            .find((g) => g.end >= ttsDuration - 0.12 && g.start > ttsDuration * 0.45);
+          if (leading) speechOffsetStart = preRollSec + leading.end;
+          if (trailing) {
+            speechOffsetEnd = Math.max(
+              speechOffsetStart + 0.45,
+              preRollSec + trailing.start,
+            );
+          }
+        } catch {
+          // Fallback to full TTS duration window
+        }
+      }
+
+      normalizedSegments.push({
+        filePath: normOutPath,
+        durationSec: segDur,
+        clipIndex: clip.index,
+        speechOffsetStart,
+        speechOffsetEnd,
+        karaokeText: (clip.voiceoverPl || clip.onScreenText || '').trim(),
+      });
+    }
+
+    const ctaDomainText = (params.ctaDomainText || 'raport-finansowy24.pl').trim();
+    const hasEndCard = Boolean(params.showCtaBannerOnClip3 && ctaDomainText);
+    const endCardDurationSec = 2.2;
+    let endCardActualDur = endCardDurationSec;
+    let endCardFilePath: string | null = null;
+    if (hasEndCard) {
+      endCardFilePath = await createCtaEndCardSegment({
+        jobDir,
+        stamp,
+        durationSec: endCardDurationSec,
+        tempFilesToClean,
+      });
+      const endCardProbe = await probeMediaFile(endCardFilePath);
+      if (endCardProbe.videoDurationSec > 0) {
+        endCardActualDur = endCardProbe.videoDurationSec;
+      }
+    }
+
+    const allSegmentPaths = [
+      ...normalizedSegments.map((s) => s.filePath),
+      ...(endCardFilePath ? [endCardFilePath] : []),
+    ];
+    const allSegmentDurations = [
+      ...normalizedSegments.map((s) => s.durationSec),
+      ...(endCardFilePath ? [endCardActualDur] : []),
+    ];
+
+    const finalFilename = `short-916-${stamp}.mp4`;
+    const finalPath = path.join(jobDir, finalFilename);
+
+    const concatArgs: string[] = ['-y'];
+    for (const file of allSegmentPaths) {
+      concatArgs.push('-i', file);
+    }
+
+    const filterParts: string[] = [];
+    const segmentTimings: Array<{
+      clipIndex: number;
+      startSec: number;
+      endSec: number;
+      speechStartSec: number;
+      speechEndSec: number;
+      karaokeText: string;
+    }> = [];
+
+    let vLabel = '[0:v]';
+    let aLabel = '[0:a]';
+    let accumDur = allSegmentDurations[0];
+
+    segmentTimings.push({
+      clipIndex: normalizedSegments[0].clipIndex,
+      startSec: 0,
+      endSec: allSegmentDurations[0],
+      speechStartSec: normalizedSegments[0].speechOffsetStart,
+      speechEndSec: normalizedSegments[0].speechOffsetEnd,
+      karaokeText: normalizedSegments[0].karaokeText,
+    });
+
+    let endCardWindow: { startSec: number; endSec: number; ctaDomainText: string } | undefined;
+
+    for (let i = 1; i < allSegmentPaths.length; i++) {
+      const isCtaSeg = Boolean(endCardFilePath && i === allSegmentPaths.length - 1);
+      const transDur = isCtaSeg ? 0.20 : 0.12;
+      const safeTrans = Math.min(
+        transDur,
+        Math.max(0.06, Math.min(accumDur, allSegmentDurations[i]) * 0.22),
+      );
+      const offset = Math.max(0.1, accumDur - safeTrans);
+      const transType = isCtaSeg ? 'fade' : i % 2 === 1 ? 'smoothleft' : 'fade';
+      const nextV = `[vx${i}]`;
+      const nextA = `[ax${i}]`;
+
+      filterParts.push(
+        `${vLabel}[${i}:v]xfade=transition=${transType}:duration=${safeTrans.toFixed(
+          3,
+        )}:offset=${offset.toFixed(3)}${nextV}`,
+      );
+      filterParts.push(
+        `${aLabel}[${i}:a]acrossfade=d=${safeTrans.toFixed(3)}:c1=tri:c2=tri${nextA}`,
+      );
+
+      vLabel = nextV;
+      aLabel = nextA;
+
+      if (isCtaSeg) {
+        endCardWindow = {
+          startSec: offset + safeTrans * 0.4,
+          endSec: offset + allSegmentDurations[i],
+          ctaDomainText,
+        };
+      } else {
+        const seg = normalizedSegments[i];
+        segmentTimings.push({
+          clipIndex: seg.clipIndex,
+          startSec: offset,
+          endSec: offset + seg.durationSec,
+          speechStartSec: offset + seg.speechOffsetStart,
+          speechEndSec: offset + seg.speechOffsetEnd,
+          karaokeText: seg.karaokeText,
+        });
+      }
+
+      accumDur = offset + allSegmentDurations[i];
+    }
+
+    // Generate and overlay lower-third dark gradient vignette before burning captions
+    if (params.burnCaptions) {
+      const vignettePath = path.join(jobDir, `vignette-${stamp}.png`);
+      tempFilesToClean.push(vignettePath);
+      await generateLowerThirdVignettePng(vignettePath);
+      const vigInputIndex = allSegmentPaths.length;
+      concatArgs.push('-i', vignettePath);
+      const overlayEnable = endCardWindow
+        ? `:enable='lt(t,${endCardWindow.startSec.toFixed(3)})'`
+        : '';
+      filterParts.push(
+        `${vLabel}[${vigInputIndex}:v]overlay=0:0${overlayEnable}[vvig]`,
+      );
+      vLabel = '[vvig]';
+    }
+
+    if (params.burnCaptions || endCardWindow) {
+      const assPath = path.join(jobDir, `captions-${stamp}.ass`);
+      tempFilesToClean.push(assPath);
+      const assContent = buildAssSubtitlesContent({
+        timings: segmentTimings,
+        burnCaptions: params.burnCaptions,
+        endCard: endCardWindow,
+      });
+      fs.writeFileSync(assPath, assContent, 'utf-8');
+      const safeAssPath = assPath.replace(/\\/g, '/').replace(/:/g, '\\:');
+      const safeFontsDir = FONTS_DIR.replace(/\\/g, '/').replace(/:/g, '\\:');
+      filterParts.push(
+        `${vLabel}ass='${safeAssPath}':fontsdir='${safeFontsDir}'[vsub]`,
+      );
+      vLabel = '[vsub]';
+    }
+
+    const hasFilterGraph = filterParts.length > 0;
+    if (hasFilterGraph) {
+      filterParts.push(
+        `${aLabel}atrim=0:${accumDur.toFixed(3)},asetpts=PTS-STARTPTS[afinal]`,
+      );
+      aLabel = '[afinal]';
+      concatArgs.push('-filter_complex', filterParts.join(';'));
+    }
+
+    concatArgs.push(
+      '-map',
+      hasFilterGraph ? vLabel : '0:v',
+      '-map',
+      hasFilterGraph ? aLabel : '0:a',
+      '-t',
+      accumDur.toFixed(3),
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '19',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-movflags',
+      '+faststart',
+      finalPath,
+    );
+
+    await execFileAsync('ffmpeg', concatArgs, { timeout: 180_000 });
+
+    const finalProbe = await probeMediaFile(finalPath);
+    const stat = fs.statSync(finalPath);
+    const qaReport = await verifyRenderedVideoPostQa({
+      finalPath,
+      finalProbe,
+      fileSizeBytes: stat.size,
+      usedVoiceover,
+      allowSilentVideo: params.allowSilentVideo,
+      bodyEndSec: endCardWindow ? endCardWindow.startSec : accumDur,
+      preQa,
+    });
+
+    if (qaReport.status === 'blocked' || (params.strictQa && qaReport.status !== 'pass')) {
+      fs.rmSync(finalPath, { force: true });
+      const reasons = [...qaReport.errors, ...qaReport.warnings].join(' ');
+      throw new Error(
+        `QA_BLOCKED: Render zablokowany (${qaReport.status}): ${reasons}`,
+      );
+    }
+
+    const assembledResult: AssembledVideoResult = {
+      jobId,
+      filename: finalFilename,
+      videoUrl: `/api/assembly/files/${jobId}/${finalFilename}`,
+      durationSec: finalProbe.durationSec || Number(accumDur.toFixed(2)),
+      fileSizeBytes: stat.size,
+      width: finalProbe.width || 1080,
+      height: finalProbe.height || 1920,
+      clipCount: normalizedSegments.length,
+      hasVoiceover: usedVoiceover,
+      hasCaptions: params.burnCaptions,
+      renderedAt: new Date().toISOString(),
+      qaReport,
+    };
+
+    try {
+      fs.writeFileSync(
+        path.join(jobDir, 'render-meta.json'),
+        JSON.stringify(assembledResult, null, 2),
+        'utf-8',
+      );
+    } catch {
+      // Non-fatal metadata write failure
+    }
+
+    return assembledResult;
+  } finally {
+    for (const tmp of tempFilesToClean) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+  }
+}
+
+export async function inspectAssemblyJob(rawJobId: string): Promise<{
+  jobId: string;
+  exists: boolean;
+  assembledVideo: AssembledVideoResult | null;
+  ttsFullAudioUrl: string | null;
+  ttsDurationSec: number;
+  hasStockScenes: boolean;
+}> {
+  const jobId = sanitizeJobId(rawJobId);
+  const jobDir = path.join(ASSEMBLY_DATA_DIR, jobId);
+
+  if (!fs.existsSync(jobDir)) {
+    return {
+      jobId,
+      exists: false,
+      assembledVideo: null,
+      ttsFullAudioUrl: null,
+      ttsDurationSec: 0,
+      hasStockScenes: false,
+    };
+  }
+
+  const entries = fs.readdirSync(jobDir);
+  const hasStockScenes = entries.some((name) => /^stock-scene-\d+.*\.mp4$/i.test(name));
+
+  let assembledVideo: AssembledVideoResult | null = null;
+  const metaPath = path.join(jobDir, 'render-meta.json');
+  if (fs.existsSync(metaPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as AssembledVideoResult;
+      if (parsed?.filename && fs.existsSync(path.join(jobDir, path.basename(parsed.filename)))) {
+        assembledVideo = parsed;
+      }
+    } catch {
+      assembledVideo = null;
+    }
+  }
+
+  if (!assembledVideo) {
+    const mp4Candidates = entries
+      .filter((name) => /^short-916-.*\.mp4$/i.test(name))
+      .map((name) => {
+        const full = path.join(jobDir, name);
+        const st = fs.statSync(full);
+        return { name, full, mtimeMs: st.mtimeMs, size: st.size };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    const latestMp4 = mp4Candidates[0];
+    if (latestMp4 && latestMp4.size > 0) {
+      try {
+        const probe = await probeMediaFile(latestMp4.full);
+        const sceneCount = entries.filter((name) => /^stock-scene-\d+.*\.mp4$/i.test(name)).length;
+        assembledVideo = {
+          jobId,
+          filename: latestMp4.name,
+          videoUrl: `/api/assembly/files/${jobId}/${latestMp4.name}`,
+          durationSec: probe.durationSec || 0,
+          fileSizeBytes: latestMp4.size,
+          width: probe.width || 1080,
+          height: probe.height || 1920,
+          clipCount: sceneCount || 4,
+          hasVoiceover: probe.hasAudio,
+          hasCaptions: true,
+          renderedAt: new Date(latestMp4.mtimeMs).toISOString(),
+        };
+      } catch {
+        assembledVideo = null;
+      }
+    }
+  }
+
+  let ttsFullAudioUrl: string | null = null;
+  let ttsDurationSec = 0;
+  const ttsCandidates = entries
+    .filter((name) => /^tts-full-.*\.wav$/i.test(name))
+    .map((name) => {
+      const full = path.join(jobDir, name);
+      const st = fs.statSync(full);
+      return { name, full, mtimeMs: st.mtimeMs, size: st.size };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const latestTts = ttsCandidates[0];
+  if (latestTts && latestTts.size > 0) {
+    ttsFullAudioUrl = `/api/assembly/files/${jobId}/${latestTts.name}`;
+    try {
+      const probe = await probeMediaFile(latestTts.full);
+      ttsDurationSec = probe.audioDurationSec || probe.durationSec || 0;
+    } catch {
+      ttsDurationSec = 0;
+    }
+  }
+
+  return {
+    jobId,
+    exists: true,
+    assembledVideo,
+    ttsFullAudioUrl,
+    ttsDurationSec,
+    hasStockScenes,
+  };
+}
+
