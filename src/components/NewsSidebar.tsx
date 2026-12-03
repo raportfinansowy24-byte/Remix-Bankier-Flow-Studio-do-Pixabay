@@ -302,7 +302,15 @@ export function NewsSidebar({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onSelectItem(item)}
+                  onClick={() => {
+                    onSelectItem(item);
+                    if (typeof window !== 'undefined') {
+                      const genPanel = document.getElementById('generator-panel');
+                      if (genPanel) {
+                        genPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }
+                  }}
                   className={`w-full text-left p-3.5 transition-colors block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
                     isSelected
                       ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-l-4 border-emerald-600 dark:border-emerald-500'

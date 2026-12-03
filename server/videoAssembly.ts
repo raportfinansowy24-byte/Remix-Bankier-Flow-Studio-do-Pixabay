@@ -1026,8 +1026,8 @@ async function createCtaEndCardSegment(params: {
 }
 
 export const MIN_SHORT_DURATION_SEC = 17;
-export const OPTIMAL_SHORT_DURATION_SEC = 18;
-export const MAX_SHORT_DURATION_SEC = 26;
+export const OPTIMAL_SHORT_DURATION_SEC = 20;
+export const MAX_SHORT_DURATION_SEC = 28;
 
 async function verifyRenderedVideoPostQa(params: {
   finalPath: string;
