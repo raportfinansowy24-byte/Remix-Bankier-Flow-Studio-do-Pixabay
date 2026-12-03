@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Check,
@@ -21,7 +21,10 @@ import {
   inferNewsTypeFromContext,
   NEWS_TYPE_OPTIONS,
 } from '../utils/offerBestMatch.ts';
-import { OfferCtrChart } from './OfferCtrChart.tsx';
+
+const OfferCtrChart = lazy(() =>
+  import('./OfferCtrChart.tsx').then(({ OfferCtrChart: Chart }) => ({ default: Chart })),
+);
 
 interface OfferCatalogModalProps {
   open: boolean;
@@ -448,12 +451,20 @@ export function OfferCatalogModal({
             </div>
           ) : (
             <>
-              <OfferCtrChart
-                offers={filteredAndSortedOffers}
-                evaluations={evaluations}
-                lockedOfferId={lockedOfferId}
-                onSelectOffer={onSelectOfferForGenerator}
-              />
+              <Suspense
+                fallback={
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-500 dark:text-slate-400">
+                    Ładowanie wykresu skuteczności ofert…
+                  </div>
+                }
+              >
+                <OfferCtrChart
+                  offers={filteredAndSortedOffers}
+                  evaluations={evaluations}
+                  lockedOfferId={lockedOfferId}
+                  onSelectOffer={onSelectOfferForGenerator}
+                />
+              </Suspense>
 
               <div className="md:hidden space-y-3">
                 {filteredAndSortedOffers.map((offer) => {

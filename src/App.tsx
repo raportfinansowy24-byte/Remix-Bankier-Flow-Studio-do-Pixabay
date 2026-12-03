@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Clapperboard, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
 import {
   type AffiliateOffer,
@@ -21,12 +21,25 @@ import {
   type VideoFormat,
 } from './types.ts';
 import { NewsSidebar } from './components/NewsSidebar.tsx';
-import { ScriptWorkbench } from './components/ScriptWorkbench.tsx';
 import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
-import { OfferCatalogModal } from './components/OfferCatalogModal.tsx';
-import { LiveVoiceDrawer } from './components/LiveVoiceDrawer.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+
+const OfferCatalogModal = lazy(() =>
+  import('./components/OfferCatalogModal.tsx').then(({ OfferCatalogModal: Modal }) => ({
+    default: Modal,
+  })),
+);
+const LiveVoiceDrawer = lazy(() =>
+  import('./components/LiveVoiceDrawer.tsx').then(({ LiveVoiceDrawer: Drawer }) => ({
+    default: Drawer,
+  })),
+);
+const ScriptWorkbench = lazy(() =>
+  import('./components/ScriptWorkbench.tsx').then(({ ScriptWorkbench: Workbench }) => ({
+    default: Workbench,
+  })),
+);
 import {
   getCachedDriveToken,
   initGoogleAuth,
@@ -1661,7 +1674,14 @@ function StudioApp() {
           </div>
 
           <div className={mobileTab === 'studio' ? 'block min-w-0' : 'hidden lg:block min-w-0'}>
-            <ScriptWorkbench
+            <Suspense
+              fallback={
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-6 text-sm text-slate-500 dark:text-slate-400">
+                  Ładowanie studia skryptu…
+                </div>
+              }
+            >
+              <ScriptWorkbench
               activeNews={activeNews}
               enrichingActiveNews={Boolean(activeNews && enrichingNewsId === activeNews.id)}
               onRequestManualInput={() => {
@@ -1783,7 +1803,8 @@ function StudioApp() {
                 }
               })();
             }}
-            />
+              />
+            </Suspense>
           </div>
 
           <div
@@ -1946,34 +1967,38 @@ function StudioApp() {
         </div>
       </nav>
 
-      <OfferCatalogModal
-        open={catalogOpen}
-        onClose={() => setCatalogOpen(false)}
-        catalog={catalog}
-        activeNews={activeNews}
-        scriptHistory={scriptHistory}
-        lockedOfferId={lockedOfferId}
-        onSelectOfferForGenerator={(offerId) => {
-          handleSelectOfferForGenerator(offerId);
-          setCatalogOpen(false);
-        }}
-        syncing={syncingOffers}
-        syncError={offerSyncError}
-        onSyncNow={handleSyncOffersNow}
-        onToggleOffer={handleToggleOffer}
-        onAddCustomOffer={handleAddCustomOffer}
-        onDeleteCustomOffer={handleDeleteCustomOffer}
-        onTrackAffiliateEvent={(offerId, eventType, targetUrl) =>
-          void handleTrackAffiliateEvent(offerId, eventType, targetUrl)
-        }
-      />
+      <Suspense fallback={null}>
+        <OfferCatalogModal
+          open={catalogOpen}
+          onClose={() => setCatalogOpen(false)}
+          catalog={catalog}
+          activeNews={activeNews}
+          scriptHistory={scriptHistory}
+          lockedOfferId={lockedOfferId}
+          onSelectOfferForGenerator={(offerId) => {
+            handleSelectOfferForGenerator(offerId);
+            setCatalogOpen(false);
+          }}
+          syncing={syncingOffers}
+          syncError={offerSyncError}
+          onSyncNow={handleSyncOffersNow}
+          onToggleOffer={handleToggleOffer}
+          onAddCustomOffer={handleAddCustomOffer}
+          onDeleteCustomOffer={handleDeleteCustomOffer}
+          onTrackAffiliateEvent={(offerId, eventType, targetUrl) =>
+            void handleTrackAffiliateEvent(offerId, eventType, targetUrl)
+          }
+        />
+      </Suspense>
 
-      <LiveVoiceDrawer
-        open={liveOpen}
-        onClose={() => setLiveOpen(false)}
-        activeNews={activeNews}
-        script={script}
-      />
+      <Suspense fallback={null}>
+        <LiveVoiceDrawer
+          open={liveOpen}
+          onClose={() => setLiveOpen(false)}
+          activeNews={activeNews}
+          script={script}
+        />
+      </Suspense>
     </div>
   );
 }
