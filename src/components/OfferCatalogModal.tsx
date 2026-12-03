@@ -32,6 +32,7 @@ interface OfferCatalogModalProps {
   lockedOfferId: string;
   onSelectOfferForGenerator: (offerId: string) => void;
   syncing: boolean;
+  syncError?: string | null;
   onSyncNow: () => void;
   onToggleOffer: (id: string) => void;
   onAddCustomOffer: (payload: {
@@ -57,6 +58,8 @@ const OFFER_CATEGORY_OPTIONS: Array<{ value: OfferCategory; label: string }> = [
   { value: 'konto-firmowe', label: 'Konta i finansowanie firmowe' },
   { value: 'karta-kredytowa', label: 'Karty kredytowe' },
   { value: 'pozyczka-pozabankowa', label: 'Pożyczki pozabankowe' },
+  { value: 'ubezpieczenia', label: 'Ubezpieczenia OC/AC i majątkowe' },
+  { value: 'pozostale', label: 'Pozostałe usługi finansowe i BIK' },
 ];
 
 export function OfferCatalogModal({
@@ -68,6 +71,7 @@ export function OfferCatalogModal({
   lockedOfferId,
   onSelectOfferForGenerator,
   syncing,
+  syncError,
   onSyncNow,
   onToggleOffer,
   onAddCustomOffer,
@@ -84,7 +88,7 @@ export function OfferCatalogModal({
   const [newsTypeFilter, setNewsTypeFilter] = useState<CatalogNewsTypeFilter>(() =>
     inferNewsTypeFromContext(activeNews),
   );
-  const [onlyBestMatch, setOnlyBestMatch] = useState(false);
+  const [viewFilter, setViewFilter] = useState<'all' | 'best_match' | 'new_only'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
@@ -114,15 +118,22 @@ export function OfferCatalogModal({
     [activeNews],
   );
 
+  const newAndPromotedOffers = useMemo(
+    () => allOffers.filter((offer) => offer.isNew || offer.isPromoted),
+    [allOffers],
+  );
+
   const filteredAndSortedOffers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
     return allOffers
       .filter((offer) => {
-        if (newsTypeFilter !== 'all' && offer.category !== newsTypeFilter) {
+        if (viewFilter === 'new_only') {
+          if (!offer.isNew && !offer.isPromoted) return false;
+        } else if (newsTypeFilter !== 'all' && offer.category !== newsTypeFilter) {
           return false;
         }
-        if (onlyBestMatch && !bestMatchIds.has(offer.id)) {
+        if (viewFilter === 'best_match' && !bestMatchIds.has(offer.id)) {
           return false;
         }
         if (q) {
@@ -132,6 +143,10 @@ export function OfferCatalogModal({
         return true;
       })
       .sort((a, b) => {
+        if (viewFilter === 'new_only') {
+          const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
+          if (newDiff !== 0) return newDiff;
+        }
         const evalA = evaluations.get(a.id);
         const evalB = evaluations.get(b.id);
         const bestDiff = Number(evalB?.isBestMatch ?? false) - Number(evalA?.isBestMatch ?? false);
@@ -140,7 +155,7 @@ export function OfferCatalogModal({
         if (scoreDiff !== 0) return scoreDiff;
         return a.title.localeCompare(b.title, 'pl');
       });
-  }, [allOffers, newsTypeFilter, onlyBestMatch, searchQuery, bestMatchIds, evaluations]);
+  }, [allOffers, newsTypeFilter, viewFilter, searchQuery, bestMatchIds, evaluations]);
 
   if (!open) return null;
 
@@ -252,9 +267,9 @@ export function OfferCatalogModal({
             <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-lg shrink-0">
               <button
                 type="button"
-                onClick={() => setOnlyBestMatch(false)}
+                onClick={() => setViewFilter('all')}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  !onlyBestMatch
+                  viewFilter === 'all'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
@@ -263,9 +278,9 @@ export function OfferCatalogModal({
               </button>
               <button
                 type="button"
-                onClick={() => setOnlyBestMatch(true)}
+                onClick={() => setViewFilter('best_match')}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
-                  onlyBestMatch
+                  viewFilter === 'best_match'
                     ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
@@ -273,7 +288,28 @@ export function OfferCatalogModal({
                 <Award className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
                 Best Match ({bestMatchIds.size})
               </button>
+              <button
+                type="button"
+                onClick={() => setViewFilter('new_only')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  viewFilter === 'new_only'
+                    ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Nowości ({newAndPromotedOffers.length})
+              </button>
             </div>
+
+            {newsTypeFilter !== 'all' && viewFilter !== 'new_only' && (
+              <button
+                type="button"
+                onClick={() => setNewsTypeFilter('all')}
+                className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline underline-offset-2 whitespace-nowrap shrink-0"
+              >
+                Pokaż wszystkie ({allOffers.length})
+              </button>
+            )}
 
             {activeNews && newsTypeFilter !== inferredNewsType && (
               <button
@@ -285,6 +321,12 @@ export function OfferCatalogModal({
               </button>
             )}
           </div>
+
+          {syncError && (
+            <div className="px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+              {syncError}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -396,7 +438,8 @@ export function OfferCatalogModal({
                 type="button"
                 onClick={() => {
                   setSearchQuery('');
-                  setOnlyBestMatch(false);
+                  setViewFilter('all');
+                  setNewsTypeFilter('all');
                 }}
                 className="mt-2 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300"
               >
@@ -412,7 +455,171 @@ export function OfferCatalogModal({
                 onSelectOffer={onSelectOfferForGenerator}
               />
 
-              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+              <div className="md:hidden space-y-3">
+                {filteredAndSortedOffers.map((offer) => {
+                  const evaluation = evaluations.get(offer.id);
+                  const isBestMatch = Boolean(evaluation?.isBestMatch);
+                  const isLocked = lockedOfferId === offer.id;
+
+                  return (
+                    <div
+                      key={offer.id}
+                      onClick={() => {
+                        if (offer.enabled) {
+                          onSelectOfferForGenerator(offer.id);
+                        }
+                      }}
+                      className={`border rounded-xl p-3.5 space-y-2.5 transition-colors ${
+                        isLocked
+                          ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                          : isBestMatch
+                          ? 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/25'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                      } ${offer.enabled ? 'cursor-pointer' : 'opacity-70'}`}
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {offer.logoUrl && (
+                            <img
+                              src={`/api/media/proxy?url=${encodeURIComponent(offer.logoUrl)}`}
+                              alt={offer.title}
+                              referrerPolicy="no-referrer"
+                              className="w-8 h-8 rounded object-contain bg-white dark:bg-slate-100 border border-slate-200 dark:border-slate-700 p-0.5 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {offer.categoryLabel}
+                              </span>
+                              {isBestMatch && (
+                                <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                  · <Award className="w-3 h-3" /> Best Match
+                                </span>
+                              )}
+                              {offer.isNew && (
+                                <span className="font-bold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                                  · Nowość
+                                </span>
+                              )}
+                              {!offer.isNew && offer.isPromoted && (
+                                <span className="font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                                  · Promowana
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 mt-0.5 leading-snug">
+                              {offer.title}
+                            </div>
+                          </div>
+                        </div>
+
+                        <label
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 shrink-0 cursor-pointer select-none"
+                          title="Włącz lub wyłącz ofertę w puli automatycznego dopasowania"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={offer.enabled}
+                            onChange={() => onToggleOffer(offer.id)}
+                            aria-label={`Włącz lub wyłącz ofertę ${offer.title}`}
+                            className="rounded border-slate-300 dark:border-slate-600 dark:bg-slate-800 text-emerald-600 focus:ring-emerald-600"
+                          />
+                          <span>Aktywna</span>
+                        </label>
+                      </div>
+
+                      {(offer.rrsoPercent !== undefined ||
+                        evaluation?.effectiveBonusPln !== undefined ||
+                        offer.affiliateMetrics) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {offer.rrsoPercent !== undefined && (
+                            <span>
+                              {offer.category === 'lokata-oszczednosci' ? 'Oproc.' : 'RRSO'}:{' '}
+                              <strong>{String(offer.rrsoPercent).replace('.', ',')}%</strong>
+                            </span>
+                          )}
+                          {evaluation?.effectiveBonusPln !== undefined && (
+                            <span>
+                              Premia:{' '}
+                              <strong className="text-emerald-700 dark:text-emerald-400">
+                                {evaluation.effectiveBonusPln.toLocaleString('pl-PL')} zł
+                              </strong>
+                            </span>
+                          )}
+                          {offer.affiliateMetrics && (
+                            <span className="text-teal-700 dark:text-teal-400">
+                              CTR: {offer.affiliateMetrics.ctrPercent.toFixed(2).replace('.', ',')}%
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                        {offer.keyBenefit}
+                      </p>
+
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <div className="flex items-center gap-3">
+                          <a
+                            href={offer.targetUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() =>
+                              onTrackAffiliateEvent?.(offer.id, 'click', offer.targetUrl)
+                            }
+                            className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 inline-flex items-center gap-1"
+                          >
+                            Link
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          {offer.sourceType === 'custom' && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCustomOffer(offer.id)}
+                              aria-label={`Usuń ofertę ${offer.title}`}
+                              className="text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {offer.enabled ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectOfferForGenerator(offer.id)}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                              isLocked
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            }`}
+                          >
+                            {isLocked ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                Wybrana do skryptu
+                              </>
+                            ) : (
+                              'Użyj w skrypcie'
+                            )}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                            Wyłączona w katalogu
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
@@ -433,7 +640,9 @@ export function OfferCatalogModal({
                       <tr
                         key={offer.id}
                         className={
-                          isBestMatch
+                          isLocked
+                            ? 'bg-emerald-50 dark:bg-emerald-950/45 transition-colors'
+                            : isBestMatch
                             ? 'bg-emerald-50/60 dark:bg-emerald-950/35 hover:bg-emerald-50 dark:hover:bg-emerald-950/55 transition-colors'
                             : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors'
                         }
@@ -470,8 +679,28 @@ export function OfferCatalogModal({
                                   </span>
                                 </div>
                               )}
-                              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                {offer.title}
+                              <div className="font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                                {offer.enabled ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectOfferForGenerator(offer.id)}
+                                    className="text-left hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors"
+                                  >
+                                    {offer.title}
+                                  </button>
+                                ) : (
+                                  <span>{offer.title}</span>
+                                )}
+                                {offer.isNew && (
+                                  <span className="text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                                    · Nowość
+                                  </span>
+                                )}
+                                {!offer.isNew && offer.isPromoted && (
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                                    · Promowana
+                                  </span>
+                                )}
                               </div>
                               {(offer.rrsoPercent !== undefined ||
                                 evaluation?.effectiveBonusPln !== undefined) && (

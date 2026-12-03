@@ -27,6 +27,8 @@ const CATEGORY_BASE_CTR: Record<OfferCategory, number> = {
   'karta-kredytowa': 2.9,
   'kredyt-konsolidacyjny': 2.8,
   'pozyczka-pozabankowa': 2.5,
+  'ubezpieczenia': 3.0,
+  'pozostale': 2.9,
 };
 
 function loadTelemetryStore(): Record<string, StoredLinkTelemetry> {
@@ -292,6 +294,53 @@ const CATEGORY_RULES: CategoryRule[] = [
     keywords: ['chwilówk', 'pozabank', 'szybka pożyczka', 'gotówka online'],
     urlHints: ['pozyczk', 'chwilow'],
   },
+  {
+    category: 'ubezpieczenia',
+    categoryLabel: 'Ubezpieczenia OC/AC i majątkowe',
+    defaultTitle: 'Porównywarka Ubezpieczeń OC/AC i Polis',
+    defaultBenefit: 'Zestawienie składek OC/AC, polis mieszkaniowych, na życie i turystycznych',
+    categorySlug: 'ubezpieczenia-ac-oc',
+    campaignKeys: ['ubezpieczenie-ac-oc', 'pozostale-ubezpieczenia'],
+    keywords: [
+      'ubezpiecz',
+      'polisa',
+      'składk',
+      'odszkodow',
+      'szkoda',
+      'kierowc',
+      'samochod',
+      'auto',
+      'ac ',
+      'oc ',
+      'ubezpieczenie na życie',
+      'turystyczn',
+      'mieszkania',
+    ],
+    urlHints: ['ubezpiecz', 'polisa', 'ac-oc'],
+  },
+  {
+    category: 'pozostale',
+    categoryLabel: 'Pozostałe usługi finansowe i BIK',
+    defaultTitle: 'Raport BIK, płatności BNPL i oferty dodatkowe',
+    defaultBenefit: 'Ochrona w BIK, płatności odroczone, wakacje i usługi dla domu',
+    categorySlug: 'pozostale',
+    campaignKeys: ['pozostale', 'kredyt-samochodowy', 'lokata-i-inwestycje'],
+    keywords: [
+      'raport bik',
+      'zdolność',
+      'wyłudzen',
+      'pesel',
+      'zastrzeżenie',
+      'allegro pay',
+      'odroczon',
+      'bnpl',
+      'abonament',
+      'wakacje',
+      'podróż',
+      'samochod',
+    ],
+    urlHints: ['bik', 'pozostale', 'allegro', 'vectra', 'wakacje'],
+  },
 ];
 
 let catalogState: OfferCatalogState = {
@@ -352,6 +401,12 @@ function classifyTextToRule(
   }
   if (/chwil[oó]wk|po[zż]yczk/i.test(combined) && !/kredyt\s+got[oó]wk/i.test(combined)) {
     return CATEGORY_RULES.find((r) => r.category === 'pozyczka-pozabankowa')!;
+  }
+  if (/ubezpiecz|polisa|\boc\b|\bac\b|szkoda\s+komunikacyj/i.test(combined)) {
+    return CATEGORY_RULES.find((r) => r.category === 'ubezpieczenia')!;
+  }
+  if (/\bbik\b|allegro\s+pay|wakacje\.pl|vectra|abonament/i.test(combined)) {
+    return CATEGORY_RULES.find((r) => r.category === 'pozostale')!;
   }
   if (/kredyt\s+got[oó]wk/i.test(combined)) {
     return CATEGORY_RULES.find((r) => r.category === 'kredyt-gotowkowy')!;
@@ -454,6 +509,7 @@ function parseCampaignCardHtml(
   cardHtml: string,
   ruleFallback: CategoryRule | undefined,
   isPromoted: boolean,
+  isNew: boolean,
   nowIso: string,
   seq: number,
 ): AffiliateOffer | null {
@@ -534,7 +590,7 @@ function parseCampaignCardHtml(
     .replace(/^https?:\/\//i, '')
     .replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(-28);
+    .slice(-36);
 
   return {
     id: `product-${rule.category}-${idSlug || seq}`,
@@ -552,6 +608,7 @@ function parseCampaignCardHtml(
     ...(rrsoPercent !== undefined ? { rrsoPercent } : {}),
     ...(bonusPln !== undefined ? { bonusPln } : {}),
     ...(isPromoted ? { isPromoted: true } : {}),
+    ...(isNew ? { isNew: true } : {}),
     ...(highlights.length > 0 ? { highlights } : {}),
   };
 }
@@ -566,7 +623,10 @@ async function fetchCampaignFeed(
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       Accept: 'application/json, text/plain, */*',
       'Accept-Language': 'pl-PL,pl;q=0.9,en;q=0.8',
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
     },
+    cache: 'no-store',
     signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) {
@@ -589,12 +649,18 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
   const previousUrlEnabledMap = new Map<string, boolean>(
     catalogState.offers.map((o) => [o.targetUrl, o.enabled]),
   );
+  const previousLiveUrls = new Set<string>(
+    catalogState.offers
+      .filter((o) => o.sourceType === 'live-product')
+      .map((o) => o.targetUrl),
+  );
 
   try {
     const feedTasks: Array<{
       endpoint: string;
       rule?: CategoryRule;
       isPromoted: boolean;
+      isNew: boolean;
     }> = [];
 
     for (const rule of CATEGORY_RULES) {
@@ -603,13 +669,14 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
           endpoint: `/get-category-campaigns/${key}`,
           rule,
           isPromoted: false,
+          isNew: false,
         });
       }
     }
 
     feedTasks.push(
-      { endpoint: '/get-promoted-campaigns', isPromoted: true },
-      { endpoint: '/get-new-campaigns', isPromoted: true },
+      { endpoint: '/get-promoted-campaigns', isPromoted: true, isNew: false },
+      { endpoint: '/get-new-campaigns', isPromoted: true, isNew: true },
     );
 
     const feedResults = await Promise.allSettled(
@@ -631,6 +698,7 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
           cardHtml,
           task.rule,
           task.isPromoted,
+          task.isNew,
           nowIso,
           ++seq,
         );
@@ -639,8 +707,14 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
         const dedupKey = parsed.targetUrl;
         const existing = productByKey.get(dedupKey);
         if (existing) {
-          if (parsed.isPromoted && !existing.isPromoted) {
-            productByKey.set(dedupKey, { ...existing, isPromoted: true });
+          const nextPromoted = Boolean(existing.isPromoted || parsed.isPromoted);
+          const nextNew = Boolean(existing.isNew || parsed.isNew);
+          if (nextPromoted !== existing.isPromoted || nextNew !== existing.isNew) {
+            productByKey.set(dedupKey, {
+              ...existing,
+              ...(nextPromoted ? { isPromoted: true } : {}),
+              ...(nextNew ? { isNew: true } : {}),
+            });
           }
           continue;
         }
@@ -682,6 +756,13 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
     });
 
     const liveCount = liveProducts.length;
+    const portalNewCount = liveProducts.filter((p) => p.isNew).length;
+    const addedSinceLastSync =
+      previousLiveUrls.size > 0
+        ? liveProducts.filter((p) => !previousLiveUrls.has(p.targetUrl)).length
+        : 0;
+    const newOffersCount = Math.max(portalNewCount, addedSinceLastSync);
+
     catalogState = {
       portalUrl: PORTAL_BASE_URL,
       offers: [...customOffers, ...liveProducts, ...categoryFallbacks],
@@ -690,9 +771,10 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
       syncStatus: liveCount > 0 ? 'ok' : 'partial',
       syncMessage:
         liveCount > 0
-          ? `Zsynchronizowano na żywo ${liveCount} konkretnych ofert bankowych (linki tmlead.pl) z toomasz-money.oferty-kredytowe.pl.`
+          ? `Zsynchronizowano na żywo ${liveCount} ofert bankowych (w tym ${portalNewCount} nowości w portalu toomasz-money.oferty-kredytowe.pl).`
           : 'Nie udało się odczytać feedów produktowych — użyto awaryjnego katalogu kategorii.',
       liveExtractedCount: liveCount,
+      newOffersCount,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Nieznany błąd połączenia';
@@ -708,6 +790,7 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
       syncStatus: 'partial',
       syncMessage: `Synchronizacja z panelem użyła awaryjnego katalogu kategorii (${msg}).`,
       liveExtractedCount: 0,
+      newOffersCount: 0,
     };
   }
 

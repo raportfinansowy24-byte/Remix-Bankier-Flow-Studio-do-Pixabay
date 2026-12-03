@@ -57,6 +57,7 @@ export interface GeminiFailoverOptions {
   bypassCooldown?: boolean;
   apiVersion?: string;
   timeoutMs?: number;
+  maxTransientRetries?: number;
 }
 
 const QUOTA_COOLDOWN_MS = 60_000;
@@ -551,15 +552,15 @@ export async function runWithGeminiFailover<T>(
   options?: GeminiFailoverOptions,
 ): Promise<{ data: T; failoverNotice?: FailoverNotice }> {
   const scope: GeminiCallScope = options?.scope ?? 'standard';
-  const skipIfAllCooling = Boolean(options?.skipIfAllCooling);
+  const bypassCooldown = Boolean(options?.bypassCooldown);
 
   return enqueueGeminiTask(contextSummary, async () => {
     const ordered = getOrderedKeyPool(undefined, scope);
     const now = Date.now();
     const cooldownMap = scope === 'search' ? searchCooldownUntil : keyCooldownUntil;
-    const anyReady = ordered.some((slot) => (cooldownMap.get(slot.index) ?? 0) <= now);
+    const readySlots = ordered.filter((slot) => (cooldownMap.get(slot.index) ?? 0) <= now);
 
-    if (skipIfAllCooling && !options?.bypassCooldown && !anyReady) {
+    if (!bypassCooldown && readySlots.length === 0) {
       throw new GeminiAllKeysExhaustedError(
         scope === 'search'
           ? `Wszystkie klucze (${ordered.map((s) => s.label).join(', ')}) oczekują w oknie cooldown dla Google Search Grounding.`
@@ -570,6 +571,8 @@ export async function runWithGeminiFailover<T>(
       );
     }
 
+    const slotsToTry = bypassCooldown ? ordered : readySlots;
+
     let lastError: unknown = null;
     let switchedFromLabel: string | null = null;
     let switchReason = '';
@@ -577,10 +580,12 @@ export async function runWithGeminiFailover<T>(
     const callTimeoutMs =
       options?.timeoutMs ??
       (scope === 'search' ? SEARCH_CALL_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS);
+    const maxTransientRetries =
+      options?.maxTransientRetries ?? (callTimeoutMs >= 30_000 ? 0 : 1);
     let transientRetries = 0;
 
-    for (let i = 0; i < ordered.length; i++) {
-      const slot = ordered[i];
+    for (let i = 0; i < slotsToTry.length; i++) {
+      const slot = slotsToTry[i];
       triedLabels.push(slot.label);
       const ai = createClientForSlot(slot, options?.apiVersion, callTimeoutMs);
 
@@ -592,7 +597,7 @@ export async function runWithGeminiFailover<T>(
           `${slot.envName} (${scope})`,
         );
         preferredSlotIndex = slot.index;
-        if (!options?.bypassCooldown) {
+        if (!bypassCooldown) {
           clearKeyCooldown(slot.index, scope);
         }
 
@@ -615,10 +620,10 @@ export async function runWithGeminiFailover<T>(
             `[Gemini Failover][${scope}] ${slot.envName}:`,
             formatReadableGeminiError(check.raw),
           );
-          if (!options?.bypassCooldown) {
+          if (!bypassCooldown) {
             markKeyCooldown(slot.index, check.isAuth, check.raw, scope);
           }
-          if (i < ordered.length - 1) {
+          if (i < slotsToTry.length - 1) {
             if (!switchedFromLabel) {
               switchedFromLabel = slot.label;
               switchReason = check.isQuota
@@ -636,7 +641,11 @@ export async function runWithGeminiFailover<T>(
             triedLabels,
           );
         }
-        if (isTransientServerError(err) && i < ordered.length - 1 && transientRetries < 2) {
+        if (
+          isTransientServerError(err) &&
+          i < slotsToTry.length - 1 &&
+          transientRetries < maxTransientRetries
+        ) {
           transientRetries += 1;
           console.warn(
             `[Gemini Transient][${scope}] ${slot.envName}: ponawiam na kolejnym slocie...`,
@@ -688,6 +697,17 @@ export function formatGeminiError(err: unknown): {
         'Błąd autoryzacji klucza Gemini API (400/403). Zweryfikuj klucz w panelu Settings > Secrets.',
     };
   }
+  if (
+    raw.includes('504') ||
+    raw.includes('DEADLINE_EXCEEDED') ||
+    raw.includes('Przekroczono czas oczekiwania')
+  ) {
+    return {
+      status: 504,
+      message:
+        'Przekroczono limit czasu odpowiedzi modelu Gemini (504). Kliknij „Generuj skrypt” ponownie lub wyłącz na chwilę weryfikację Google Search.',
+    };
+  }
   if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.toLowerCase().includes('high demand')) {
     return {
       status: 503,
@@ -697,12 +717,12 @@ export function formatGeminiError(err: unknown): {
   }
   return {
     status: 502,
-    message: raw || 'Wystąpił błąd podczas komunikacji z Gemini API.',
+    message: formatReadableGeminiError(raw) || 'Wystąpił błąd podczas komunikacji z Gemini API.',
   };
 }
 
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem automatyzacji treści wideo dla raport-finansowy24.pl.
-Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **18 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 26 s** — czyli ok. 15,5–17,5 s lektora w 4 do 8 krótkich scen pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
+Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4 do 8 krótkich scen pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
 
 BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
 1. RUCH WYŁĄCZNIE NA raport-finansowy24.pl: Każde działanie, scenariusz, opis, CTA, przypięty komentarz, karta, wpis na bloga i materiał kieruje ruch wyłącznie na raport-finansowy24.pl (bez żadnych innych domen ani subdomen w treściach dla widzów).
@@ -715,16 +735,17 @@ BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
    - Pisz wyłącznie w stuprocentowo naturalnej, dynamicznej polszczyźnie finansowej bez kalek z angielskiego (zakaz zwrotów typu "Zatrzymywać się!" — stosuj "STOP!", "Uważaj!", "Nie przepłacaj!", "Sprawdź, zanim podpiszesz...").
    - Precyzyjna gramatyka i terminologia bankowa: poprawna odmiana kwot, wskaźników (POLSTR, WIBOR, NBP) i stóp procentowych.
 
-BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (OPTYMALNIE 18 s · ZAKRES 17–26 s):
+BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (OPTYMALNIE 20 s · ZAKRES 17–28 s):
 1. Decyzja "oglądam dalej vs swipe" zapada w 1 sekundę.
 2. Scena 1 ("hook") MUSI zaczynać się hookiem z jednej z 3 formuł: contrarian | mistake_warning | list_tease i zawierać konkretną liczbę, procent lub kwotę z newsa.
 3. Mieszaj minimum 3 wyzwalacze psychologiczne: FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
-4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~16 s LEKTORA -> ~18 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–26 s):
-   - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~38–44 słowa (absolutnie nie mniej niż 36 słów i nie więcej niż 56 słów, aby gotowy montaż z ~2 s kartą końcową zawsze mieścił się w granicach 17–26 s).
-   - Długość mówiona w każdej scenie ("voiceoverPl") MUSI być proporcjonalna do "targetDurationSec" (~2.45 słów/sekundę):
-     * Krótka scena 2.3–3.0s -> 5–7 słów lektora.
-     * Średnia scena 3.1–3.9s -> 7–9 słów lektora.
-     * Scena końcowa "payoff_cta" (3.5–4.5s) -> 8–11 słów lektora z puentą i CTA na "raport finansowy dwadzieścia cztery kropka pl".
+4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~18 s LEKTORA -> ~20 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
+   - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~42–55 słów (absolutnie nie mniej niż 36 słów i nie więcej niż 64 słowa łącznie z zapisanymi słownie liczbami/latami, aby gotowy montaż z ~2 s kartą końcową spokojnie mieścił się w granicach 17–28 s).
+   - Pamiętaj, że zapis słowny roku lub złożonej kwoty (np. "dwa tysiące dwudziestego szóstego roku") zajmuje 4–5 słów! Dlatego w Scenie 1 ("hook") formułuj zdanie maksymalnie zwięźle (optymalnie 8–13 słów mówionych łącznie z liczbą, max ~3.5–4.0 s).
+   - Długość mówiona w każdej scenie ("voiceoverPl") MUSI być proporcjonalna do "targetDurationSec" (~2.5 słów/sekundę):
+     * Krótka scena 2.5–3.2s -> 6–8 słów lektora.
+     * Średnia scena 3.3–4.3s -> 8–11 słów lektora.
+     * Scena końcowa "payoff_cta" (3.8–5.0s) -> 9–13 słów lektora z puentą i CTA na "raport finansowy dwadzieścia cztery kropka pl".
    - ZAKAZ powtarzania któregokolwiek zdania w obrębie jednej sceny lub pomiędzy kolejnymi scenami.
 5. ZASADA ZACHOWANIA VIRALOWOŚCI PRZY OFERTACH:
    - Sceny 1..(N-1) NIE MOGĄ brzmieć jak reklama ani zawierać pitchu produktowego! Scena 1 to czysty hook, sceny środkowe ("fact", "proof", "context") to twarde liczby, skutki dla portfela i realne porównania z newsa.
@@ -758,7 +779,7 @@ Tytuł: ${req.articleTitle}
 Treść: ${req.articleText}
 ${req.articleUrl ? `Link: ${req.articleUrl}` : ''}
 
-Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które zwiększą wiarygodność zwięzłego, ~18-sekundowego wideo.`;
+Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które zwiększą wiarygodność zwięzłego, ~20-sekundowego wideo.`;
 
     try {
       const groundingResult = await runWithGeminiFailover(
@@ -772,7 +793,7 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
           }),
-        { scope: 'search', skipIfAllCooling: true },
+        { scope: 'search', skipIfAllCooling: true, timeoutMs: 12_000, maxTransientRetries: 0 },
       );
 
       if (groundingResult.failoverNotice) {
@@ -801,7 +822,7 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
     }
   }
 
-  await ensureInitialOfferSync();
+  const catalog = await ensureInitialOfferSync();
   const rankedOffers = matchOffersToNews(
     req.articleTitle,
     req.articleText,
@@ -811,7 +832,12 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
   let candidateOffers: Array<{ offer: AffiliateOffer; score: number }> = [];
   if (req.offerMode !== 'none') {
     if (req.lockedOfferId) {
-      const locked = rankedOffers.find((r) => r.offer.id === req.lockedOfferId);
+      const locked =
+        rankedOffers.find((r) => r.offer.id === req.lockedOfferId) ??
+        (() => {
+          const fromCatalog = catalog.offers.find((o) => o.id === req.lockedOfferId);
+          return fromCatalog ? { offer: fromCatalog, score: 98 } : undefined;
+        })();
       if (locked) candidateOffers = [locked];
     }
     if (candidateOffers.length === 0) {
@@ -843,18 +869,23 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
 
   const sceneCountDirective =
     req.sceneCountMode === '4-5'
-      ? 'DOKŁADNIE 4 albo 5 scen (każda po ~3.2–4.0s; łącznie ~15.5–17.5s lektora -> optymalnie ~18s gotowego filmu z kartą końcową; twardy zakres całości: 17–26s).'
+      ? 'DOKŁADNIE 4 albo 5 scen (każda po ~3.3–4.6s; łącznie ~16.5–21.5s lektora -> optymalnie ~20s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
       : req.sceneCountMode === '6-8'
-      ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.2–2.9s; szybkie cięcia; łącznie ~16.0–21.5s lektora -> ~18–24s gotowego filmu z kartą końcową; twardy zakres całości: 17–26s).'
-      : 'Dobierz optymalnie od 4 do 6 dynamicznych scen (każda ~2.7–4.0s; docelowo ~16s lektora, aby gotowy Short z kartą końcową miał optymalnie ~18s; twardy zakres całości: min. 17s, max. 26s).';
+      ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
+      : 'Dobierz optymalnie od 4 do 6 dynamicznych scen (każda ~2.8–4.5s; docelowo ~18s lektora, aby gotowy Short z kartą końcową miał optymalnie ~20s; twardy zakres całości: min. 17s, max. 28s).';
 
-  const userPrompt = `Przekształć poniższy news z Bankier.pl w kompletny, wieloscenowy skrypt 9:16 pod automatyczne dopasowanie pionowych klipów stockowych Full HD (Pixabay + Pexels) wraz z pełnym 12-punktowym pakietem automatyzacji publikacji dla raport-finansowy24.pl:
+  const extractedFactsBlock =
+    Array.isArray(req.articleFacts) && req.articleFacts.length > 0
+      ? `\n=== WYODĘBNIONE TWARDE LICZBY I FAKTY Z ARTYKUŁU ===\n${req.articleFacts.map((f) => `- ${f}`).join('\n')}`
+      : '';
+
+  const userPrompt = `Przekształć poniższy news finansowy w kompletny, wieloscenowy skrypt 9:16 pod automatyczne dopasowanie pionowych klipów stockowych Full HD (Pixabay + Pexels) wraz z pełnym 12-punktowym pakietem automatyzacji publikacji dla raport-finansowy24.pl:
 
 === NEWS ŹRÓDŁOWY ===
 Tytuł: ${req.articleTitle}
 Kategoria: ${req.articleCategory || 'wiadomosci'}
 Treść: ${req.articleText}
-${req.articleUrl ? `URL: ${req.articleUrl}` : ''}
+${req.articleUrl ? `URL: ${req.articleUrl}` : ''}${extractedFactsBlock}
 ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${groundedFactsSummary}` : ''}
 
 === PARAMETRY GENERACJI ===
@@ -871,15 +902,15 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
   * Wygeneruj dokładnie 3 warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy, z konkretną liczbą z newsa; pamiętaj o zapisie słownym w "voiceoverOpening").
   * Wygeneruj dokładnie 3 konwertujące warianty w "ctaAlternatives" dla ostatniej sceny prowadzące wyłącznie na raport-finansowy24.pl (zapis słowny w "ctaVoiceoverPl", zwięzły zapis z "raport-finansowy24.pl" w "ctaOnScreenText").
 
-=== 12 PUNKTÓW AUTOMATYZACJI (WYMAGANE POLA "socialMeta" ORAZ "automationPack") ===
-- Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5–8 polskich fraz wyszukiwania SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj tytuł pod intencję wyszukiwania i kliknięcia. W opisach TikTok, YouTube Shorts i Instagram Reels umieść główne słowa kluczowe na samym początku opisu oraz dodaj na końcu wyraźny klikalny link "https://raport-finansowy24.pl".
-- Punkt 4 ("endScreenAndCards"): Podaj krótki tekst karty ("cardHookText"), akcję ekranu końcowego ("endScreenCta" prowadzącą do materiału / na raport-finansowy24.pl) oraz przypięty komentarz ("pinnedComment" z klikalnym "https://raport-finansowy24.pl", BEZ żadnych innych domen).
-- Punkt 5 ("thumbnailConcept"): Podaj prosty koncept miniatury/okładki o wysokim kontraście: motyw wizualny ("visualMotif"), maksymalnie 2–4 słowa tekstu na miniaturze + raport-finansowy24.pl ("overlayWords") oraz wskazówkę kontrastu ("contrastStyleNote").
-- Punkt 7 ("blogPostOutline"): Krótki szkielet wpisu SEO na bloga powiązanego z wideo: "seoTitle", "metaDescription", 3 nagłówki "h2Sections", zwięzły szkic "shortDraftPl" oraz "ctaUrl" równe "https://raport-finansowy24.pl".
-- Punkt 8 ("playlistRecommendation"): "playlistTitle" i "playlistDescription" dopasowane tematycznie do newsa.
-- Punkt 9 ("creatorCollabIdea"): Prosty pomysł na współpracę z twórcą w niszy finansowej ("partnerNiche", "formatLabel" np. Reakcja / Porównanie, "conceptSummary").
-- Punkt 10 ("communityPrompt"): Angażujące pytanie do komentarzy ("pinnedQuestion") oraz 3 krótkie opcje do ankiety ("pollOptions").
-- Punkt 11 ("consistencyBatchPlan"): 3 konkretne warianty tematyczne do nagrania seryjnego w jednym batchu ("batchVariants") oraz następny krok automatyzacji ("automationNextStep").
+=== 12 PUNKTÓW AUTOMATYZACJI (WYMAGANE POLA "socialMeta" ORAZ "automationPack" — ZWIĘŹLE!) ===
+- Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5 polskich fraz SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj klikalny tytuł pod wyszukiwanie. W opisach TikTok, YouTube Shorts i Instagram Reels daj 1–2 krótkie zdania z głównymi słowami kluczowymi, po 3–5 tagów oraz link "https://raport-finansowy24.pl".
+- Punkt 4 ("endScreenAndCards"): Krótki tekst karty ("cardHookText"), akcja ekranu końcowego ("endScreenCta") oraz przypięty komentarz ("pinnedComment" z "https://raport-finansowy24.pl", BEZ innych domen).
+- Punkt 5 ("thumbnailConcept"): Motyw wizualny ("visualMotif"), 2–4 słowa tekstu + raport-finansowy24.pl ("overlayWords") oraz wskazówka kontrastu ("contrastStyleNote").
+- Punkt 7 ("blogPostOutline"): Zwięzły szkielet wpisu SEO: "seoTitle", "metaDescription" (1 zdanie), 3 nagłówki "h2Sections", krótki szkic "shortDraftPl" (MAX 40–65 słów!) oraz "ctaUrl" równe "https://raport-finansowy24.pl".
+- Punkt 8 ("playlistRecommendation"): Krótkie "playlistTitle" i "playlistDescription" (1 zdanie).
+- Punkt 9 ("creatorCollabIdea"): "partnerNiche", "formatLabel", zwięzłe "conceptSummary" (1 zdanie).
+- Punkt 10 ("communityPrompt"): Pytanie ("pinnedQuestion") i 3 krótkie opcje ("pollOptions").
+- Punkt 11 ("consistencyBatchPlan"): 3 krótkie tematy seryjne ("batchVariants") i 1-zdaniowy krok ("automationNextStep").
 
 === DOPASOWANIE KONTEKSTU OFERTY PRODUKTOWEJ ===
 ${
@@ -1198,13 +1229,16 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
+      { timeoutMs: 26_000, maxTransientRetries: 0 },
     );
   } catch (primaryErr) {
     const check = isQuotaOrAuthError(primaryErr);
     const shouldFallbackToLite =
       primaryErr instanceof GeminiAllKeysExhaustedError ||
       isTransientServerError(primaryErr) ||
-      check.isQuota;
+      check.isQuota ||
+      check.raw.includes('504') ||
+      check.raw.includes('DEADLINE_EXCEEDED');
     if (!shouldFallbackToLite) {
       throw primaryErr;
     }
@@ -1225,7 +1259,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { bypassCooldown: true, timeoutMs: 22_000 },
+      { bypassCooldown: true, timeoutMs: 34_000, maxTransientRetries: 0 },
     );
   }
 
@@ -1251,13 +1285,34 @@ Zasada dopasowania oferty i ruchu:
     throw new Error('Model Gemini nie wygenerował wymaganych scen skryptu (4–8 scen). Spróbuj ponownie.');
   }
 
-  let matchedOffer =
-    req.offerMode === 'none' || !parsed.hasMatchedOffer || !parsed.matchedOffer
-      ? null
-      : parsed.matchedOffer;
+  const lockedCanonical =
+    req.offerMode !== 'none' && req.lockedOfferId
+      ? candidateOffers.find((c) => c.offer.id === req.lockedOfferId)?.offer ??
+        catalog.offers.find((o) => o.id === req.lockedOfferId)
+      : undefined;
 
-  if (matchedOffer && candidateOffers.length > 0) {
+  let matchedOffer =
+    req.offerMode === 'none'
+      ? null
+      : parsed.matchedOffer ??
+        (lockedCanonical
+          ? {
+              offerId: lockedCanonical.id,
+              title: lockedCanonical.title,
+              categoryLabel: lockedCanonical.categoryLabel,
+              targetUrl: lockedCanonical.targetUrl,
+              relevanceScore: 98,
+              relevanceReason: `Ręcznie wybrana oferta docelowa: ${lockedCanonical.title}`,
+              clip3BridgeLine:
+                'Pełne zestawienie i aktualne warunki sprawdzisz na raport finansowy dwadzieścia cztery kropka pl.',
+              pinnedCommentText:
+                'Sprawdź aktualne warunki oferty w naszym zestawieniu 👉 https://raport-finansowy24.pl',
+            }
+          : null);
+
+  if (matchedOffer && (lockedCanonical || candidateOffers.length > 0)) {
     const canonical =
+      lockedCanonical ??
       candidateOffers.find((c) => c.offer.id === matchedOffer!.offerId)?.offer ??
       rankedOffers.find((c) => c.offer.id === matchedOffer!.offerId)?.offer ??
       candidateOffers[0]?.offer;

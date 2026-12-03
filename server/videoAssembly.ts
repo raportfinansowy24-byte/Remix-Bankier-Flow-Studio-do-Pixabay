@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import {
   type AssembledVideoResult,
+  type CaptionRenderMode,
   type FailoverNotice,
   type GeneratedTtsClipAudio,
   type GeminiTtsVoice,
@@ -745,6 +746,27 @@ function groupTokensIntoKaraokeChunks(tokens: KaraokeWordToken[]): KaraokeChunk[
   return chunks;
 }
 
+function wrapAssHeadlineText(rawText: string, maxCharsPerLine = 25): string {
+  const clean = escapeAssText(
+    rawText.replace(/[ \t\r\n]+/g, ' ').trim(),
+  ).toLocaleUpperCase('pl-PL');
+  if (!clean) return '';
+  const words = clean.split(' ').filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+  for (const w of words) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (candidate.length > maxCharsPerLine && current) {
+      lines.push(current);
+      current = w;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.slice(0, 3).join('\\N');
+}
+
 function buildAssSubtitlesContent(params: {
   timings: Array<{
     clipIndex: number;
@@ -753,6 +775,7 @@ function buildAssSubtitlesContent(params: {
     speechStartSec: number;
     speechEndSec: number;
     karaokeText: string;
+    headlineText?: string;
   }>;
   burnCaptions: boolean;
   endCard?: {
@@ -765,12 +788,26 @@ function buildAssSubtitlesContent(params: {
 
   if (params.burnCaptions) {
     for (const item of params.timings) {
-      const tokens = tokenizeForKaraoke(item.karaokeText);
-      const chunks = groupTokensIntoKaraokeChunks(tokens);
-      const totalWeight = tokens.reduce((sum, t) => sum + t.weight, 0);
       const hardCapEnd = params.endCard
         ? Math.min(item.endSec, params.endCard.startSec - 0.03)
         : item.endSec;
+
+      if (item.headlineText && item.startSec < hardCapEnd) {
+        const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 24);
+        if (wrappedHeadline) {
+          const lineCount = wrappedHeadline.split('\\N').length;
+          const fontSize = lineCount >= 3 ? 52 : wrappedHeadline.length > 34 ? 56 : 62;
+          const hStart = formatAssTime(item.startSec);
+          const hEnd = formatAssTime(hardCapEnd);
+          events.push(
+            `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(540,315)\\fs${fontSize}\\fad(90,70)}${wrappedHeadline}`,
+          );
+        }
+      }
+
+      const tokens = tokenizeForKaraoke(item.karaokeText);
+      const chunks = groupTokensIntoKaraokeChunks(tokens);
+      const totalWeight = tokens.reduce((sum, t) => sum + t.weight, 0);
       const safeSpeechEnd = Math.min(hardCapEnd, Math.max(item.speechStartSec + 0.35, item.speechEndSec));
       const activeWindow = Math.max(0.35, safeSpeechEnd - item.speechStartSec);
 
@@ -864,6 +901,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: SceneHeadline,Anton,60,&H0064E8FF,&H0064E8FF,&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
 Style: KaraokeGlow,Anton,86,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,72,440,1
 Style: KaraokeMain,Anton,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,72,72,440,1
 Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
@@ -917,11 +955,30 @@ async function resolveImageFallbackToFile(
   return outPath;
 }
 
-async function generateLowerThirdVignettePng(outPath: string): Promise<void> {
+async function generateLowerThirdVignettePng(
+  outPath: string,
+  includeTopScrim = false,
+): Promise<void> {
   const width = 1080;
   const height = 1920;
   const raw = Buffer.alloc(width * height * 4);
   const fadeStartY = Math.floor(height * 0.50);
+  const topFadeEndY = Math.floor(height * 0.28);
+
+  if (includeTopScrim) {
+    for (let y = 0; y < topFadeEndY; y++) {
+      const progress = 1 - y / topFadeEndY;
+      const alpha = Math.min(255, Math.round(Math.pow(progress, 1.35) * 0.55 * 255));
+      const rowStart = y * width * 4;
+      for (let x = 0; x < width; x++) {
+        const idx = rowStart + x * 4;
+        raw[idx] = 6;
+        raw[idx + 1] = 10;
+        raw[idx + 2] = 16;
+        raw[idx + 3] = alpha;
+      }
+    }
+  }
 
   for (let y = fadeStartY; y < height; y++) {
     const progress = (y - fadeStartY) / (height - fadeStartY);
@@ -1199,6 +1256,7 @@ export async function renderFinalShortVideo(params: {
   jobId: string;
   clips: RenderClipSpec[];
   burnCaptions: boolean;
+  captionMode?: CaptionRenderMode;
   showCtaBannerOnClip3: boolean;
   ctaDomainText?: string;
   strictQa?: boolean;
@@ -1213,6 +1271,14 @@ export async function renderFinalShortVideo(params: {
   if (orderedClips.length === 0) {
     throw new Error('Brak scen wideo lub grafik 9:16 do zmontowania filmu.');
   }
+
+  const captionMode: CaptionRenderMode =
+    params.captionMode &&
+    ['headline_plus_karaoke', 'karaoke_voiceover', 'on_screen_only'].includes(
+      params.captionMode,
+    )
+      ? params.captionMode
+      : 'headline_plus_karaoke';
 
   const hasAnyResolvableAudioInput = orderedClips.some((clip) => {
     if (clip.keepOriginalAudio) return true;
@@ -1232,6 +1298,9 @@ export async function renderFinalShortVideo(params: {
     throw new Error(`QA_BLOCKED: ${reasons || 'Skrypt nie przeszedł kontroli jakości przed montażem.'}`);
   }
 
+  const ctaDomainText = (params.ctaDomainText || 'raport-finansowy24.pl').trim();
+  const hasEndCard = Boolean(params.showCtaBannerOnClip3 && ctaDomainText);
+
   const stamp = Date.now();
   const tempFilesToClean: string[] = [];
   const normalizedSegments: Array<{
@@ -1241,34 +1310,132 @@ export async function renderFinalShortVideo(params: {
     speechOffsetStart: number;
     speechOffsetEnd: number;
     karaokeText: string;
+    headlineText?: string;
   }> = [];
 
   let usedVoiceover = false;
 
+  // Pre-inspect TTS durations & trim dead silence padding so long scripts can fit strictly inside 17–28s
+  interface ClipAudioPrep {
+    ttsPath: string | null;
+    rawTtsDur: number;
+    trimStartSec: number;
+    trimEndSec: number;
+    trimmedTtsDur: number;
+    preRollMs: number;
+    tailPadSec: number;
+    baseSegDur: number;
+  }
+
+  const clipPreps: ClipAudioPrep[] = [];
+  for (let idx = 0; idx < orderedClips.length; idx++) {
+    const clip = orderedClips[idx];
+    const ttsPath = clip.ttsFilename
+      ? resolveJobFilePath(jobId, clip.ttsFilename)
+      : null;
+    const rawTtsDur = ttsPath ? (await probeMediaFile(ttsPath)).durationSec : 0;
+
+    let trimStartSec = 0;
+    let trimEndSec = rawTtsDur;
+    if (ttsPath) {
+      if (!params.allowSilentVideo) {
+        const clipVolDb = await getAudioMaxVolumeDb(ttsPath);
+        if (!Number.isFinite(clipVolDb) || clipVolDb <= -42) {
+          throw new Error(
+            `QA_BLOCKED: Ścieżka lektora dla Sceny ${clip.index} (${clip.ttsFilename}) jest wyciszona (${clipVolDb} dB). Odśwież lektora i spróbuj ponownie.`,
+          );
+        }
+      }
+      usedVoiceover = true;
+
+      if (rawTtsDur > 0.65) {
+        try {
+          const gaps = await detectAudioSilenceGaps(ttsPath, '-38dB', 0.08);
+          const leading = gaps.find((g) => g.start <= 0.08 && g.end < rawTtsDur * 0.35);
+          const trailing = [...gaps]
+            .reverse()
+            .find((g) => g.end >= rawTtsDur - 0.1 && g.start > rawTtsDur * 0.45);
+          const candStart = leading ? Math.max(0, leading.end - 0.04) : 0;
+          const candEnd = trailing
+            ? Math.min(rawTtsDur, trailing.start + 0.06)
+            : rawTtsDur;
+          if (candEnd - candStart >= 0.45) {
+            trimStartSec = candStart;
+            trimEndSec = candEnd;
+          }
+        } catch {
+          // Keep untrimmed bounds on detection error
+        }
+      }
+    }
+
+    const trimmedTtsDur = Math.max(0, trimEndSec - trimStartSec);
+    const preRollMs = idx > 0 && ttsPath ? 90 : 0;
+    const preRollSec = preRollMs / 1000;
+    const tailPadSec = ttsPath ? 0.16 : 0;
+    const fallbackDur = clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5;
+
+    const baseSegDur =
+      clip.sourceType === 'uploaded_video'
+        ? ttsPath && trimmedTtsDur > 0
+          ? Math.max(1.8, preRollSec + trimmedTtsDur + tailPadSec)
+          : Math.max(2.0, fallbackDur)
+        : Math.max(
+            fallbackDur,
+            ttsPath && trimmedTtsDur > 0 ? preRollSec + trimmedTtsDur + tailPadSec : 0,
+          );
+
+    clipPreps.push({
+      ttsPath,
+      rawTtsDur,
+      trimStartSec,
+      trimEndSec,
+      trimmedTtsDur,
+      preRollMs,
+      tailPadSec,
+      baseSegDur,
+    });
+  }
+
+  let rawBodyDur = clipPreps[0]?.baseSegDur ?? 0;
+  for (let i = 1; i < clipPreps.length; i++) {
+    const safeTrans = Math.min(
+      0.12,
+      Math.max(0.06, Math.min(rawBodyDur, clipPreps[i].baseSegDur) * 0.22),
+    );
+    rawBodyDur = Math.max(0.1, rawBodyDur - safeTrans) + clipPreps[i].baseSegDur;
+  }
+
+  const minEndCardReserve = hasEndCard ? 1.45 : 0;
+  const maxBodyCap = MAX_SHORT_DURATION_SEC - 0.28 - minEndCardReserve;
+  let audioTempo = 1.0;
+  if (rawBodyDur > maxBodyCap && usedVoiceover) {
+    const totalSpokenRaw = clipPreps.reduce((sum, p) => sum + p.trimmedTtsDur, 0);
+    const fixedOverhead = Math.max(0, rawBodyDur - totalSpokenRaw);
+    const availableSpokenBudget = Math.max(6.0, maxBodyCap - fixedOverhead);
+    if (totalSpokenRaw > availableSpokenBudget) {
+      audioTempo = Math.min(1.55, Math.max(1.0, totalSpokenRaw / availableSpokenBudget));
+    }
+  }
+
   try {
     for (let idx = 0; idx < orderedClips.length; idx++) {
       const clip = orderedClips[idx];
-      const ttsPath = clip.ttsFilename
-        ? resolveJobFilePath(jobId, clip.ttsFilename)
-        : null;
-      const ttsDuration = ttsPath ? (await probeMediaFile(ttsPath)).durationSec : 0;
-      if (ttsPath) {
-        if (!params.allowSilentVideo) {
-          const clipVolDb = await getAudioMaxVolumeDb(ttsPath);
-          if (!Number.isFinite(clipVolDb) || clipVolDb <= -42) {
-            throw new Error(
-              `QA_BLOCKED: Ścieżka lektora dla Sceny ${clip.index} (${clip.ttsFilename}) jest wyciszona (${clipVolDb} dB). Odśwież lektora i spróbuj ponownie.`,
-            );
-          }
-        }
-        usedVoiceover = true;
-      }
-
-      // Pad small pre-roll silence on scenes after a cut/transition so acrossfade never clips opening syllables
-      const preRollMs = idx > 0 && ttsPath ? 140 : 0;
+      const prep = clipPreps[idx];
+      const { ttsPath, rawTtsDur, trimStartSec, trimEndSec, trimmedTtsDur, preRollMs, tailPadSec } = prep;
       const preRollSec = preRollMs / 1000;
+      const effectiveTtsDur = audioTempo > 1.01 ? trimmedTtsDur / audioTempo : trimmedTtsDur;
       const normOutPath = path.join(jobDir, `norm-clip-${clip.index}-${stamp}.mp4`);
       tempFilesToClean.push(normOutPath);
+
+      const needsTrim =
+        ttsPath !== null && (trimStartSec > 0.02 || trimEndSec < rawTtsDur - 0.02);
+      const atrimAudioPart = needsTrim
+        ? `atrim=start=${trimStartSec.toFixed(3)}:end=${trimEndSec.toFixed(3)},asetpts=PTS-STARTPTS,`
+        : '';
+      const tempoAudioPart =
+        audioTempo > 1.01 ? `atempo=${audioTempo.toFixed(4)},asetpts=PTS-STARTPTS,` : '';
+      const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
 
       if (clip.sourceType === 'uploaded_video') {
         if (!clip.clipFilename) {
@@ -1282,9 +1449,9 @@ export async function renderFinalShortVideo(params: {
         const vProbe = await probeMediaFile(videoPath);
         const baseDur = vProbe.durationSec > 0 ? vProbe.durationSec : 5;
         const neededVoiceDur =
-          ttsDuration > 0
-            ? Math.max(2.0, preRollSec + ttsDuration + 0.25)
-            : Math.max(2.2, clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5);
+          effectiveTtsDur > 0
+            ? Math.max(1.6, preRollSec + effectiveTtsDur + tailPadSec)
+            : Math.max(2.0, clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5);
         const targetDur = neededVoiceDur;
 
         const args: string[] = ['-y'];
@@ -1294,7 +1461,6 @@ export async function renderFinalShortVideo(params: {
         ];
 
         if (baseDur >= targetDur) {
-          // Smart middle trim: skip fade-ins/slow start if clip has ample headroom
           const headroom = baseDur - targetDur;
           const startOffset =
             typeof clip.sourceStartOffsetSec === 'number' && clip.sourceStartOffsetSec >= 0
@@ -1307,7 +1473,6 @@ export async function renderFinalShortVideo(params: {
           }
           args.push('-i', videoPath);
         } else {
-          // Stock clip shorter than speech segment: gentle slow-down up to 1.2x or seamless loop without freeze frames
           const slowFactor = Math.min(1.2, targetDur / baseDur);
           if (targetDur <= baseDur * 1.2 + 0.05) {
             args.push('-i', videoPath);
@@ -1321,7 +1486,6 @@ export async function renderFinalShortVideo(params: {
 
         filters.push(`[0:v]${videoFilterSteps.join(',')}[vout]`);
 
-        const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
         if (ttsPath) {
           args.push('-i', ttsPath);
           if (clip.keepOriginalAudio && vProbe.hasAudio) {
@@ -1331,14 +1495,14 @@ export async function renderFinalShortVideo(params: {
               )}[bga]`,
             );
             filters.push(
-              `[1:a]${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
+              `[1:a]${atrimAudioPart}${tempoAudioPart}${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
                 3,
               )}[voa]`,
             );
             filters.push('[bga][voa]amix=inputs=2:duration=first:normalize=0[aout]');
           } else {
             filters.push(
-              `[1:a]${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
+              `[1:a]${atrimAudioPart}${tempoAudioPart}${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
                 3,
               )}[aout]`,
             );
@@ -1390,10 +1554,12 @@ export async function renderFinalShortVideo(params: {
         );
         tempFilesToClean.push(imagePath);
         const defaultDur = clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5;
-        const targetDur = Math.max(
-          defaultDur,
-          ttsDuration > 0 ? preRollSec + ttsDuration + 0.25 : 0,
-        );
+        const targetDur =
+          effectiveTtsDur > 0
+            ? audioTempo > 1.01
+              ? Math.max(1.6, preRollSec + effectiveTtsDur + tailPadSec)
+              : Math.max(defaultDur, preRollSec + effectiveTtsDur + tailPadSec)
+            : defaultDur;
         const totalFrames = Math.max(30, Math.round(targetDur * 30));
 
         const args: string[] = [
@@ -1411,11 +1577,10 @@ export async function renderFinalShortVideo(params: {
           `[0:v]scale=1200:2134:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='1+0.075*min(1,on/${totalFrames})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,setsar=1[vout]`,
         ];
 
-        const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
         if (ttsPath) {
           args.push('-i', ttsPath);
           filters.push(
-            `[1:a]${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
+            `[1:a]${atrimAudioPart}${tempoAudioPart}${delayChain}aresample=48000,aformat=channel_layouts=stereo,volume=1.0,apad=whole_dur=${targetDur.toFixed(
               3,
             )}[aout]`,
           );
@@ -1459,29 +1624,20 @@ export async function renderFinalShortVideo(params: {
           ? normProbe.durationSec
           : 6;
 
-      let speechOffsetStart = preRollSec + 0.03;
-      let speechOffsetEnd =
-        ttsDuration > 0.4
-          ? Math.min(segDur - 0.1, preRollSec + ttsDuration)
-          : Math.max(0.5, segDur - 0.15);
-      if (ttsPath && ttsDuration > 0.5) {
-        try {
-          const gaps = await detectAudioSilenceGaps(ttsPath, '-40dB', 0.06);
-          const leading = gaps.find((g) => g.start <= 0.08 && g.end < ttsDuration * 0.35);
-          const trailing = [...gaps]
-            .reverse()
-            .find((g) => g.end >= ttsDuration - 0.12 && g.start > ttsDuration * 0.45);
-          if (leading) speechOffsetStart = preRollSec + leading.end;
-          if (trailing) {
-            speechOffsetEnd = Math.max(
-              speechOffsetStart + 0.45,
-              preRollSec + trailing.start,
-            );
-          }
-        } catch {
-          // Fallback to full TTS duration window
-        }
-      }
+      const speechOffsetStart = preRollSec + 0.02;
+      const speechOffsetEnd =
+        effectiveTtsDur > 0.35
+          ? Math.min(segDur - 0.06, preRollSec + effectiveTtsDur)
+          : Math.max(0.5, segDur - 0.12);
+
+      const resolvedKaraokeText =
+        captionMode === 'on_screen_only'
+          ? (clip.onScreenText || clip.voiceoverPl || '').trim()
+          : (clip.voiceoverPl || clip.onScreenText || '').trim();
+      const resolvedHeadlineText =
+        captionMode === 'headline_plus_karaoke'
+          ? (clip.onScreenText || '').trim()
+          : '';
 
       normalizedSegments.push({
         filePath: normOutPath,
@@ -1489,11 +1645,12 @@ export async function renderFinalShortVideo(params: {
         clipIndex: clip.index,
         speechOffsetStart,
         speechOffsetEnd,
-        karaokeText: (clip.voiceoverPl || clip.onScreenText || '').trim(),
+        karaokeText: resolvedKaraokeText,
+        headlineText: resolvedHeadlineText || undefined,
       });
     }
 
-    // Compute spoken body total duration to keep EndCard adaptive near 18s optimal and strictly within 17–26s
+    // Compute spoken body total duration to keep EndCard adaptive near 20s optimal and strictly within 17–28s
     let estimatedBodyDur = normalizedSegments[0]?.durationSec ?? 0;
     for (let i = 1; i < normalizedSegments.length; i++) {
       const safeTrans = Math.min(
@@ -1503,18 +1660,16 @@ export async function renderFinalShortVideo(params: {
       estimatedBodyDur = Math.max(0.1, estimatedBodyDur - safeTrans) + normalizedSegments[i].durationSec;
     }
 
-    const ctaDomainText = (params.ctaDomainText || 'raport-finansowy24.pl').trim();
-    const hasEndCard = Boolean(params.showCtaBannerOnClip3 && ctaDomainText);
     let endCardDurationSec = 2.2;
     if (hasEndCard) {
-      const approxWithDefault = estimatedBodyDur - 0.2 + endCardDurationSec;
-      if (approxWithDefault >= 16.2 && approxWithDefault < MIN_SHORT_DURATION_SEC) {
+      const approxWithDefault = estimatedBodyDur - 0.18 + endCardDurationSec;
+      if (approxWithDefault < MIN_SHORT_DURATION_SEC) {
         endCardDurationSec = Number(
-          Math.min(3.0, MIN_SHORT_DURATION_SEC + 0.15 - (estimatedBodyDur - 0.2)).toFixed(2),
+          Math.min(3.5, Math.max(2.2, MIN_SHORT_DURATION_SEC + 0.2 - (estimatedBodyDur - 0.18))).toFixed(2),
         );
-      } else if (approxWithDefault > MAX_SHORT_DURATION_SEC && approxWithDefault <= 26.8) {
+      } else if (approxWithDefault > MAX_SHORT_DURATION_SEC) {
         endCardDurationSec = Number(
-          Math.max(1.5, MAX_SHORT_DURATION_SEC - 0.15 - (estimatedBodyDur - 0.2)).toFixed(2),
+          Math.max(1.2, MAX_SHORT_DURATION_SEC - 0.2 - (estimatedBodyDur - 0.18)).toFixed(2),
         );
       }
     }
@@ -1558,6 +1713,7 @@ export async function renderFinalShortVideo(params: {
       speechStartSec: number;
       speechEndSec: number;
       karaokeText: string;
+      headlineText?: string;
     }> = [];
 
     let vLabel = '[0:v]';
@@ -1571,6 +1727,7 @@ export async function renderFinalShortVideo(params: {
       speechStartSec: normalizedSegments[0].speechOffsetStart,
       speechEndSec: normalizedSegments[0].speechOffsetEnd,
       karaokeText: normalizedSegments[0].karaokeText,
+      headlineText: normalizedSegments[0].headlineText,
     });
 
     let endCardWindow: { startSec: number; endSec: number; ctaDomainText: string } | undefined;
@@ -1614,17 +1771,21 @@ export async function renderFinalShortVideo(params: {
           speechStartSec: offset + seg.speechOffsetStart,
           speechEndSec: offset + seg.speechOffsetEnd,
           karaokeText: seg.karaokeText,
+          headlineText: seg.headlineText,
         });
       }
 
       accumDur = offset + allSegmentDurations[i];
     }
 
-    // Generate and overlay lower-third dark gradient vignette before burning captions
+    // Generate and overlay dark gradient vignette before burning captions
     if (params.burnCaptions) {
       const vignettePath = path.join(jobDir, `vignette-${stamp}.png`);
       tempFilesToClean.push(vignettePath);
-      await generateLowerThirdVignettePng(vignettePath);
+      await generateLowerThirdVignettePng(
+        vignettePath,
+        captionMode === 'headline_plus_karaoke',
+      );
       const vigInputIndex = allSegmentPaths.length;
       concatArgs.push('-i', vignettePath);
       const overlayEnable = endCardWindow

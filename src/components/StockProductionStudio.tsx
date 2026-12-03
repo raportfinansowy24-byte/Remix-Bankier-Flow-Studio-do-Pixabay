@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   type AssembledVideoResult,
+  type CaptionRenderMode,
   type GeneratedScript,
   type ScriptTtsState,
   type StockMatchState,
@@ -27,6 +28,8 @@ interface StockProductionStudioProps {
   assembledVideo: AssembledVideoResult | null;
   assembling: boolean;
   assembleError: string | null;
+  captionMode: CaptionRenderMode;
+  onCaptionModeChange: (mode: CaptionRenderMode) => void;
   onRetryStockMatch: () => void;
   onRegenerateTts: () => void;
   onAssembleVideo: () => void;
@@ -59,6 +62,8 @@ export function StockProductionStudio({
   assembledVideo,
   assembling,
   assembleError,
+  captionMode,
+  onCaptionModeChange,
   onRetryStockMatch,
   onRegenerateTts,
   onAssembleVideo,
@@ -88,9 +93,9 @@ export function StockProductionStudio({
   const qaReport = assembledVideo?.qaReport;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+    <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4 transition-colors">
       {/* Header + 4-step pipeline status */}
-      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800/80">
         <div className="space-y-1">
           <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
             Studio produkcji 9:16 Full HD (Pixabay + Pexels)
@@ -300,7 +305,7 @@ export function StockProductionStudio({
       )}
 
       {/* One-Take Polish Voiceover Bar */}
-      <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
           <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
           <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -344,6 +349,44 @@ export function StockProductionStudio({
               {ttsState.result ? 'Odśwież lektora' : 'Generuj lektora'}
             </button>
           )}
+        </div>
+      </div>
+
+      {/* Caption Burn Mode Selector */}
+      <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="space-y-0.5">
+          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+            Tryb napisów w montażu (.mp4)
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {captionMode === 'headline_plus_karaoke'
+              ? 'Góra: Twoje „Napisy na ekranie” · Dół: dynamiczne karaoke lektora'
+              : captionMode === 'on_screen_only'
+              ? 'Dół: wypala wyłącznie Twoje „Napisy na ekranie” w stylu karaoke'
+              : 'Dół: wypala wyłącznie dynamiczne karaoke z tekstu lektora'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 dark:bg-[#0F1623] border border-slate-200/70 dark:border-slate-800 rounded-xl">
+          {(
+            [
+              { id: 'headline_plus_karaoke', label: 'Nagłówek + karaoke' },
+              { id: 'on_screen_only', label: 'Tylko własne napisy' },
+              { id: 'karaoke_voiceover', label: 'Tylko karaoke' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onCaptionModeChange(opt.id)}
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                captionMode === opt.id
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -436,10 +479,10 @@ export function StockProductionStudio({
               <div
                 key={`${clip.clipIndex}-${clip.providerVideoId}`}
                 onClick={() => onSelectClip(clip.clipIndex)}
-                className={`border rounded-lg p-3 space-y-2.5 cursor-pointer transition-colors ${
+                className={`border rounded-xl p-3 space-y-2.5 cursor-pointer transition-colors ${
                   isSelected
-                    ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/25'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'border-emerald-600/50 dark:border-emerald-500/50 bg-emerald-500/[0.06] dark:bg-emerald-500/[0.10]'
+                    : 'border-slate-200/70 dark:border-slate-800/80 bg-[#F7F9FC] dark:bg-[#0B101B] hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">

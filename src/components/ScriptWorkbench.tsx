@@ -39,6 +39,7 @@ import {
   VIDEO_FORMATS,
   type AffiliateOffer,
   type AssembledVideoResult,
+  type CaptionRenderMode,
   type GeneratedScript,
   type HookFormula,
   type NewsItem,
@@ -61,6 +62,8 @@ import {
 
 interface ScriptWorkbenchProps {
   activeNews: NewsItem | null;
+  enrichingActiveNews?: boolean;
+  onRequestManualInput?: () => void;
   offers: AffiliateOffer[];
   previewMatch: { offer: AffiliateOffer; score: number } | null;
   hookFormula: HookFormula;
@@ -75,6 +78,8 @@ interface ScriptWorkbenchProps {
   onLockedOfferIdChange: (v: string) => void;
   useSearchGrounding: boolean;
   onUseSearchGroundingChange: (v: boolean) => void;
+  captionMode: CaptionRenderMode;
+  onCaptionModeChange: (mode: CaptionRenderMode) => void;
   generating: boolean;
   error: string | null;
   errorContext?: string | null;
@@ -139,6 +144,8 @@ function formatEntryDate(iso: string): string {
 
 export function ScriptWorkbench({
   activeNews,
+  enrichingActiveNews = false,
+  onRequestManualInput,
   offers,
   previewMatch,
   hookFormula,
@@ -153,6 +160,8 @@ export function ScriptWorkbench({
   onLockedOfferIdChange,
   useSearchGrounding,
   onUseSearchGroundingChange,
+  captionMode,
+  onCaptionModeChange,
   generating,
   error,
   errorContext,
@@ -466,61 +475,122 @@ export function ScriptWorkbench({
   return (
     <section id="generator-panel" className="space-y-5 min-w-0">
       {/* Active News Context + Strategy Controls */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
+      <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-5 transition-colors">
         {activeNews ? (
-          <div className="space-y-2 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <div className="flex flex-wrap items-center gap-2">
-                <span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
                   {activeNews.source === 'manual'
                     ? 'Własny artykuł'
-                    : 'Wybór AI · Bankier.pl'}
+                    : `Wybór AI · ${activeNews.publisherName || 'Bankier.pl'}`}
                 </span>
                 {typeof activeNews.viralScore === 'number' && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      Viral Score: {activeNews.viralScore}/100
+                      Viral {activeNews.viralScore}/100
                     </span>
                   </>
                 )}
-                {previewMatch && offerMode !== 'none' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                      Wstępne dopasowanie: {previewMatch.offer.title}
-                    </span>
-                  </>
-                )}
+                {(() => {
+                  const lockedOffer = lockedOfferId
+                    ? offers.find((o) => o.id === lockedOfferId) ?? null
+                    : null;
+                  if (lockedOffer && offerMode !== 'none') {
+                    return (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          Oferta: {lockedOffer.title}
+                        </span>
+                      </>
+                    );
+                  }
+                  if (previewMatch && offerMode !== 'none') {
+                    return (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                          Sugestia: {previewMatch.offer.title}
+                        </span>
+                      </>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
               {activeNews.link && (
                 <a
                   href={activeNews.link}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium"
+                  className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white font-medium whitespace-nowrap"
                 >
                   Artykuł źródłowy
                   <ExternalLink className="w-3 h-3" />
                 </a>
               )}
             </div>
-            <h1 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100 leading-snug text-balance">
+
+            <h1 className="text-xl sm:text-2xl font-display font-bold text-slate-950 dark:text-white leading-tight tracking-tight text-balance">
               {activeNews.title}
             </h1>
+
             {activeNews.viralReason && (
-              <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/70 rounded-lg px-2.5 py-1.5">
-                Strategia Viral Shorts (Wybór AI): {activeNews.viralReason}
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 leading-relaxed">
+                {activeNews.viralReason}
               </p>
             )}
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
-              {activeNews.summary}
-            </p>
+
+            {enrichingActiveNews ? (
+              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 py-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Pobieram lead, treść i twarde liczby ze źródła artykułu...</span>
+              </div>
+            ) : activeNews.summary ? (
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-4">
+                {activeNews.summary}
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-3.5 py-2.5">
+                <span>
+                  Źródło nie udostępniło automatycznie leadu ani liczb (ochrona strony lub limit wyszukiwania).
+                </span>
+                {onRequestManualInput && (
+                  <button
+                    type="button"
+                    onClick={onRequestManualInput}
+                    className="px-2.5 py-1 text-xs font-semibold bg-amber-900 dark:bg-amber-400 text-white dark:text-slate-950 rounded-md hover:opacity-90 transition-opacity whitespace-nowrap"
+                  >
+                    Uzupełnij liczby ręcznie
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeNews.articleFacts && activeNews.articleFacts.length > 0 && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Kluczowe liczby i fakty ze źródła
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/70 dark:divide-slate-800/80">
+                  {activeNews.articleFacts.slice(0, 3).map((fact, idx) => (
+                    <div
+                      key={idx}
+                      className="py-1.5 sm:py-0 sm:px-3 first:pl-0 last:pr-0 text-xs text-slate-700 dark:text-slate-300 leading-snug tabular-nums"
+                    >
+                      {fact}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
-            <h1 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
-              Wybierz temat z listy Wybory AI po lewej stronie
+          <div className="pb-4 border-b border-slate-100 dark:border-slate-800/80">
+            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-slate-100">
+              Wybierz temat z listy Wybory AI
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
               Lub przełącz na zakładkę „Własny tekst”, aby wkleić dowolną wiadomość gospodarczą.
@@ -528,15 +598,15 @@ export function ScriptWorkbench({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Formuła hooka (0–2s)
             </label>
             <select
               value={hookFormula}
               onChange={(e) => onHookFormulaChange(e.target.value as HookFormula)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               {HOOK_FORMULAS.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -547,13 +617,13 @@ export function ScriptWorkbench({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Format viralowy wideo
             </label>
             <select
               value={videoFormat}
               onChange={(e) => onVideoFormatChange(e.target.value as VideoFormat)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               {VIDEO_FORMATS.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -564,13 +634,13 @@ export function ScriptWorkbench({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Liczba scen 9:16 (Pixabay + Pexels)
             </label>
             <select
               value={sceneCountMode}
               onChange={(e) => onSceneCountModeChange(e.target.value as SceneCountMode)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               {SCENE_COUNT_MODES.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -581,13 +651,13 @@ export function ScriptWorkbench({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Integracja oferty z oferty-kredytowe.pl
             </label>
             <select
               value={offerMode}
               onChange={(e) => onOfferModeChange(e.target.value as OfferIntegrationMode)}
-              className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               <option value="bridge_and_comment">
                 Scena finałowa mostek + przypięty komentarz (Zalecane)
@@ -600,18 +670,18 @@ export function ScriptWorkbench({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Wybór oferty docelowej
             </label>
             <select
               value={lockedOfferId}
               onChange={(e) => onLockedOfferIdChange(e.target.value)}
               disabled={offerMode === 'none'}
-              className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-50 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-50 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               <option value="">Automatyczne dopasowanie do newsa</option>
               {offers
-                .filter((o) => o.enabled)
+                .filter((o) => o.enabled || o.id === lockedOfferId)
                 .map((offer) => {
                   const metricHint =
                     offer.rrsoPercent !== undefined
@@ -627,6 +697,15 @@ export function ScriptWorkbench({
                   );
                 })}
             </select>
+            {lockedOfferId && offerMode !== 'none' && (() => {
+              const selected = offers.find((o) => o.id === lockedOfferId);
+              if (!selected) return null;
+              return (
+                <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">
+                  Wybrana do skryptu: {selected.title}
+                </p>
+              );
+            })()}
           </div>
 
           <div className="flex items-end">
@@ -635,7 +714,7 @@ export function ScriptWorkbench({
                 type="checkbox"
                 checked={useSearchGrounding}
                 onChange={(e) => onUseSearchGroundingChange(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 dark:bg-slate-800 text-emerald-600 focus:ring-emerald-600"
+                className="rounded border-slate-300 dark:border-slate-600 dark:bg-[#0F1623] text-emerald-600 focus:ring-emerald-600"
               />
               <span>Weryfikuj liczby przez Google Search</span>
             </label>
@@ -650,7 +729,7 @@ export function ScriptWorkbench({
             type="button"
             onClick={onGenerate}
             disabled={generating || !activeNews}
-            className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-4 h-4" />
             {generating ? 'Generuję skrypt 9:16...' : 'Generuj skrypt 9:16'}
@@ -658,13 +737,13 @@ export function ScriptWorkbench({
         </div>
 
         {error && (
-          <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-lg text-xs text-red-700 dark:text-red-300 space-y-2">
+          <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-xl text-xs text-red-700 dark:text-red-300 space-y-2">
             <div className="flex items-center gap-2 font-medium">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
             {errorContext && (
-              <div className="bg-white/80 dark:bg-slate-900/80 border border-red-200 dark:border-red-900/60 rounded-md p-2.5 text-slate-800 dark:text-slate-200 space-y-2">
+              <div className="bg-white/80 dark:bg-[#0F1623] border border-red-200 dark:border-red-900/60 rounded-lg p-2.5 text-slate-800 dark:text-slate-200 space-y-2">
                 <p className="text-[11px] leading-snug">
                   <strong>Kontekst nad którym pracował model:</strong> {errorContext}
                 </p>
@@ -681,9 +760,9 @@ export function ScriptWorkbench({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-          <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400">
-            <BookOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs">
+          <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+            <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
               NotebookLM: każdy wygenerowany skrypt (4–8 scen 9:16) tworzy osobny notatnik automatycznie
             </span>
@@ -706,19 +785,19 @@ export function ScriptWorkbench({
 
       {/* Non-overwriting Generated Scripts List */}
       {scriptHistory.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 space-y-3 transition-colors">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+              <History className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               <h2 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
-                Wygenerowane skrypty (każdy jako nowa pozycja)
+                Wygenerowane skrypty
               </h2>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                 ({scriptHistory.length})
               </span>
             </div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Nowe generowanie dopisuje kolejną pozycję bez nadpisywania poprzednich
+              Każde generowanie tworzy nową pozycję bez nadpisywania
             </span>
           </div>
 
@@ -730,10 +809,10 @@ export function ScriptWorkbench({
               return (
                 <div
                   key={entry.id}
-                  className={`border rounded-lg p-3 flex flex-col justify-between gap-2 transition-colors ${
+                  className={`border rounded-xl p-3 flex flex-col justify-between gap-2 transition-colors ${
                     isSelected
-                      ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/35'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                      ? 'border-emerald-600/50 dark:border-emerald-500/50 bg-emerald-500/[0.06] dark:bg-emerald-500/[0.10]'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-[#F7F9FC] dark:bg-[#0B101B] hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   <button
@@ -833,7 +912,7 @@ export function ScriptWorkbench({
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 animate-pulse"
+              className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 space-y-3 animate-pulse"
             >
               <div className="h-4 bg-slate-200 dark:bg-slate-800 rounded w-1/3" />
               <div className="h-10 bg-slate-100 dark:bg-slate-800/60 rounded w-full" />
@@ -847,7 +926,7 @@ export function ScriptWorkbench({
       {!generating && script && (
         <>
           {/* Strategy Summary & Export Bar */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4 transition-colors">
             {script.failoverNotice && (
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 text-xs text-amber-950 dark:text-amber-200 space-y-1">
                 <div className="flex items-center gap-1.5 font-semibold">
@@ -878,20 +957,20 @@ export function ScriptWorkbench({
                   </span>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {stockState.status === 'ready' && stockState.bundleDownloadUrl && (
                   <button
                     type="button"
                     onClick={() => void handleDownloadStockBundleZip()}
                     disabled={downloadingZip}
-                    className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     {downloadingZip ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <Archive className="w-3.5 h-3.5" />
+                      <Archive className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     )}
-                    Pobierz paczkę MP4 (.zip)
+                    Paczka MP4 (.zip)
                   </button>
                 )}
 
@@ -900,18 +979,18 @@ export function ScriptWorkbench({
                   onClick={() =>
                     copyText('full', buildCreatorExport(script, activeAttachedAssets))
                   }
-                  title="Pełna notatka produkcyjna (tekst, opisy pod platformy i linki) — nie wklejaj jej w całości do pojedynczego klipu Flow"
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                  title="Pełna notatka produkcyjna (tekst, opisy pod platformy i linki)"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
                 >
                   {copiedKey === 'full' ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                      Skopiowano dokument
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Skopiowano
                     </>
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      Kopiuj dokument skryptu
+                      Kopiuj tekst
                     </>
                   )}
                 </button>
@@ -924,17 +1003,17 @@ export function ScriptWorkbench({
                       JSON.stringify(buildJsonPayload(script, activeEntry), null, 2),
                     )
                   }
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
                 >
                   {copiedKey === 'json' ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       Skopiowano JSON
                     </>
                   ) : (
                     <>
                       <FileJson className="w-3.5 h-3.5" />
-                      Kopiuj JSON
+                      JSON
                     </>
                   )}
                 </button>
@@ -942,20 +1021,20 @@ export function ScriptWorkbench({
                 <button
                   type="button"
                   onClick={() => downloadJson(script)}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white dark:text-slate-900 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Pobierz .json
+                  .json
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void handleDownloadPdf(script)}
                   disabled={exportingPdf}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  {exportingPdf ? 'Generuję PDF...' : 'Eksportuj .pdf'}
+                  {exportingPdf ? 'PDF...' : '.pdf'}
                 </button>
 
                 {activeEntry && (
@@ -964,22 +1043,22 @@ export function ScriptWorkbench({
                       type="button"
                       onClick={() => onSyncNotebookLm(activeEntry)}
                       disabled={notebookSyncingId === activeEntry.id}
-                      className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white dark:text-slate-900 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
                     >
                       {notebookSyncingId === activeEntry.id ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Zapisuję w NotebookLM...
+                          NotebookLM...
                         </>
                       ) : activeEntry.notebookUrl ? (
                         <>
                           <RefreshCw className="w-3.5 h-3.5" />
-                          Nowy notatnik NotebookLM
+                          Nowy NotebookLM
                         </>
                       ) : (
                         <>
                           <BookOpen className="w-3.5 h-3.5" />
-                          Wyślij do NotebookLM
+                          NotebookLM
                         </>
                       )}
                     </button>
@@ -988,10 +1067,10 @@ export function ScriptWorkbench({
                       type="button"
                       onClick={() => void handleSaveToGoogleDrive(activeEntry)}
                       disabled={savingDrive}
-                      className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
                     >
                       <Cloud className="w-3.5 h-3.5" />
-                      {savingDrive ? 'Zapisuję do „srypty”...' : 'Zapisz na Dysku (srypty)'}
+                      {savingDrive ? 'Zapisuję...' : 'Zapisz na Dysku'}
                     </button>
                   </>
                 )}
@@ -1003,7 +1082,7 @@ export function ScriptWorkbench({
                       m === 'none' ? 'readable' : 'none',
                     )
                   }
-                  className="flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 border border-slate-200/80 dark:border-slate-700/80 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <Eye className="w-3.5 h-3.5" />
                   {exportPreviewMode === 'none' ? 'Podgląd' : 'Ukryj'}
@@ -1012,9 +1091,9 @@ export function ScriptWorkbench({
             </div>
 
             {/* Google Drive & NotebookLM Account Status Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2">
-              <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <FolderOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-3 border-t border-slate-100 dark:border-slate-800/80">
+              <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                <FolderOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>
                   Google: autozapis do <strong className="text-slate-900 dark:text-slate-100">NotebookLM</strong> (nowy notatnik / skrypt) i folder <strong className="text-slate-900 dark:text-slate-100">srypty</strong>
                 </span>
@@ -1307,7 +1386,7 @@ export function ScriptWorkbench({
               </div>
             )}
 
-            <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3 leading-relaxed">
+            <div className="text-xs text-slate-600 dark:text-slate-300 pt-3 border-t border-slate-100 dark:border-slate-800/80 leading-relaxed">
               <strong className="text-slate-900 dark:text-slate-100">Ocena zgodności ze strategią:</strong>{' '}
               {script.hookAnalysis.viralComplianceNote}
             </div>
@@ -1321,6 +1400,8 @@ export function ScriptWorkbench({
             assembledVideo={assembledVideo}
             assembling={assembling}
             assembleError={assembleError}
+            captionMode={captionMode}
+            onCaptionModeChange={onCaptionModeChange}
             onRetryStockMatch={onRetryStockMatch}
             onRegenerateTts={onRegenerateTts}
             onAssembleVideo={onAssembleVideo}
@@ -1328,12 +1409,67 @@ export function ScriptWorkbench({
             onSelectClip={onSelectClip}
           />
 
-          {/* 4-8 Vertical Stock Scenes */}
+          {/* 4-8 Vertical Stock Scenes + Storyboard Timeline Rail */}
           {(() => {
             const duplicateSentences = findDuplicateVoiceoverSentences(script.clips);
             const lastSceneIndex = script.clips[script.clips.length - 1]?.index ?? script.clips.length;
             return (
               <div className="space-y-4">
+                {/* Pozioma Oś Czasu Scen */}
+                <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-4 space-y-2.5 transition-colors">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-display font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                      Oś scen 9:16 ({script.clips.length} ujęć · {script.totalDurationSec}s)
+                    </h3>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Kliknij kadr, aby zsynchronizować monitor i edytor
+                    </span>
+                  </div>
+                  <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+                    {script.clips.map((c) => {
+                      const isActiveTimeline = activeClipIndex === c.index;
+                      const spokenCount = countSpokenWords(c.voiceoverPl);
+                      return (
+                        <button
+                          key={c.index}
+                          type="button"
+                          onClick={() => {
+                            onSelectClip(c.index);
+                            if (typeof window !== 'undefined') {
+                              document
+                                .getElementById(`scene-card-${c.index}`)
+                                ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                            }
+                          }}
+                          className={`min-w-[148px] max-w-[175px] shrink-0 text-left p-2.5 rounded-xl border transition-colors ${
+                            isActiveTimeline
+                              ? 'bg-emerald-500/[0.07] dark:bg-emerald-500/[0.12] border-emerald-600/50 dark:border-emerald-500/50 ring-1 ring-emerald-600/20'
+                              : 'bg-[#F7F9FC] dark:bg-[#0B101B] border-slate-200/70 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums mb-0.5">
+                            <span
+                              className={
+                                isActiveTimeline
+                                  ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                                  : 'font-semibold text-slate-800 dark:text-slate-200'
+                              }
+                            >
+                              S{c.index} · {c.startSec}–{c.endSec}s
+                            </span>
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {spokenCount} sł.
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate">
+                            {c.roleLabel}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {duplicateSentences.length > 0 && (
                   <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-xl text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1359,12 +1495,13 @@ export function ScriptWorkbench({
 
                   return (
                     <article
+                      id={`scene-card-${clip.index}`}
                       key={clip.index}
                       onClick={() => onSelectClip(clip.index)}
-                      className={`bg-white dark:bg-slate-900 border rounded-xl p-5 space-y-4 transition-colors ${
+                      className={`bg-white dark:bg-[#0F1623] border rounded-2xl p-5 space-y-4 transition-colors ${
                         isFocused
-                          ? 'border-emerald-600 dark:border-emerald-500'
-                          : 'border-slate-200 dark:border-slate-800'
+                          ? 'border-emerald-600/60 dark:border-emerald-500/60 ring-1 ring-emerald-600/15'
+                          : 'border-slate-200/80 dark:border-slate-800/80'
                       }`}
                     >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -1412,10 +1549,10 @@ export function ScriptWorkbench({
                   {clip.index === 1 &&
                     script.hookAnalysis.hookAlternatives &&
                     script.hookAnalysis.hookAlternatives.length > 0 && (
-                      <div className="bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 rounded-lg p-3 space-y-2">
-                        <div className="flex items-center justify-between text-xs font-semibold text-emerald-950 dark:text-emerald-200">
-                          <span>Warianty viralowego hooka (0–2s): wybierz jednym kliknięciem</span>
-                          <span className="font-mono text-[11px] text-emerald-800 dark:text-emerald-300">Maks 14 słów</span>
+                      <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          <span>Warianty viralowego hooka (0–2s)</span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">Maks 14 słów</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           {script.hookAnalysis.hookAlternatives.map((alt, altIdx) => {
@@ -1436,12 +1573,12 @@ export function ScriptWorkbench({
                                 className={`text-left p-2.5 rounded-lg border text-xs transition-colors ${
                                   isCurrent
                                     ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-50/80 dark:hover:bg-emerald-950/50'
+                                    : 'bg-white dark:bg-[#0F1623] text-slate-800 dark:text-slate-200 border-slate-200/80 dark:border-slate-800 hover:border-emerald-500/60'
                                 }`}
                               >
                                 <div
                                   className={`text-[10px] font-semibold uppercase tracking-wider mb-1 ${
-                                    isCurrent ? 'text-emerald-100' : 'text-emerald-800 dark:text-emerald-400'
+                                    isCurrent ? 'text-emerald-100' : 'text-emerald-700 dark:text-emerald-400'
                                   }`}
                                 >
                                   {alt.angleLabel} ({alt.wordCount} słów)
@@ -1459,10 +1596,10 @@ export function ScriptWorkbench({
                   {clip.index === lastSceneIndex &&
                     script.ctaAlternatives &&
                     script.ctaAlternatives.length > 0 && (
-                      <div className="bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 rounded-lg p-3 space-y-2">
-                        <div className="flex items-center justify-between text-xs font-semibold text-emerald-950 dark:text-emerald-200">
-                          <span>Warianty konwertującego CTA na raport-finansowy24.pl (Scena {lastSceneIndex})</span>
-                          <span className="font-mono text-[11px] text-emerald-800 dark:text-emerald-300">Wysoka konwersja</span>
+                      <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          <span>Warianty CTA na raport-finansowy24.pl (Scena {lastSceneIndex})</span>
+                          <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">Konwersja</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           {script.ctaAlternatives.map((alt, altIdx) => {
@@ -1484,12 +1621,12 @@ export function ScriptWorkbench({
                                 className={`text-left p-2.5 rounded-lg border text-xs transition-colors ${
                                   isCurrent
                                     ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-50/80 dark:hover:bg-emerald-950/50'
+                                    : 'bg-white dark:bg-[#0F1623] text-slate-800 dark:text-slate-200 border-slate-200/80 dark:border-slate-800 hover:border-emerald-500/60'
                                 }`}
                               >
                                 <div
                                   className={`text-[10px] font-semibold uppercase tracking-wider mb-1 ${
-                                    isCurrent ? 'text-emerald-100' : 'text-emerald-800 dark:text-emerald-400'
+                                    isCurrent ? 'text-emerald-100' : 'text-emerald-700 dark:text-emerald-400'
                                   }`}
                                 >
                                   {alt.angleLabel}
@@ -1508,7 +1645,7 @@ export function ScriptWorkbench({
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          Napisy na ekranie (bez dźwięku)
+                          Napisy na ekranie (wypalane na wideo)
                         </label>
                         <span
                           className={`text-[11px] font-mono tabular-nums ${
@@ -1526,7 +1663,7 @@ export function ScriptWorkbench({
                         onChange={(e) =>
                           onUpdateClip(clip.index, { onScreenText: e.target.value })
                         }
-                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500 resize-none"
+                        className="w-full px-3 py-2 text-xs bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500 resize-none"
                       />
                       {hookTooLong && (
                         <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
@@ -1558,7 +1695,7 @@ export function ScriptWorkbench({
                         onChange={(e) =>
                           onUpdateClip(clip.index, { voiceoverPl: e.target.value })
                         }
-                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500 resize-none"
+                        className="w-full px-3 py-2 text-xs bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500 resize-none"
                       />
                       {clipDup && (
                         <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
@@ -1582,7 +1719,7 @@ export function ScriptWorkbench({
                         );
                         if (!seg) return null;
                         return (
-                          <div className="mt-2 flex items-center gap-2 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5">
+                          <div className="mt-2 flex items-center gap-2 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800 rounded-lg px-2 py-1.5">
                             <audio
                               src={seg.audioUrl}
                               controls
@@ -1597,16 +1734,16 @@ export function ScriptWorkbench({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                      Kryteria wizualne 9:16 (Pixabay + Pexels Full HD)
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      Kierunek wizualny 9:16 (Pixabay + Pexels)
                     </div>
                     <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
                       {clip.visualCriteriaPl || 'Automatyczne dopasowanie do tematu sceny.'}
                     </p>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
                       <div className="font-mono">
-                        <strong className="text-slate-700 dark:text-slate-300">Zapytania stock:</strong>{' '}
+                        <strong className="text-slate-700 dark:text-slate-300">Stock:</strong>{' '}
                         {clip.stockSearchQueries?.specific || '—'}
                         {clip.stockSearchQueries?.metaphor ? ` · ${clip.stockSearchQueries.metaphor}` : ''}
                         {clip.stockSearchQueries?.broad ? ` · ${clip.stockSearchQueries.broad}` : ''}
@@ -1629,7 +1766,7 @@ export function ScriptWorkbench({
 
           {/* Matched Affiliate Offer Panel */}
           {script.matchedOffer && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-3 transition-colors">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3 min-w-0">
                   {script.matchedOffer.logoUrl && (
@@ -1672,8 +1809,8 @@ export function ScriptWorkbench({
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                     Mostek w scenie finałowej
                   </div>
                   <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
@@ -1681,9 +1818,9 @@ export function ScriptWorkbench({
                   </p>
                 </div>
 
-                <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1.5">
+                <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                       Przypięty komentarz z ofertą
                     </span>
                     <button
@@ -1712,7 +1849,7 @@ export function ScriptWorkbench({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
                 <a
                   href={script.matchedOffer.targetUrl}
                   target="_blank"
@@ -1740,7 +1877,7 @@ export function ScriptWorkbench({
                       script.matchedOffer!.targetUrl,
                     );
                   }}
-                  className="px-2.5 py-1 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
+                  className="px-2.5 py-1 text-xs font-medium bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
                 >
                   {copiedKey === 'offer-url' ? 'Skopiowano link' : 'Kopiuj link oferty'}
                 </button>
@@ -1749,7 +1886,7 @@ export function ScriptWorkbench({
           )}
 
           {/* 12-Point Publishing & Automation Pack */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4 transition-colors">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
@@ -1762,7 +1899,7 @@ export function ScriptWorkbench({
                     </p>
                   )}
               </div>
-              <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800 rounded-xl">
                 {(
                   [
                     { id: 'tiktok', label: 'TikTok' },
@@ -1782,9 +1919,9 @@ export function ScriptWorkbench({
                     key={tab.id}
                     type="button"
                     onClick={() => setSocialTab(tab.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                       socialTab === tab.id
-                        ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-xs'
+                        ? 'bg-white dark:bg-[#0F1623] text-slate-900 dark:text-slate-100 shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
@@ -1831,7 +1968,7 @@ export function ScriptWorkbench({
                   .join('\n\n');
 
                 return (
-                  <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2">
+                  <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2">
                     {current.title && (
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         Tytuł: {current.title}
@@ -1877,7 +2014,7 @@ export function ScriptWorkbench({
                 ].join('\n');
 
                 return (
-                  <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5 text-xs">
+                  <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2.5 text-xs">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div className="space-y-1">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">
@@ -1941,7 +2078,7 @@ export function ScriptWorkbench({
                 ].join('\n\n');
 
                 return (
-                  <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2 text-xs">
+                  <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2 text-xs">
                     <div className="font-semibold text-slate-900 dark:text-slate-100">
                       {pack.blogPostOutline.seoTitle}
                     </div>
@@ -1991,7 +2128,7 @@ export function ScriptWorkbench({
                 ].join('\n');
 
                 return (
-                  <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5 text-xs">
+                  <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2.5 text-xs">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div className="space-y-1">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">
@@ -2048,7 +2185,7 @@ export function ScriptWorkbench({
               ].join('\n\n');
 
               return (
-                <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5 text-xs">
+                <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-2.5 text-xs">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <div className="font-semibold text-slate-900 dark:text-slate-100">

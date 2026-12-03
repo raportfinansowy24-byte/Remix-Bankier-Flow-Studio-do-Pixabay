@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   type AssembledVideoResult,
+  type CaptionRenderMode,
   type GeneratedScript,
   type MatchedStockVideoClip,
   type ScriptTtsState,
@@ -25,6 +26,7 @@ interface MobileFlowPreviewProps {
   scriptEntryId?: string | null;
   activeClipIndex: number;
   onSelectClip: (index: number) => void;
+  captionMode?: CaptionRenderMode;
   matchedOfferTitle?: string | null;
   assembledVideo?: AssembledVideoResult | null;
   assembling?: boolean;
@@ -74,6 +76,7 @@ export function MobileFlowPreview({
   scriptEntryId = null,
   activeClipIndex,
   onSelectClip,
+  captionMode = 'headline_plus_karaoke',
   matchedOfferTitle,
   assembledVideo = null,
   assembling = false,
@@ -118,7 +121,9 @@ export function MobileFlowPreview({
       : 3;
 
   const previewSourceText =
-    activeClip?.voiceoverPl?.trim() || activeClip?.onScreenText?.trim() || '';
+    captionMode === 'on_screen_only'
+      ? activeClip?.onScreenText?.trim() || activeClip?.voiceoverPl?.trim() || ''
+      : activeClip?.voiceoverPl?.trim() || activeClip?.onScreenText?.trim() || '';
 
   const karaokeChunks = useMemo(
     () => buildPreviewKaraokeChunks(previewSourceText),
@@ -165,29 +170,29 @@ export function MobileFlowPreview({
   return (
     <aside
       id="preview-9-16"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4 transition-colors"
+      className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-4 space-y-4 transition-colors"
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Smartphone className="w-4 h-4 text-slate-700 dark:text-slate-300" />
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+        <div className="flex items-center gap-2 min-w-0">
+          <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
             {assembledVideo && previewMode === 'video'
               ? 'Podgląd 9:16 (gotowy Short)'
-              : 'Podgląd 9:16 (karaoke)'}
+              : 'Monitor 9:16'}
           </h2>
         </div>
         <button
           type="button"
           onClick={() => setShowFlowRef((v) => !v)}
-          className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
+          className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
         >
           <Eye className="w-3.5 h-3.5" />
-          {showFlowRef ? 'Ukryj parametry' : 'Parametry 9:16'}
+          {showFlowRef ? 'Ukryj' : 'Parametry'}
         </button>
       </div>
 
       {showFlowRef && (
-        <div className="border border-slate-200 dark:border-slate-700 rounded-lg p-3 bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+        <div className="border border-slate-200/80 dark:border-slate-800 rounded-xl p-3 bg-[#F7F9FC] dark:bg-[#0B101B] text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
           Specyfikacja 9:16: <strong className="text-slate-900 dark:text-slate-100">1080×1920 Full HD · Pixabay & Pexels · 4–8 scen</strong>
           {matchedOfferTitle ? ` · ${matchedOfferTitle}` : ''}
         </div>
@@ -226,7 +231,7 @@ export function MobileFlowPreview({
           {assembledVideo && previewMode === 'video' ? (
             <div className="space-y-2.5">
               {videoLoadError ? (
-                <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-slate-100 dark:bg-slate-800/70 border border-dashed border-slate-300 dark:border-slate-700 p-4 flex flex-col items-center justify-center text-center space-y-3">
+                <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-[#F7F9FC] dark:bg-[#0B101B] border border-dashed border-slate-300 dark:border-slate-700 p-4 flex flex-col items-center justify-center text-center space-y-3">
                   <AlertTriangle className="w-6 h-6 text-amber-600 dark:text-amber-400" />
                   <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                     Plik wideo wygasł lub jest chwilowo niedostępny na serwerze.
@@ -244,7 +249,7 @@ export function MobileFlowPreview({
                   )}
                 </div>
               ) : (
-                <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-slate-950 overflow-hidden border border-slate-800">
+                <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-[#090D16] overflow-hidden ring-1 ring-slate-900/15 dark:ring-white/10 shadow-sm">
                   <video
                     key={assembledVideo.videoUrl}
                     src={assembledVideo.videoUrl}
@@ -363,24 +368,24 @@ export function MobileFlowPreview({
                   </button>
                 )}
 
-              <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800 rounded-xl overflow-x-auto">
                 {script.clips.map((clip) => (
                   <button
                     key={clip.index}
                     type="button"
                     onClick={() => onSelectClip(clip.index)}
-                    className={`py-1.5 px-1.5 text-[11px] font-medium rounded-md transition-colors tabular-nums whitespace-nowrap ${
+                    className={`py-1.5 px-2.5 text-[11px] font-medium rounded-lg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
                       activeClipIndex === clip.index
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        ? 'bg-white dark:bg-[#0F1623] text-emerald-700 dark:text-emerald-400 font-semibold shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
-                    S{clip.index} ({clip.startSec}–{clip.endSec}s)
+                    S{clip.index} · {clip.startSec}–{clip.endSec}s
                   </button>
                 ))}
               </div>
 
-              <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white p-4 flex flex-col justify-between relative overflow-hidden border border-slate-800">
+              <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-gradient-to-b from-[#090D16] via-[#0F1623] to-[#090D16] text-white p-4 flex flex-col justify-between relative overflow-hidden ring-1 ring-slate-900/15 dark:ring-white/10 shadow-sm">
                 {activeStockClip?.localPreviewUrl && (
                   <>
                     <video
@@ -408,6 +413,14 @@ export function MobileFlowPreview({
                     Karaoke
                   </span>
                 </div>
+
+                {captionMode === 'headline_plus_karaoke' && activeClip.onScreenText?.trim() && (
+                  <div className="relative z-10 mt-4 px-2 text-center">
+                    <div className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight text-amber-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                      {activeClip.onScreenText}
+                    </div>
+                  </div>
+                )}
 
                 <div className="relative z-10 mt-auto mb-5 space-y-2.5 text-center px-1">
                   <div className="text-[10px] font-mono text-emerald-400">
@@ -469,13 +482,13 @@ export function MobileFlowPreview({
           )}
         </div>
       ) : (
-        <div className="mx-auto w-full max-w-[270px] aspect-[9/16] rounded-2xl bg-slate-100 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 p-5 flex flex-col items-center justify-center text-center space-y-2">
+        <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-[#F7F9FC] dark:bg-[#0B101B] border border-dashed border-slate-300/80 dark:border-slate-700/80 p-5 flex flex-col items-center justify-center text-center space-y-2.5">
           <VolumeX className="w-6 h-6 text-slate-400 dark:text-slate-500" />
-          <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+          <p className="text-xs font-display font-semibold text-slate-700 dark:text-slate-300">
             Symulator ekranu 9:16
           </p>
           <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Po wygenerowaniu skryptu zobaczysz tu napisy, lektora i gotowy plik .mp4 po montażu.
+            Po wygenerowaniu skryptu zobaczysz tu napisy karaoke, lektora i gotowy plik .mp4 po montażu.
           </p>
         </div>
       )}

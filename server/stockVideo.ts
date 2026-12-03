@@ -441,6 +441,10 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'temple',
   'buddha',
   'hindu',
+  'mosque',
+  'quran',
+  'koran',
+  'church',
   'wedding',
   'bride',
   'pinterest',
@@ -451,6 +455,15 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'us flag',
   'school bus',
   'yellow bus',
+  'yellow cab',
+  'new york taxi',
+  'times square',
+  'turkish lira',
+  'lira',
+  'indian rupee',
+  'rupee',
+  'casino',
+  'roulette',
   'halloween',
   'christmas tree',
 ];
@@ -831,8 +844,9 @@ ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
 2. TWARDE ODRZUCENIE OFF-TOPIC (ustaw "rejectAllInScene": true oraz "relevanceScore" <= 4, jeśli WSZYSCY kandydaci danej sceny mają którąkolwiek z tych wad):
    - Sceny religijne lub kulturowo niepowiązane z finansami (np. modlitwa, czytanie Koranu/Biblii, meczet, kościół) przy temacie gospodarki/banków/stóp %.
    - Ekrany smartfonów/tabletów z wyraźnym obcym interfejsem aplikacji lub angielskim tekstem niezwiązanym z finansami (np. Pinterest, sklepy, zagraniczne social media).
-   - Wyraźne flagi USA, żółte amerykańskie autobusy szkolne albo symbole typowo amerykańskie (chyba że temat dotyczy bezpośrednio USA/USD).
-   - Ujęcia całkowicie oderwane od finansów, nieruchomości, pracy biurowej, cen lub oszczędności (np. plaża, gotowanie, ślub, sport).
+   - Wyraźne flagi USA, żółte amerykańskie autobusy szkolne, nowojorskie taksówki, reklamy Times Square albo symbole typowo amerykańskie w kadrze lub w tle (chyba że temat dotyczy bezpośrednio USA/USD).
+   - Wyraźne egzotyczne lub nieeuropejskie banknoty na pierwszym planie (np. liry tureckie, rupie, banknoty z obcymi portretami/alfabetami inne niż PLN/EUR/USD) w materiale o polskich finansach.
+   - Ujęcia całkowicie oderwane od finansów, nieruchomości, pracy biurowej, cen lub oszczędności (np. plaża, gotowanie, ślub, sport, kasyno).
 3. SKALA DOPASOWANIA ("relevanceScore" 1–10):
    - 8–10: Idealne lub bardzo mocne ujęcie finansowe/biznesowe/życiowe spójne z tekstem lektora.
    - 6–7: Akceptowalne, neutralne ujęcie biurowe/miejskie/finansowe bez błędów.

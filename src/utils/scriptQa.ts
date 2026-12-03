@@ -10,8 +10,8 @@ export function getSceneWordLimits(targetDurationSec?: number): SceneWordLimit {
   const sec = Number.isFinite(targetDurationSec) && (targetDurationSec ?? 0) > 0
     ? Math.max(2, Math.min(8, Number(targetDurationSec)))
     : 3.8;
-  const idealMaxWords = Math.max(6, Math.round(sec * 2.55));
-  const hardWarnWords = Math.max(idealMaxWords + 3, Math.round(sec * 3.1 + 2));
+  const idealMaxWords = Math.max(8, Math.round(sec * 3.0));
+  const hardWarnWords = Math.max(idealMaxWords + 5, Math.round(sec * 3.8 + 4));
   return {
     idealMaxWords,
     hardWarnWords,
@@ -161,21 +161,23 @@ export function evaluatePreRenderQa(params: {
     const voice = String(clip.voiceoverPl || '').trim();
     const onScreen = String(clip.onScreenText || '').trim();
     const limit = getSceneWordLimits(clip.targetDurationSec);
-    const words = countSpokenWords(voice);
+    const rawWords = countSpokenWords(voice);
+    const displayWords = countSpokenWords(normalizeVoiceoverForKaraokeDisplay(voice));
+    const effectiveWords = Math.min(rawWords, Math.max(displayWords + 2, Math.round(rawWords * 0.8)));
 
     if (!voice && !onScreen) {
       errors.push(`Scena ${clip.index} nie ma ani tekstu lektora, ani napisów na ekranie.`);
     }
 
-    if (words > limit.hardWarnWords + 9) {
+    if (effectiveWords > limit.hardWarnWords + 10) {
       wordBudgetOk = false;
       errors.push(
-        `Scena ${clip.index} ma ${words} słów (zbyt długie na ujęcie ${limit.maxClipSec}s — skróć do maks. ${limit.idealMaxWords}–${limit.hardWarnWords} słów).`,
+        `Scena ${clip.index} ma ${rawWords} słów (zbyt długie na ujęcie ${limit.maxClipSec}s — skróć tekst lektora).`,
       );
-    } else if (words > limit.hardWarnWords) {
+    } else if (effectiveWords > limit.hardWarnWords + 2) {
       wordBudgetOk = false;
       warnings.push(
-        `Scena ${clip.index} ma ${words} słów (zalecane ≤${limit.idealMaxWords} słów dla ${limit.maxClipSec}s — klip zostanie dynamicznie dopasowany do tempa lektora).`,
+        `Scena ${clip.index} ma ${rawWords} słów (zalecane ≤${limit.idealMaxWords} słów dla ${limit.maxClipSec}s — tempo klipu i lektora zostanie automatycznie dopasowane).`,
       );
     }
   }

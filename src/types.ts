@@ -21,6 +21,11 @@ export type VideoFormat =
 
 export type SceneCountMode = 'auto' | '4-5' | '6-8';
 
+export type CaptionRenderMode =
+  | 'headline_plus_karaoke'
+  | 'karaoke_voiceover'
+  | 'on_screen_only';
+
 export type StockSceneRole =
   | 'hook'
   | 'fact'
@@ -41,7 +46,9 @@ export type OfferCategory =
   | 'lokata-oszczednosci'
   | 'konto-firmowe'
   | 'karta-kredytowa'
-  | 'pozyczka-pozabankowa';
+  | 'pozyczka-pozabankowa'
+  | 'ubezpieczenia'
+  | 'pozostale';
 
 export interface NewsItem {
   id: string;
@@ -50,7 +57,10 @@ export interface NewsItem {
   summary: string;
   category: BankierCategory | 'custom';
   publishedAt: string;
-  source: 'bankier-rss' | 'google-search' | 'manual';
+  source: 'bankier-rss' | 'finance-rss' | 'google-search' | 'manual';
+  publisherName?: string;
+  articleFacts?: string[];
+  contentStatus?: 'full' | 'ai-enriched' | 'title-only';
   viralScore?: number;
   viralReason?: string;
 }
@@ -80,6 +90,7 @@ export interface AffiliateOffer {
   rrsoPercent?: number;
   bonusPln?: number;
   isPromoted?: boolean;
+  isNew?: boolean;
   highlights?: string[];
   affiliateMetrics?: AffiliateLinkMetrics;
 }
@@ -92,6 +103,7 @@ export interface OfferCatalogState {
   syncStatus: 'ok' | 'partial' | 'error';
   syncMessage: string;
   liveExtractedCount: number;
+  newOffersCount?: number;
 }
 
 export interface GroundingSource {
@@ -336,6 +348,7 @@ export interface ScriptGenerationRequest {
   articleText: string;
   articleUrl?: string;
   articleCategory?: string;
+  articleFacts?: string[];
   hookFormula: HookFormula;
   videoFormat: VideoFormat;
   sceneCountMode: SceneCountMode;
@@ -469,7 +482,7 @@ export const SCENE_COUNT_MODES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { id: 'auto', label: 'Auto 4–8 scen (AI)', hint: 'Optymalnie ~18 s (min. 17 s, max. 26 s)' },
-  { id: '4-5', label: '4–5 scen (zwięźle)', hint: 'Optymalnie ~18 s · dłuższe ujęcia' },
-  { id: '6-8', label: '6–8 scen (dynamika)', hint: '18–26 s · szybkie cięcia co ~2,5 s' },
+  { id: 'auto', label: 'Auto 4–8 scen (AI)', hint: 'Optymalnie ~20 s (min. 17 s, max. 28 s)' },
+  { id: '4-5', label: '4–5 scen (zwięźle)', hint: 'Optymalnie ~20 s · dłuższe ujęcia' },
+  { id: '6-8', label: '6–8 scen (dynamika)', hint: '20–28 s · szybkie cięcia co ~2,8 s' },
 ] as const;

@@ -3,6 +3,17 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-registerSW({immediate: true});
+const updateSW = registerSW({
+  onNeedRefresh() {
+    updateSW(true);
+  },
+  onRegisteredSW(swUrl, r) {
+    if (r) {
+      setInterval(() => {
+        void r.update();
+      }, 60 * 1055);
+    }
+  },
+});
 
 createRoot(document.getElementById('root')!).render(<App />);

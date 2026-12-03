@@ -11,6 +11,7 @@
   html {
     font-family: var(--font-sans);
     color-scheme: light;
+    scroll-behavior: smooth;
   }
 
   html.dark {
@@ -40,6 +41,16 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.transition-studio {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .caption-montserrat-glow {

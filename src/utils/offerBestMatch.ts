@@ -69,6 +69,18 @@ export const NEWS_TYPE_OPTIONS: ReadonlyArray<NewsTypeOption> = [
     shortLabel: 'Pożyczki online',
     conversionFocus: 'Klucz konwersji: najniższe RRSO / pierwsza pożyczka 0%',
   },
+  {
+    id: 'ubezpieczenia',
+    label: 'Ubezpieczenia OC/AC, mieszkaniowe i na życie',
+    shortLabel: 'Ubezpieczenia',
+    conversionFocus: 'Klucz konwersji: niska składka OC/AC i ochrona przed szkodą',
+  },
+  {
+    id: 'pozostale',
+    label: 'BIK, płatności odroczone i pozostałe usługi',
+    shortLabel: 'BIK / Pozostałe',
+    conversionFocus: 'Klucz konwersji: ochrona PESEL/BIK, BNPL i oszczędność na rachunkach',
+  },
 ];
 
 export interface CategoryConversionBenchmark {
@@ -117,6 +129,12 @@ export function inferNewsTypeFromContext(
   }
   if (/chwilówk|pozabank|szybka pożyczka/i.test(combined)) {
     return 'pozyczka-pozabankowa';
+  }
+  if (/ubezpiecz|polisa|\boc\b|\bac\b|składk|odszkodow|kierowc|ufg/i.test(combined)) {
+    return 'ubezpieczenia';
+  }
+  if (/raport bik|zastrzeżeni.*pesel|wyłudzen|allegro pay|bnpl|płatności odroczone|abonament|wakacje/i.test(combined)) {
+    return 'pozostale';
   }
   if (/kredyt gotówk|gotówkow|pożyczk|koszt kredytu/i.test(combined)) {
     return 'kredyt-gotowkowy';

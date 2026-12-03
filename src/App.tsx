@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, Sun } from 'lucide-react';
+import { Clapperboard, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
 import {
   type AffiliateOffer,
   type AssembledVideoResult,
+  type CaptionRenderMode,
   type FailoverNotice,
   type GeneratedScript,
   type GeneratedTtsResult,
@@ -49,15 +50,47 @@ const THEME_STORAGE_KEY = 'bankier_flow_theme_v1';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function parseJsonResponse(res: Response): Promise<any> {
   const raw = await res.text();
+  const trimmed = raw.trim();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const looksLikeHtml =
+    contentType.includes('text/html') ||
+    /^<(?:!doctype|html|head|body)\b/i.test(trimmed);
+
   try {
-    return raw ? JSON.parse(raw) : {};
+    return trimmed ? JSON.parse(trimmed) : {};
   } catch {
+    if (looksLikeHtml) {
+      throw new Error(
+        res.ok
+          ? `Serwer zwrócił stronę HTML zamiast danych JSON (HTTP ${res.status}). Odśwież stronę lub odczekaj kilka sekund i spróbuj ponownie.`
+          : `Błąd serwera lub proxy (HTTP ${res.status} — zwrócono HTML zamiast JSON). Odśwież stronę lub spróbuj ponownie.`,
+      );
+    }
     throw new Error(
       res.ok
-        ? 'Serwer zwrócił nieprawidłową odpowiedź.'
+        ? `Serwer zwrócił nieprawidłową odpowiedź JSON (HTTP ${res.status}). Spróbuj ponownie.`
         : `Błąd serwera HTTP ${res.status}. Odczekaj chwilę i spróbuj ponownie.`,
     );
   }
+}
+
+async function fetchWithTransientRetry(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const res = await fetch(input, init);
+  const method = (init?.method || 'GET').toUpperCase();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const shouldRetry =
+    method === 'GET' &&
+    (res.status === 502 ||
+      res.status === 503 ||
+      res.status === 504 ||
+      (res.ok && contentType.includes('text/html')));
+
+  if (!shouldRetry) return res;
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  return fetch(input, init);
 }
 
 function loadInitialTheme(): 'light' | 'dark' {
@@ -136,9 +169,16 @@ function StudioApp() {
   const [searchingNews, setSearchingNews] = useState(false);
   const [isSearchResults, setIsSearchResults] = useState(false);
   const [activeNews, setActiveNews] = useState<NewsItem | null>(null);
+  const [enrichingNewsId, setEnrichingNewsId] = useState<string | null>(null);
+  const [manualSeedRequest, setManualSeedRequest] = useState<{
+    title: string;
+    url: string;
+    seq: number;
+  } | null>(null);
 
   const [catalog, setCatalog] = useState<OfferCatalogState | null>(null);
   const [syncingOffers, setSyncingOffers] = useState(false);
+  const [offerSyncError, setOfferSyncError] = useState<string | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [previewMatch, setPreviewMatch] = useState<{
     offer: AffiliateOffer;
@@ -151,6 +191,7 @@ function StudioApp() {
   const [offerMode, setOfferMode] = useState<OfferIntegrationMode>('bridge_and_comment');
   const [lockedOfferId, setLockedOfferId] = useState('');
   const [useSearchGrounding, setUseSearchGrounding] = useState(true);
+  const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('headline_plus_karaoke');
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -182,6 +223,7 @@ function StudioApp() {
   );
 
   const [liveOpen, setLiveOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'news' | 'studio' | 'preview'>('studio');
   const [quotaRefreshTrigger, setQuotaRefreshTrigger] = useState(0);
   const [assembledVideosByEntry, setAssembledVideosByEntry] = useState<
     Record<string, AssembledVideoResult>
@@ -251,9 +293,9 @@ function StudioApp() {
 
     void (async () => {
       try {
-        const res = await fetch(`/api/assembly/job/${encodeURIComponent(jobId)}`);
+        const res = await fetchWithTransientRetry(`/api/assembly/job/${encodeURIComponent(jobId)}`);
         if (!res.ok || cancelled) return;
-        const data = (await res.json()) as {
+        const data = (await parseJsonResponse(res)) as {
           exists?: boolean;
           assembledVideo?: AssembledVideoResult | null;
           ttsFullAudioUrl?: string | null;
@@ -341,8 +383,9 @@ function StudioApp() {
     setNewsError(null);
     setNewsErrorContext(null);
     try {
-      const res = await fetch(
-        `/api/news${forceRefresh ? '?refresh=1' : ''}`,
+      const res = await fetchWithTransientRetry(
+        `/api/news${forceRefresh ? `?refresh=1&t=${Date.now()}` : ''}`,
+        { cache: 'no-store' },
       );
       const data = await parseJsonResponse(res);
       if (!res.ok) {
@@ -358,7 +401,7 @@ function StudioApp() {
       setNewsFallbackNotice(data.fallbackNotice ?? null);
       setIsSearchResults(false);
       if (items.length > 0 && (!activeNews || forceRefresh || isSearchResults)) {
-        setActiveNews(items[0]);
+        handleSelectNews(items[0]);
       }
     } catch (err) {
       setNewsError(
@@ -372,9 +415,9 @@ function StudioApp() {
 
   const loadOffers = async () => {
     try {
-      const res = await fetch('/api/offers');
+      const res = await fetchWithTransientRetry('/api/offers', { cache: 'no-store' });
       if (res.ok) {
-        const data: OfferCatalogState = await res.json();
+        const data: OfferCatalogState = await parseJsonResponse(res);
         setCatalog(data);
       }
     } catch {
@@ -442,7 +485,7 @@ function StudioApp() {
       setNewsFallbackNotice(data.fallbackNotice ?? null);
       setIsSearchResults(true);
       if (items.length > 0) {
-        setActiveNews(items[0]);
+        handleSelectNews(items[0]);
       }
     } catch (err) {
       setNewsError(
@@ -452,6 +495,54 @@ function StudioApp() {
       setSearchingNews(false);
       setQuotaRefreshTrigger((c) => c + 1);
     }
+  };
+
+  const triggerAutoEnrichNews = async (item: NewsItem) => {
+    if (item.source === 'manual') return;
+    const needsEnrich =
+      item.contentStatus === 'title-only' ||
+      !item.summary?.trim() ||
+      !(item.articleFacts && item.articleFacts.length > 0);
+    if (!needsEnrich) return;
+
+    setEnrichingNewsId(item.id);
+    try {
+      const res = await fetch('/api/news/enrich', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { item?: NewsItem; enriched?: boolean };
+      const updated = data?.item;
+      if (!updated) return;
+
+      setNewsItems((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...updated, id: item.id } : n)),
+      );
+      setActiveNews((curr) =>
+        curr && curr.id === item.id ? { ...updated, id: item.id } : curr,
+      );
+    } catch {
+      // Non-fatal auto-enrichment failure — backend gate and manual tab remain available
+    } finally {
+      setEnrichingNewsId((curr) => (curr === item.id ? null : curr));
+    }
+  };
+
+  const handleSelectNews = (item: NewsItem) => {
+    setActiveNews(item);
+    setGenError(null);
+    setGenErrorContext(null);
+    setMobileTab('studio');
+    const matchingEntry = scriptHistory.find(
+      (entry) =>
+        (item.link && entry.articleUrl && entry.articleUrl === item.link) ||
+        entry.articleTitle.trim().toLowerCase() === item.title.trim().toLowerCase(),
+    );
+    setActiveScriptId(matchingEntry ? matchingEntry.id : null);
+    setActiveClipIndex(1);
+    void triggerAutoEnrichNews(item);
   };
 
   const handleUseManualArticle = (title: string, text: string, url: string) => {
@@ -464,17 +555,26 @@ function StudioApp() {
       publishedAt: new Date().toISOString(),
       source: 'manual',
     };
-    setActiveNews(manual);
+    handleSelectNews(manual);
   };
 
   const handleSyncOffersNow = async () => {
     setSyncingOffers(true);
+    setOfferSyncError(null);
     try {
-      const res = await fetch('/api/offers/sync', { method: 'POST' });
-      if (res.ok) {
-        const data: OfferCatalogState = await res.json();
-        setCatalog(data);
+      const res = await fetch('/api/offers/sync', {
+        method: 'POST',
+        cache: 'no-store',
+      });
+      const data = await parseJsonResponse(res);
+      if (!res.ok) {
+        throw new Error(data?.error || `Błąd synchronizacji ofert (HTTP ${res.status}).`);
       }
+      setCatalog(data as OfferCatalogState);
+    } catch (err) {
+      setOfferSyncError(
+        err instanceof Error ? err.message : 'Nie udało się zsynchronizować ofert z portalem.',
+      );
     } finally {
       setSyncingOffers(false);
     }
@@ -485,7 +585,45 @@ function StudioApp() {
       method: 'PATCH',
     });
     if (res.ok) {
-      setCatalog(await res.json());
+      setCatalog(await parseJsonResponse(res));
+    }
+  };
+
+  const handleSelectOfferForGenerator = (offerId: string) => {
+    setLockedOfferId(offerId);
+    if (!offerId) return;
+
+    setOfferMode((prev) => (prev === 'none' ? 'bridge_and_comment' : prev));
+    const chosen = catalog?.offers.find((o) => o.id === offerId);
+    if (chosen && activeEntry) {
+      setScriptHistory((prev) =>
+        prev.map((entry) => {
+          if (entry.id !== activeEntry.id) return entry;
+          const prevMatched = entry.script.matchedOffer;
+          return {
+            ...entry,
+            script: {
+              ...entry.script,
+              matchedOffer: {
+                offerId: chosen.id,
+                title: chosen.title,
+                categoryLabel: chosen.categoryLabel,
+                targetUrl: chosen.targetUrl,
+                relevanceScore: prevMatched?.relevanceScore ?? 95,
+                relevanceReason: `Ręcznie wybrana oferta docelowa: ${chosen.title}`,
+                clip3BridgeLine:
+                  prevMatched?.clip3BridgeLine ||
+                  'Pełne zestawienie i aktualne warunki sprawdzisz na raport finansowy dwadzieścia cztery kropka pl.',
+                pinnedCommentText:
+                  prevMatched?.pinnedCommentText ||
+                  'Sprawdź aktualne warunki w naszym zestawieniu 👉 https://raport-finansowy24.pl',
+                ...(chosen.logoUrl ? { logoUrl: chosen.logoUrl } : {}),
+                ...(chosen.highlights ? { highlights: chosen.highlights } : {}),
+              },
+            },
+          };
+        }),
+      );
     }
   };
 
@@ -501,7 +639,7 @@ function StudioApp() {
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      setCatalog(await res.json());
+      setCatalog(await parseJsonResponse(res));
     }
   };
 
@@ -510,7 +648,7 @@ function StudioApp() {
       method: 'DELETE',
     });
     if (res.ok) {
-      setCatalog(await res.json());
+      setCatalog(await parseJsonResponse(res));
     }
   };
 
@@ -852,6 +990,7 @@ function StudioApp() {
           jobId,
           clips: renderClips,
           burnCaptions: true,
+          captionMode,
           showCtaBannerOnClip3: true,
           ctaDomainText: 'raport-finansowy24.pl',
         }),
@@ -937,6 +1076,9 @@ function StudioApp() {
           articleText: activeNews.summary,
           articleUrl: activeNews.link,
           articleCategory: activeNews.category,
+          ...(activeNews.articleFacts && activeNews.articleFacts.length > 0
+            ? { articleFacts: activeNews.articleFacts }
+            : {}),
           hookFormula,
           videoFormat,
           sceneCountMode,
@@ -1427,114 +1569,118 @@ function StudioApp() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
+    <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       {/* 3-Zone Top Bar Contract */}
-      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
+      <header className="bg-white/95 dark:bg-[#0F1623]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 sticky top-0 z-30 transition-colors">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
           <a
             href="#generator-panel"
-            className="text-base font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+            onClick={() => setMobileTab('studio')}
+            className="text-base font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 flex items-center gap-2"
           >
-            Bankier Stock Studio
+            <span className="w-2 h-2 rounded-xs bg-emerald-600 dark:bg-emerald-500 shrink-0" aria-hidden="true" />
+            <span>Bankier Stock Studio</span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-600 dark:text-slate-300">
+          <nav className="hidden lg:flex items-center gap-7 text-xs font-medium text-slate-600 dark:text-slate-300">
             <a
               href="#news-panel"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
             >
-              Newsy
+              Tematy AI
             </a>
             <a
               href="#generator-panel"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
             >
-              Generator 9:16
+              Reżyserka 9:16
+            </a>
+            <a
+              href="#preview-9-16"
+              className="hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
+            >
+              Podgląd 9:16
             </a>
             <button
               type="button"
-              onClick={() => setCatalogOpen(true)}
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Katalog Ofert
-            </button>
-            <button
-              type="button"
               onClick={() => setLiveOpen(true)}
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
             >
+              <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               Asystent Live
             </button>
           </nav>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <GeminiQuotaIndicator refreshTrigger={quotaRefreshTrigger} />
-            <PWAInstallButton />
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Przełącz na tryb jasny' : 'Przełącz na tryb ciemny'}
               title={theme === 'dark' ? 'Tryb jasny' : 'Tryb ciemny'}
-              className="p-2 text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+              className="w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
             >
               {theme === 'dark' ? (
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <Sun className="w-4 h-4 text-amber-400" />
               ) : (
-                <Moon className="w-3.5 h-3.5" />
+                <Moon className="w-4 h-4" />
               )}
             </button>
             <button
               type="button"
-              onClick={handleGenerateScript}
-              disabled={generating || !activeNews}
-              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setCatalogOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {generating ? 'Generuję...' : 'Generuj skrypt'}
+              <Tag className="w-3.5 h-3.5 shrink-0" />
+              Katalog Ofert
             </button>
           </div>
         </div>
       </header>
 
       {/* Main 3-Column Studio Workspace */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
-        {/* Mobile Quick Controls */}
-        <div className="flex md:hidden items-center gap-2 mb-4 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setCatalogOpen(true)}
-            className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg whitespace-nowrap shrink-0"
-          >
-            Katalog Ofert
-          </button>
-          <button
-            type="button"
-            onClick={() => setLiveOpen(true)}
-            className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg whitespace-nowrap shrink-0"
-          >
-            Asystent Live
-          </button>
-        </div>
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 pt-4 sm:pt-5 pb-24 lg:pb-6">
+        <div className="grid grid-cols-1 lg:grid-cols-[316px_minmax(0,1fr)_316px] gap-5 xl:gap-6 items-start">
+          <div className={mobileTab === 'news' ? 'block' : 'hidden lg:block'}>
+            <NewsSidebar
+              items={newsItems}
+              loading={newsLoading}
+              error={newsError}
+              errorContext={newsErrorContext}
+              failoverNotice={newsFailover}
+              fallbackNotice={newsFallbackNotice}
+              selectedId={activeNews?.id ?? null}
+              onSelectItem={handleSelectNews}
+              onRefresh={() => void loadNews(true)}
+              onSearchBankier={handleSearchBankier}
+              searching={searchingNews}
+              isSearchResults={isSearchResults}
+              onResetToAiChoices={() => void loadNews(false)}
+              onUseManualArticle={handleUseManualArticle}
+              requestedManualSeed={manualSeedRequest}
+            />
+          </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)_310px] gap-5 items-start">
-          <NewsSidebar
-            items={newsItems}
-            loading={newsLoading}
-            error={newsError}
-            errorContext={newsErrorContext}
-            failoverNotice={newsFailover}
-            fallbackNotice={newsFallbackNotice}
-            selectedId={activeNews?.id ?? null}
-            onSelectItem={setActiveNews}
-            onRefresh={() => void loadNews(true)}
-            onSearchBankier={handleSearchBankier}
-            searching={searchingNews}
-            isSearchResults={isSearchResults}
-            onResetToAiChoices={() => void loadNews(false)}
-            onUseManualArticle={handleUseManualArticle}
-          />
-
-          <ScriptWorkbench
-            activeNews={activeNews}
+          <div className={mobileTab === 'studio' ? 'block min-w-0' : 'hidden lg:block min-w-0'}>
+            <ScriptWorkbench
+              activeNews={activeNews}
+              enrichingActiveNews={Boolean(activeNews && enrichingNewsId === activeNews.id)}
+              onRequestManualInput={() => {
+                if (!activeNews) return;
+                setManualSeedRequest({
+                  title: activeNews.title,
+                  url: activeNews.link || '',
+                  seq: Date.now(),
+                });
+                setMobileTab('news');
+                if (typeof window !== 'undefined') {
+                  window.setTimeout(() => {
+                    document.getElementById('news-panel')?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  }, 60);
+                }
+              }}
             offers={catalog?.offers ?? []}
             previewMatch={previewMatch}
             hookFormula={hookFormula}
@@ -1546,9 +1692,11 @@ function StudioApp() {
             offerMode={offerMode}
             onOfferModeChange={setOfferMode}
             lockedOfferId={lockedOfferId}
-            onLockedOfferIdChange={setLockedOfferId}
+            onLockedOfferIdChange={handleSelectOfferForGenerator}
             useSearchGrounding={useSearchGrounding}
             onUseSearchGroundingChange={setUseSearchGrounding}
+            captionMode={captionMode}
+            onCaptionModeChange={setCaptionMode}
             generating={generating}
             error={genError}
             errorContext={genErrorContext}
@@ -1558,6 +1706,16 @@ function StudioApp() {
             onSelectHistoryEntry={(id) => {
               setActiveScriptId(id);
               setActiveClipIndex(1);
+              const selectedEntry = scriptHistory.find((e) => e.id === id);
+              if (selectedEntry) {
+                const matchedItem = newsItems.find(
+                  (n) =>
+                    (selectedEntry.articleUrl && n.link && selectedEntry.articleUrl === n.link) ||
+                    n.title.trim().toLowerCase() ===
+                      selectedEntry.articleTitle.trim().toLowerCase(),
+                );
+                if (matchedItem) setActiveNews(matchedItem);
+              }
             }}
             onDeleteHistoryEntry={handleDeleteHistoryEntry}
             onGenerate={handleGenerateScript}
@@ -1625,19 +1783,26 @@ function StudioApp() {
                 }
               })();
             }}
-          />
+            />
+          </div>
 
-          <div className="space-y-4 lg:sticky lg:top-19">
+          <div
+            className={`${
+              mobileTab === 'preview' ? 'block' : 'hidden lg:block'
+            } space-y-4 lg:sticky lg:top-[4.5rem]`}
+          >
             <MobileFlowPreview
               script={script}
               scriptEntryId={activeEntry?.id ?? null}
               activeClipIndex={activeClipIndex}
               onSelectClip={setActiveClipIndex}
+              captionMode={captionMode}
               matchedOfferTitle={
-                script?.matchedOffer?.title ??
                 (lockedOfferId
                   ? catalog?.offers.find((o) => o.id === lockedOfferId)?.title
-                  : previewMatch?.offer?.title) ??
+                  : null) ??
+                script?.matchedOffer?.title ??
+                previewMatch?.offer?.title ??
                 null
               }
               assembledVideo={activeAssembledVideo}
@@ -1676,35 +1841,110 @@ function StudioApp() {
               matchedStockClips={activeStockState.clips}
             />
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2 transition-colors">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Panel ofert partnerskich
-                </h3>
+            <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-4 divide-y divide-slate-100 dark:divide-slate-800/80 transition-colors">
+              <div className="pb-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Panel ofert partnerskich
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogOpen(true)}
+                    className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 whitespace-nowrap"
+                  >
+                    Zarządzaj
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed tabular-nums">
+                  toomasz-money.oferty-kredytowe.pl
+                  <span aria-hidden="true"> · </span>
+                  Aktywnych: {catalog?.offers.filter((o) => o.enabled).length ?? 0}
+                </p>
+                {lockedOfferId && (() => {
+                  const locked = catalog?.offers.find((o) => o.id === lockedOfferId);
+                  if (!locked) return null;
+                  return (
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">
+                      Wybrana: {locked.title}
+                    </p>
+                  );
+                })()}
                 <button
                   type="button"
-                  onClick={() => setCatalogOpen(true)}
-                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 whitespace-nowrap"
+                  onClick={() => setLiveOpen(true)}
+                  className="w-full py-2 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800/80 rounded-lg transition-colors"
                 >
-                  Zarządzaj
+                  <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  Otwórz Asystenta Głosowego Live
                 </button>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed tabular-nums">
-                Połączono z toomasz-money.oferty-kredytowe.pl
-                <span aria-hidden="true"> · </span>
-                Aktywnych ofert: {catalog?.offers.filter((o) => o.enabled).length ?? 0}
-              </p>
-              <button
-                type="button"
-                onClick={() => setLiveOpen(true)}
-                className="w-full py-2 px-3 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
-              >
-                Otwórz Asystenta Głosowego Live
-              </button>
+
+              <div className="pt-3.5 space-y-2.5">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Narzędzia studia
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <GeminiQuotaIndicator refreshTrigger={quotaRefreshTrigger} />
+                  <PWAInstallButton />
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </main>
+
+      {/* Mobile Thumb-Zone Studio Bar */}
+      <nav
+        aria-label="Nawigacja mobilna studia"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0F1623]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe"
+      >
+        <div className="grid grid-cols-4 gap-1 px-2 py-1.5 max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={() => setMobileTab('news')}
+            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+              mobileTab === 'news'
+                ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/[0.08] dark:bg-emerald-500/[0.12] font-semibold'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Newspaper className="w-4 h-4 shrink-0" />
+            <span>Tematy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('studio')}
+            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+              mobileTab === 'studio'
+                ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/[0.08] dark:bg-emerald-500/[0.12] font-semibold'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Clapperboard className="w-4 h-4 shrink-0" />
+            <span>Reżyserka</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('preview')}
+            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
+              mobileTab === 'preview'
+                ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/[0.08] dark:bg-emerald-500/[0.12] font-semibold'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Smartphone className="w-4 h-4 shrink-0" />
+            <span>Wideo 9:16</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCatalogOpen(true)}
+            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap transition-colors"
+          >
+            <Tag className="w-4 h-4 shrink-0" />
+            <span>Oferty</span>
+          </button>
+        </div>
+      </nav>
 
       <OfferCatalogModal
         open={catalogOpen}
@@ -1714,11 +1954,11 @@ function StudioApp() {
         scriptHistory={scriptHistory}
         lockedOfferId={lockedOfferId}
         onSelectOfferForGenerator={(offerId) => {
-          setLockedOfferId(offerId);
-          setOfferMode((prev) => (prev === 'none' ? 'bridge_and_comment' : prev));
+          handleSelectOfferForGenerator(offerId);
           setCatalogOpen(false);
         }}
         syncing={syncingOffers}
+        syncError={offerSyncError}
         onSyncNow={handleSyncOffersNow}
         onToggleOffer={handleToggleOffer}
         onAddCustomOffer={handleAddCustomOffer}

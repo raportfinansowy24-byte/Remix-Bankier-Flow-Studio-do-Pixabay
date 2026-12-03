@@ -8,11 +8,15 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Modality, type LiveServerMessage } from '@google/genai';
 import {
+  type NewsItem,
   type OfferCategory,
   type ScriptGenerationRequest,
 } from './src/types.ts';
 import {
+  enrichNewsItem,
+  extractArticleFacts,
   fetchAiCuratedViralNews,
+  isPlaceholderSummaryText,
   searchBankierNewsWithGemini,
 } from './server/bankier.ts';
 import {
@@ -69,7 +73,7 @@ const PORT = Number(process.env.PORT || 3000);
 
 async function bootstrap() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   startPeriodicOfferSync();
 
@@ -123,6 +127,40 @@ async function bootstrap() {
         ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
         ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
       });
+    }
+  });
+
+  app.post('/api/news/enrich', async (req, res) => {
+    try {
+      const candidate = (req.body?.item ?? req.body ?? {}) as Partial<NewsItem>;
+      if (!candidate.title?.trim()) {
+        res.status(400).json({ error: 'Wymagany jest tytuł artykułu do pobrania faktów.' });
+        return;
+      }
+
+      const rawItem: NewsItem = {
+        id: String(candidate.id || `enrich-${Date.now()}`),
+        title: candidate.title.trim(),
+        link: String(candidate.link || '').trim(),
+        summary: String(candidate.summary || '').trim(),
+        category: (candidate.category as NewsItem['category']) || 'finanse',
+        publishedAt: String(candidate.publishedAt || new Date().toISOString()),
+        source: (candidate.source as NewsItem['source']) || 'bankier-rss',
+        ...(candidate.publisherName ? { publisherName: String(candidate.publisherName) } : {}),
+        ...(Array.isArray(candidate.articleFacts) ? { articleFacts: candidate.articleFacts } : {}),
+        ...(candidate.contentStatus ? { contentStatus: candidate.contentStatus } : {}),
+        ...(typeof candidate.viralScore === 'number' ? { viralScore: candidate.viralScore } : {}),
+        ...(candidate.viralReason ? { viralReason: candidate.viralReason } : {}),
+      };
+
+      const enrichedResult = await enrichNewsItem(rawItem);
+      res.json(enrichedResult);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Nie udało się automatycznie pobrać treści i liczb ze strony artykułu.';
+      res.status(502).json({ error: message });
     }
   });
 
@@ -257,18 +295,59 @@ async function bootstrap() {
   app.post('/api/generate-script', async (req, res) => {
     try {
       const body = req.body as Partial<ScriptGenerationRequest>;
-      if (!body.articleTitle?.trim() || !body.articleText?.trim()) {
+      if (!body.articleTitle?.trim()) {
         res.status(400).json({
-          error: 'Wybierz news z Bankier.pl lub wpisz tytuł i treść artykułu.',
+          error: 'Wybierz temat z listy lub wpisz tytuł i treść artykułu.',
+        });
+        return;
+      }
+
+      let effectiveText = (body.articleText || '').trim();
+      let effectiveFacts = Array.isArray(body.articleFacts)
+        ? body.articleFacts.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        : [];
+
+      const needsEnrichment =
+        !effectiveText ||
+        isPlaceholderSummaryText(effectiveText) ||
+        effectiveFacts.length === 0;
+
+      if (needsEnrichment) {
+        const cleanSeedText = isPlaceholderSummaryText(effectiveText) ? '' : effectiveText;
+        const enrichedResult = await enrichNewsItem({
+          id: `gen-${Date.now()}`,
+          title: body.articleTitle.trim(),
+          link: body.articleUrl?.trim() || '',
+          summary: cleanSeedText,
+          category: (body.articleCategory as NewsItem['category']) || 'finanse',
+          publishedAt: new Date().toISOString(),
+          source: 'bankier-rss',
+          ...(effectiveFacts.length > 0 ? { articleFacts: effectiveFacts } : {}),
+        });
+        effectiveText = enrichedResult.item.summary || cleanSeedText;
+        if (enrichedResult.item.articleFacts && enrichedResult.item.articleFacts.length > 0) {
+          effectiveFacts = enrichedResult.item.articleFacts;
+        }
+      }
+
+      if (effectiveFacts.length === 0 && effectiveText) {
+        effectiveFacts = extractArticleFacts(effectiveText, body.articleTitle.trim());
+      }
+
+      if (!effectiveText || isPlaceholderSummaryText(effectiveText)) {
+        res.status(422).json({
+          error:
+            'Ten artykuł nie udostępnił treści ani liczb automatycznie (ochrona źródła lub limit wyszukiwania). Uzupełnij kluczowe liczby w zakładce „Własny tekst” lub wybierz temat z pobranym leadem.',
         });
         return;
       }
 
       const result = await transformNewsToScript({
         articleTitle: body.articleTitle.trim(),
-        articleText: body.articleText.trim(),
+        articleText: effectiveText,
         articleUrl: body.articleUrl?.trim(),
         articleCategory: body.articleCategory,
+        ...(effectiveFacts.length > 0 ? { articleFacts: effectiveFacts } : {}),
         hookFormula: body.hookFormula ?? 'auto',
         videoFormat: body.videoFormat ?? 'auto',
         sceneCountMode: body.sceneCountMode ?? 'auto',
@@ -436,6 +515,7 @@ async function bootstrap() {
         jobId?: string;
         clips?: RenderClipSpec[];
         burnCaptions?: boolean;
+        captionMode?: 'headline_plus_karaoke' | 'karaoke_voiceover' | 'on_screen_only';
         showCtaBannerOnClip3?: boolean;
         ctaDomainText?: string;
         strictQa?: boolean;
@@ -458,6 +538,7 @@ async function bootstrap() {
         jobId: body.jobId,
         clips,
         burnCaptions: body.burnCaptions ?? true,
+        captionMode: body.captionMode,
         showCtaBannerOnClip3: body.showCtaBannerOnClip3 ?? true,
         ctaDomainText: body.ctaDomainText,
         strictQa: Boolean(body.strictQa),
@@ -722,6 +803,46 @@ async function bootstrap() {
       });
     }
   });
+
+  app.all('/api/*', (req, res) => {
+    res.status(404).json({
+      error: `Nieznany punkt końcowy API: ${req.method} ${req.path}`,
+    });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (req.path.startsWith('/api/') || req.path === '/api') {
+        const errObj = err as { status?: unknown; statusCode?: unknown; type?: unknown };
+        const status =
+          typeof errObj?.status === 'number'
+            ? errObj.status
+            : typeof errObj?.statusCode === 'number'
+            ? errObj.statusCode
+            : 500;
+        const message =
+          errObj?.type === 'entity.too.large'
+            ? 'Przesłane dane przekraczają dopuszczalny rozmiar żądania (5 MB).'
+            : errObj?.type === 'entity.parse.failed'
+            ? 'Przesłano nieprawidłowy format JSON w żądaniu API.'
+            : err instanceof Error && err.message
+            ? err.message
+            : 'Wewnętrzny błąd serwera API.';
+        res.status(status).json({ error: message });
+        return;
+      }
+      next(err);
+    },
+  );
 
   const server = http.createServer(app);
 
