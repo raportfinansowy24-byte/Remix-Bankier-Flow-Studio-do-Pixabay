@@ -415,8 +415,10 @@ export async function generatePolishTtsForScript(params: {
   let result: { data: Buffer; failoverNotice?: FailoverNotice } | undefined;
 
   const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY?.trim();
-  const elevenLabsVoiceId = process.env.ELEVENLABS_VOICE_ID?.trim();
-  if (elevenLabsApiKey && elevenLabsVoiceId) {
+  // Antoni is a stable multilingual premade voice; override with ELEVENLABS_VOICE_ID when desired.
+  const elevenLabsVoiceId =
+    process.env.ELEVENLABS_VOICE_ID?.trim() || 'ErXwobaYiN019PkySvjV';
+  if (elevenLabsApiKey) {
     try {
       const elevenLabsAudio = await generateElevenLabsAudio({
         text: combinedScriptText,
