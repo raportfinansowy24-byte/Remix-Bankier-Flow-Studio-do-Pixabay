@@ -370,9 +370,13 @@ export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boo
     raw.includes('RESOURCE_EXHAUSTED') ||
     raw.toLowerCase().includes('quota');
   const isAuth =
+    raw.includes('401') ||
     raw.includes('403') ||
+    raw.includes('UNAUTHENTICATED') ||
     raw.includes('PERMISSION_DENIED') ||
-    raw.includes('API_KEY_INVALID');
+    raw.includes('API_KEY_INVALID') ||
+    raw.toLowerCase().includes('api key not valid') ||
+    raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED');
   return { match: isQuota || isAuth, isQuota, isAuth, raw };
 }
 
@@ -690,11 +694,19 @@ export function formatGeminiError(err: unknown): {
         'Przekroczono limit zapytań (429 RESOURCE_EXHAUSTED) dla obecnego klucza Gemini API. Sprawdź klucz w panelu Settings > Secrets.',
     };
   }
-  if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
+  if (
+    raw.includes('401') ||
+    raw.includes('403') ||
+    raw.includes('UNAUTHENTICATED') ||
+    raw.includes('PERMISSION_DENIED') ||
+    raw.includes('API_KEY_INVALID') ||
+    raw.toLowerCase().includes('api key not valid') ||
+    raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED')
+  ) {
     return {
-      status: 403,
+      status: 401,
       message:
-        'Błąd autoryzacji klucza Gemini API (400/403). Zweryfikuj klucz w panelu Settings > Secrets.',
+        'Błąd autoryzacji klucza Gemini API (401/403). Zweryfikuj lub wymień klucz w zmiennych Railway; jego wartość nie jest potrzebna w rozmowie.',
     };
   }
   if (
