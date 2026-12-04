@@ -384,6 +384,8 @@ export interface GeneratedTtsResult {
   totalDurationSec: number;
   isOneTake?: boolean;
   splitMode?: 'silence' | 'proportional' | 'single';
+  speedAdjusted?: boolean;
+  speedFactor?: number;
   failoverNotice?: FailoverNotice;
 }
 
