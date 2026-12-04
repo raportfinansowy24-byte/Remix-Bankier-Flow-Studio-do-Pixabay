@@ -764,7 +764,7 @@ export function ScriptWorkbench({
           <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
             <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
-              NotebookLM: każdy wygenerowany skrypt (4–8 scen 9:16) tworzy osobny notatnik automatycznie
+              NotebookLM: każdy wygenerowany skrypt (standardowo 8 scen 9:16) tworzy osobny notatnik automatycznie
             </span>
           </div>
           {driveUserEmail ? (
@@ -1409,7 +1409,7 @@ export function ScriptWorkbench({
             onSelectClip={onSelectClip}
           />
 
-          {/* 4-8 Vertical Stock Scenes + Storyboard Timeline Rail */}
+          {/* 8 Vertical Stock Scenes + Storyboard Timeline Rail */}
           {(() => {
             const duplicateSentences = findDuplicateVoiceoverSentences(script.clips);
             const lastSceneIndex = script.clips[script.clips.length - 1]?.index ?? script.clips.length;

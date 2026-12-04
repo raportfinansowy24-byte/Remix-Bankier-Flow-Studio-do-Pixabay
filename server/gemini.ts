@@ -797,7 +797,7 @@ function strengthenGeneratedHookText(raw: string, maxChars = 180): string {
 }
 
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem automatyzacji treści wideo dla raport-finansowy24.pl.
-Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4 do 8 krótkich scen pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
+Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w dokładnie 8 krótkich scenach pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
 
 BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
 1. RUCH WYŁĄCZNIE NA raport-finansowy24.pl: Każde działanie, scenariusz, opis, CTA, przypięty komentarz, karta, wpis na bloga i materiał kieruje ruch wyłącznie na raport-finansowy24.pl (bez żadnych innych domen ani subdomen w treściach dla widzów).
@@ -841,7 +841,7 @@ WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativ
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
 ): Promise<GeneratedScript> {
-  const modeLabel = req.sceneCountMode === '4-5' ? '4–5 scen' : req.sceneCountMode === '6-8' ? '6–8 scen' : 'auto 4–8 scen';
+  const modeLabel = req.sceneCountMode === '8' ? 'dokładnie 8 scen' : req.sceneCountMode === '4-5' ? '4–5 scen' : req.sceneCountMode === '6-8' ? '6–8 scen' : 'auto 8 scen';
   const scriptWorkContext = `Generowanie skryptu Shorts (${modeLabel}) dla tematu: „${req.articleTitle.slice(0, 90)}” (tryb oferty: ${req.offerMode})`;
   let latestFailoverNotice: FailoverNotice | undefined;
 
@@ -943,11 +943,13 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
   }
 
   const sceneCountDirective =
-    req.sceneCountMode === '4-5'
+    req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
+      ? 'DOKŁADNIE 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie, różnorodne cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s). Nie łącz scen i nie zwracaj 4–7 scen: rozdziel fakty, dowody, skutki i CTA na osiem odrębnych beatów.'
+      : req.sceneCountMode === '4-5'
       ? 'DOKŁADNIE 4 albo 5 scen (każda po ~3.3–4.6s; łącznie ~16.5–21.5s lektora -> optymalnie ~20s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
       : req.sceneCountMode === '6-8'
       ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
-      : 'Dobierz optymalnie od 4 do 6 dynamicznych scen (każda ~2.8–4.5s; docelowo ~18s lektora, aby gotowy Short z kartą końcową miał optymalnie ~20s; twardy zakres całości: min. 17s, max. 28s).';
+      : 'DOKŁADNIE 8 dynamicznych scen (tryb standardowy; fallback do starszego zakresu tylko po ręcznym wyborze trybu 4–5 lub 6–8).';
 
   const extractedFactsBlock =
     Array.isArray(req.articleFacts) && req.articleFacts.length > 0
@@ -1356,8 +1358,13 @@ Zasada dopasowania oferty i ruchu:
   } catch {
     throw new Error('Model Gemini zwrócił niekompletną odpowiedź JSON. Kliknij „Generuj skrypt” ponownie.');
   }
-  if (!parsed || !Array.isArray(parsed.clips) || parsed.clips.length < 3) {
-    throw new Error('Model Gemini nie wygenerował wymaganych scen skryptu (4–8 scen). Spróbuj ponownie.');
+  const requestedSceneCount = req.sceneCountMode === '8' || req.sceneCountMode === 'auto' ? 8 : undefined;
+  if (!parsed || !Array.isArray(parsed.clips) || parsed.clips.length < (requestedSceneCount ?? 3)) {
+    throw new Error(
+      requestedSceneCount
+        ? 'Model Gemini nie wygenerował dokładnie wymaganych 8 scen. Spróbuj ponownie.'
+        : 'Model Gemini nie wygenerował wymaganych scen skryptu (4–8 scen). Spróbuj ponownie.',
+    );
   }
 
   const lockedCanonical =

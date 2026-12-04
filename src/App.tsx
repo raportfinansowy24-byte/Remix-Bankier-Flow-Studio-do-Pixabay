@@ -200,7 +200,7 @@ function StudioApp() {
 
   const [hookFormula, setHookFormula] = useState<HookFormula>('auto');
   const [videoFormat, setVideoFormat] = useState<VideoFormat>('auto');
-  const [sceneCountMode, setSceneCountMode] = useState<SceneCountMode>('auto');
+  const [sceneCountMode, setSceneCountMode] = useState<SceneCountMode>('8');
   const [offerMode, setOfferMode] = useState<OfferIntegrationMode>('bridge_and_comment');
   const [lockedOfferId, setLockedOfferId] = useState('');
   const [useSearchGrounding, setUseSearchGrounding] = useState(true);
@@ -1100,7 +1100,7 @@ function StudioApp() {
           useSearchGrounding,
           selectedAssets: [],
           systemPromptDirective:
-            'WYMÓG KRYTYCZNY CIĄGŁOŚCI I UNIKALNOŚCI SCEN (4–8 SCEN STOCKOWYCH 9:16): ' +
+            'WYMÓG KRYTYCZNY CIĄGŁOŚCI I UNIKALNOŚCI SCEN (STANDARD: DOKŁADNIE 8 SCEN STOCKOWYCH 9:16): ' +
             'Każda scena musi przedstawiać unikalną akcję wizualną, wyraźnie inny temat/kadr pod pionowe wideo Full HD (1080×1920) oraz nową informację logicznie wynikającą z poprzedniej sceny. ' +
             'BEZWZGLĘDNY ZAKAZ powtórzeń między scenami: nie duplikuj opisów wizualnych visualCriteriaPl, zapytań stockSearchQueries ani zdań w voiceoverPl oraz napisach onScreenText. ' +
             'Scena 1: hak i otwarcie problemu; sceny środkowe: konkretne liczby, fakty i kontekst portfelowy; ostatnia scena: finałowy wniosek i przejście pod CTA raport-finansowy24.pl.',

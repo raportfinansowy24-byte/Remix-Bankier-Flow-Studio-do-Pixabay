@@ -19,7 +19,7 @@ export type VideoFormat =
   | 'przed_po'
   | 'obalanie_mitu';
 
-export type SceneCountMode = 'auto' | '4-5' | '6-8';
+export type SceneCountMode = '8' | 'auto' | '4-5' | '6-8';
 
 export type CaptionRenderMode =
   | 'headline_plus_karaoke'
@@ -482,7 +482,8 @@ export const SCENE_COUNT_MODES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { id: 'auto', label: 'Auto 4–8 scen (AI)', hint: 'Optymalnie ~20 s (min. 17 s, max. 28 s)' },
+  { id: '8', label: '8 scen (standard dynamiczny)', hint: 'Zalecane · szybkie cięcia co ~2,3–3,2 s' },
+  { id: 'auto', label: 'Auto 8 scen (AI)', hint: 'Standard dynamiczny · fallback tylko wyjątkowo' },
   { id: '4-5', label: '4–5 scen (zwięźle)', hint: 'Optymalnie ~20 s · dłuższe ujęcia' },
   { id: '6-8', label: '6–8 scen (dynamika)', hint: '20–28 s · szybkie cięcia co ~2,8 s' },
 ] as const;

@@ -66,7 +66,7 @@ export function formatScriptForGoogleFlowNotebook(params: {
 
   lines.push(`# ${script.scriptTitle}`);
   lines.push('');
-  lines.push(`> Materiał produkcyjny wygenerowany w **Bankier Stock Studio 9:16** i sformatowany pod pionowe wideo Full HD **1080×1920** z banków **Pixabay & Pexels** (4–8 scen, lektor PL One-Take, napisy karaoke i CTA na raport-finansowy24.pl).`);
+  lines.push(`> Materiał produkcyjny wygenerowany w **Bankier Stock Studio 9:16** i sformatowany pod pionowe wideo Full HD **1080×1920** z banków **Pixabay & Pexels** (standardowo 8 scen, lektor PL One-Take, napisy karaoke i CTA na raport-finansowy24.pl).`);
   lines.push('');
   lines.push('## 1. Parametry produkcji Shorta 9:16 Full HD');
   lines.push(`- **Docelowy czas trwania:** ${script.totalDurationSec} s (${script.clips.length} scen, szacowany czas lektora: ~${estimatedTotalSpeech.toFixed(1)} s, ${totalWords} słów)`);

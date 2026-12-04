@@ -193,7 +193,7 @@ export function MobileFlowPreview({
 
       {showFlowRef && (
         <div className="border border-slate-200/80 dark:border-slate-800 rounded-xl p-3 bg-[#F7F9FC] dark:bg-[#0B101B] text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-          Specyfikacja 9:16: <strong className="text-slate-900 dark:text-slate-100">1080×1920 Full HD · Pixabay & Pexels · 4–8 scen</strong>
+          Specyfikacja 9:16: <strong className="text-slate-900 dark:text-slate-100">1080×1920 Full HD · Pixabay & Pexels · standardowo 8 scen</strong>
           {matchedOfferTitle ? ` · ${matchedOfferTitle}` : ''}
         </div>
       )}
