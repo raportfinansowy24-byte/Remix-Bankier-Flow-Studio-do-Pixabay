@@ -17,6 +17,7 @@ import {
   extractArticleFacts,
   fetchAiCuratedViralNews,
   isPlaceholderSummaryText,
+  rankNewsByOfferFit,
   searchBankierNewsWithGemini,
 } from './server/bankier.ts';
 import {
@@ -91,7 +92,7 @@ async function bootstrap() {
       const result = await fetchAiCuratedViralNews(forceRefresh);
       res.json({
         mode: result.mode,
-        items: result.items,
+        items: rankNewsByOfferFit(result.items),
         ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
         ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
       });
@@ -116,7 +117,7 @@ async function bootstrap() {
       res.json({
         query,
         mode: result.mode,
-        items: result.items,
+        items: rankNewsByOfferFit(result.items),
         ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
         ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
       });
@@ -154,7 +155,10 @@ async function bootstrap() {
       };
 
       const enrichedResult = await enrichNewsItem(rawItem);
-      res.json(enrichedResult);
+      res.json({
+        ...enrichedResult,
+        item: rankNewsByOfferFit([enrichedResult.item])[0],
+      });
     } catch (err) {
       const message =
         err instanceof Error

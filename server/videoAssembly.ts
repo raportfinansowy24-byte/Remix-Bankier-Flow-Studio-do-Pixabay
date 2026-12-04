@@ -541,7 +541,43 @@ export async function generatePolishTtsForScript(params: {
     fs.rmSync(rawPath, { force: true });
   }
 
-  const fullProbe = await probeMediaFile(fullPath);
+  let fullProbe = await probeMediaFile(fullPath);
+  let speedAdjusted = false;
+  let speedFactor = 1;
+  const maxVoiceoverDurationSec = 24;
+  if (fullProbe.durationSec > maxVoiceoverDurationSec) {
+    const originalDurationSec = fullProbe.durationSec;
+    speedFactor = Number((originalDurationSec / maxVoiceoverDurationSec).toFixed(3));
+    const tempoFilters: string[] = [];
+    let remainingFactor = speedFactor;
+    while (remainingFactor > 2) {
+      tempoFilters.push('atempo=2.0');
+      remainingFactor /= 2;
+    }
+    tempoFilters.push(`atempo=${remainingFactor.toFixed(3)}`);
+    const pacedPath = path.join(jobDir, `tts-paced-${stamp}.wav`);
+    try {
+      await execFileAsync('ffmpeg', [
+        '-y',
+        '-i',
+        fullPath,
+        '-af',
+        tempoFilters.join(','),
+        pacedPath,
+      ]);
+      fs.renameSync(pacedPath, fullPath);
+      fullProbe = await probeMediaFile(fullPath);
+      speedAdjusted = fullProbe.durationSec > 0;
+      console.warn(
+        `[TTS QA] Audio było za długie (${originalDurationSec.toFixed(1)}s przed normalizacją); zastosowano tempo ${speedFactor.toFixed(2)}x.`,
+      );
+    } catch (tempoErr) {
+      fs.rmSync(pacedPath, { force: true });
+      throw new Error(
+        `QA_BLOCKED: Audio lektora przekracza ${maxVoiceoverDurationSec}s i nie udało się go bezpiecznie skrócić (${tempoErr instanceof Error ? tempoErr.message : String(tempoErr)}).`,
+      );
+    }
+  }
   const totalDur = fullProbe.durationSec > 0 ? fullProbe.durationSec : 18;
   const generatedClips: GeneratedTtsClipAudio[] = [];
 
@@ -564,6 +600,7 @@ export async function generatePolishTtsForScript(params: {
       totalDurationSec: totalDur,
       isOneTake: true,
       splitMode: 'single',
+      ...(speedAdjusted ? { speedAdjusted, speedFactor } : {}),
       ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
     };
   }
@@ -655,6 +692,7 @@ export async function generatePolishTtsForScript(params: {
     totalDurationSec: totalDur,
     isOneTake: true,
     splitMode: allMatchedSilence ? 'silence' : 'proportional',
+    ...(speedAdjusted ? { speedAdjusted, speedFactor } : {}),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
 }

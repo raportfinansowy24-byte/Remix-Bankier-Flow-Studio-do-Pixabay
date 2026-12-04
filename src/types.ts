@@ -63,6 +63,13 @@ export interface NewsItem {
   contentStatus?: 'full' | 'ai-enriched' | 'title-only';
   viralScore?: number;
   viralReason?: string;
+  offerFit?: {
+    score: number;
+    status: 'strong' | 'possible' | 'informational';
+    offerCategory?: OfferCategory;
+    offerTitle?: string;
+    reason: string;
+  };
 }
 
 export interface AffiliateLinkMetrics {
@@ -377,6 +384,8 @@ export interface GeneratedTtsResult {
   totalDurationSec: number;
   isOneTake?: boolean;
   splitMode?: 'silence' | 'proportional' | 'single';
+  speedAdjusted?: boolean;
+  speedFactor?: number;
   failoverNotice?: FailoverNotice;
 }
 

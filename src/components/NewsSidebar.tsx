@@ -371,6 +371,20 @@ export function NewsSidebar({
                       {item.viralReason}
                     </p>
                   )}
+                  {item.offerFit && (
+                    <p
+                      className={`text-[11px] mt-1.5 font-medium line-clamp-2 leading-snug ${
+                        item.offerFit.status === 'strong'
+                          ? 'text-sky-700 dark:text-sky-400'
+                          : item.offerFit.status === 'possible'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Oferta: {item.offerFit.status === 'strong' ? 'mocne' : item.offerFit.status === 'possible' ? 'możliwe' : 'informacyjne'} · {item.offerFit.score}/100
+                      {item.offerFit.offerTitle ? ` · ${item.offerFit.offerTitle}` : ''}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 leading-relaxed">
                     {item.summary
                       ? item.summary
