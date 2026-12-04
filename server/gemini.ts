@@ -788,6 +788,14 @@ export function formatGeminiError(err: unknown): {
   };
 }
 
+const STRONG_HOOK_PREFIX_RE = /^(?:stop\b|uwaga\b|nie rób\b|największy błąd\b|sprawdź\b|czy wiesz\b|ile\b|dlaczego\b)/i;
+
+function strengthenGeneratedHookText(raw: string, maxChars = 180): string {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean || STRONG_HOOK_PREFIX_RE.test(clean)) return clean.slice(0, maxChars);
+  return `STOP! ${clean}`.slice(0, maxChars);
+}
+
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem automatyzacji treści wideo dla raport-finansowy24.pl.
 Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4 do 8 krótkich scen pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
 
@@ -803,8 +811,8 @@ BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
    - Precyzyjna gramatyka i terminologia bankowa: poprawna odmiana kwot, wskaźników (POLSTR, WIBOR, NBP) i stóp procentowych.
 
 BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (OPTYMALNIE 20 s · ZAKRES 17–28 s):
-1. Decyzja "oglądam dalej vs swipe" zapada w 1 sekundę.
-2. Scena 1 ("hook") MUSI zaczynać się hookiem z jednej z 3 formuł: contrarian | mistake_warning | list_tease i zawierać konkretną liczbę, procent lub kwotę z newsa.
+1. Decyzja "oglądam dalej vs swipe" zapada w 1 sekundę — pierwsze słowo musi zatrzymać scroll.
+2. Scena 1 ("hook") MUSI zaczynać się mocnym zatrzymującym słowem lub konstrukcją: "STOP!", "UWAGA!", "NIE RÓB TEGO", "NAJWIĘKSZY BŁĄD", "SPRAWDŹ, ZANIM..." albo pytaniem/kontrą z natychmiastową stawką dla portfela. Hook ma mieć jedną myśl, wysokie napięcie i konkretną liczbę, procent lub kwotę z newsa, jeśli taka występuje.
 3. Mieszaj minimum 3 wyzwalacze psychologiczne: FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
 4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~18 s LEKTORA -> ~20 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
    - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~42–55 słów (absolutnie nie mniej niż 36 słów i nie więcej niż 64 słowa łącznie z zapisanymi słownie liczbami/latami, aby gotowy montaż z ~2 s kartą końcową spokojnie mieścił się w granicach 17–28 s).
@@ -959,7 +967,7 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Formuła hooka: ${req.hookFormula === 'auto' ? 'Wybierz najlepszą z: contrarian | mistake_warning | list_tease' : req.hookFormula}
 - Format wideo: ${req.videoFormat === 'auto' ? 'Wybierz najlepszy z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
-  * Scena 1 ("role": "hook"): mocny hook wizualno-tekstowy z konkretną liczbą z newsa (onScreenText ≤12 słów, dynamiczne otwarcie).
+  * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd, stratę lub pytanie z luką ciekawości. Maksymalnie 8–13 słów mówionych, onScreenText ≤12 słów, bez wstępu typu "dzisiaj opowiem".
   * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań!
   * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie).
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.45 słów/sekundę).
@@ -1427,6 +1435,8 @@ Zasada dopasowania oferty i ruchu:
     const isFirst = idx === 0;
     const isLast = idx === arr.length - 1;
     const role = isFirst ? 'hook' : isLast ? 'payoff_cta' : c.role || 'fact';
+    const hookVoiceover = isFirst ? strengthenGeneratedHookText(c.voiceoverPl) : c.voiceoverPl;
+    const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 72) : c.onScreenText;
     return {
       ...c,
       index: idx + 1,
@@ -1434,6 +1444,7 @@ Zasada dopasowania oferty i ruchu:
       startSec,
       endSec,
       targetDurationSec: Number(dur.toFixed(1)),
+      ...(isFirst ? { voiceoverPl: hookVoiceover, onScreenText: hookOnScreen } : {}),
       negativeExclusions: Array.isArray(c.negativeExclusions) ? c.negativeExclusions : [],
       stockSearchQueries: c.stockSearchQueries || {
         specific: 'finance money banknotes',
@@ -1450,7 +1461,8 @@ Zasada dopasowania oferty i ruchu:
       .filter(Boolean)
       .join(' ') || parsed.fullVoiceoverPl;
 
-  const hookWords = (parsed.hookAnalysis?.hookText ?? '')
+  const normalizedHookText = strengthenGeneratedHookText(parsed.hookAnalysis?.hookText ?? '');
+  const hookWords = normalizedHookText
     .trim()
     .split(/\s+/)
     .filter(Boolean).length;
@@ -1460,6 +1472,7 @@ Zasada dopasowania oferty i ruchu:
     totalDurationSec: Number(timeCursor.toFixed(1)) || parsed.totalDurationSec || 18,
     hookAnalysis: {
       ...parsed.hookAnalysis,
+      hookText: normalizedHookText,
       wordCount: hookWords || parsed.hookAnalysis.wordCount,
     },
     matchedOffer,

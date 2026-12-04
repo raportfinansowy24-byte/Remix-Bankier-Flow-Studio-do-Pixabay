@@ -906,7 +906,7 @@ function buildAssSubtitlesContent(params: {
                   .map((w) => {
                     const isAct = wordCounterGlow++ === activeIdx;
                     return isAct
-                      ? `{\\c&H001C26FF&\\3c&H001218D8&\\blur5}${w.display}`
+                      ? `{\\1c&H0000D7FF&\\3c&H0000A8FF&\\bord6\\blur7\\shad0}${w.display}`
                       : `{\\alpha&HFF&}${w.display}`;
                   })
                   .join(' '),
@@ -920,8 +920,8 @@ function buildAssSubtitlesContent(params: {
                   .map((w) => {
                     const isAct = wordCounterMain++ === activeIdx;
                     return isAct
-                      ? `{\\c&H00262DFF&}${w.display}`
-                      : `{\\c&H00FFFFFF&}${w.display}`;
+                      ? `{\\b1\\1c&H0000D7FF&\\3c&H00101828&\\bord5\\shad0}${w.display}`
+                      : `{\\b0\\1c&H00FFFFFF&\\3c&H00101828&\\bord4\\shad1}${w.display}`;
                   })
                   .join(' '),
               )
