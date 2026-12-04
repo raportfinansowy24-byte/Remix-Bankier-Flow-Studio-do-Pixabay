@@ -1327,6 +1327,78 @@ export interface RenderClipSpec {
   keepOriginalAudio: boolean;
 }
 
+function splitTextForVisualBeats(rawText: string, beatCount: number): string[] {
+  const words = rawText.trim().split(/\s+/).filter(Boolean);
+  if (beatCount <= 1 || words.length <= 1) return [rawText.trim()];
+  const result: string[] = [];
+  let cursor = 0;
+  for (let beat = 0; beat < beatCount; beat++) {
+    const remainingWords = words.length - cursor;
+    const remainingBeats = beatCount - beat;
+    const take = Math.max(1, Math.ceil(remainingWords / remainingBeats));
+    result.push(words.slice(cursor, cursor + take).join(' '));
+    cursor += take;
+  }
+  return result.filter(Boolean);
+}
+
+async function splitNormalizedSegmentIntoBeats(params: {
+  inputPath: string;
+  jobDir: string;
+  clipIndex: number;
+  stamp: number;
+  durationSec: number;
+}): Promise<string[]> {
+  const { inputPath, jobDir, clipIndex, stamp, durationSec } = params;
+  if (durationSec <= 3.05) return [inputPath];
+
+  const beatCount = Math.max(2, Math.round(durationSec / 2.6));
+  const beatDuration = durationSec / beatCount;
+  const outputPattern = path.join(jobDir, `dynamic-beat-${clipIndex}-${stamp}-%02d.mp4`);
+  await execFileAsync(
+    'ffmpeg',
+    [
+      '-y',
+      '-i',
+      inputPath,
+      '-f',
+      'segment',
+      '-segment_time',
+      beatDuration.toFixed(3),
+      '-reset_timestamps',
+      '1',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-crf',
+      '21',
+      '-threads',
+      '1',
+      '-filter_threads',
+      '1',
+      '-filter_complex_threads',
+      '1',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '160k',
+      outputPattern,
+    ],
+    { timeout: 120_000 },
+  );
+
+  const prefix = path.basename(outputPattern).replace('%02d.mp4', '');
+  const beatFiles = fs
+    .readdirSync(jobDir)
+    .filter((name) => name.startsWith(prefix) && name.endsWith('.mp4'))
+    .sort()
+    .map((name) => path.join(jobDir, name));
+  return beatFiles.length > 1 ? beatFiles : [inputPath];
+}
+
 export async function renderFinalShortVideo(params: {
   jobId: string;
   clips: RenderClipSpec[];
@@ -1337,10 +1409,12 @@ export async function renderFinalShortVideo(params: {
   strictQa?: boolean;
   requireVoiceover?: boolean;
   allowSilentVideo?: boolean;
+  editingProfile?: 'dynamic_finance_short' | 'standard';
 }): Promise<AssembledVideoResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
   const jobDir = getJobDir(jobId);
+  const editingProfile = params.editingProfile ?? 'dynamic_finance_short';
 
   const orderedClips = [...params.clips].sort((a, b) => a.index - b.index);
   if (orderedClips.length === 0) {
@@ -1726,15 +1800,32 @@ export async function renderFinalShortVideo(params: {
           ? (clip.onScreenText || '').trim()
           : '';
 
-      normalizedSegments.push({
-        filePath: normOutPath,
-        durationSec: segDur,
-        clipIndex: clip.index,
-        speechOffsetStart,
-        speechOffsetEnd,
-        karaokeText: resolvedKaraokeText,
-        headlineText: resolvedHeadlineText || undefined,
-      });
+      const beatPaths =
+        editingProfile === 'dynamic_finance_short'
+          ? await splitNormalizedSegmentIntoBeats({
+              inputPath: normOutPath,
+              jobDir,
+              clipIndex: clip.index,
+              stamp,
+              durationSec: segDur,
+            })
+          : [normOutPath];
+      tempFilesToClean.push(...beatPaths.filter((beatPath) => beatPath !== normOutPath));
+      const beatTexts = splitTextForVisualBeats(resolvedKaraokeText, beatPaths.length);
+
+      for (let beatIdx = 0; beatIdx < beatPaths.length; beatIdx++) {
+        const beatProbe = await probeMediaFile(beatPaths[beatIdx]);
+        const beatDur = beatProbe.videoDurationSec > 0 ? beatProbe.videoDurationSec : segDur / beatPaths.length;
+        normalizedSegments.push({
+          filePath: beatPaths[beatIdx],
+          durationSec: beatDur,
+          clipIndex: clip.index,
+          speechOffsetStart: Math.min(0.04, beatDur * 0.02),
+          speechOffsetEnd: Math.max(0.25, beatDur - 0.06),
+          karaokeText: beatTexts[beatIdx] || resolvedKaraokeText,
+          headlineText: beatIdx === 0 ? resolvedHeadlineText || undefined : undefined,
+        });
+      }
     }
 
     // Compute spoken body total duration to keep EndCard adaptive near 20s optimal and strictly within 17–28s
@@ -1821,13 +1912,23 @@ export async function renderFinalShortVideo(params: {
 
     for (let i = 1; i < allSegmentPaths.length; i++) {
       const isCtaSeg = Boolean(endCardFilePath && i === allSegmentPaths.length - 1);
-      const transDur = isCtaSeg ? 0.20 : 0.12;
+      const transDur = isCtaSeg ? 0.20 : editingProfile === 'dynamic_finance_short' ? 0.10 : 0.12;
       const safeTrans = Math.min(
         transDur,
         Math.max(0.06, Math.min(accumDur, allSegmentDurations[i]) * 0.22),
       );
       const offset = Math.max(0.1, accumDur - safeTrans);
-      const transType = isCtaSeg ? 'fade' : i % 2 === 1 ? 'smoothleft' : 'fade';
+      const transType = isCtaSeg
+        ? 'fade'
+        : editingProfile === 'dynamic_finance_short'
+        ? i % 3 === 1
+          ? 'smoothleft'
+          : i % 3 === 2
+          ? 'smoothright'
+          : 'fade'
+        : i % 2 === 1
+        ? 'smoothleft'
+        : 'fade';
       const nextV = `[vx${i}]`;
       const nextA = `[ax${i}]`;
 

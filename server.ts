@@ -521,6 +521,7 @@ async function bootstrap() {
         strictQa?: boolean;
         requireVoiceover?: boolean;
         allowSilentVideo?: boolean;
+        editingProfile?: 'dynamic_finance_short' | 'standard';
       };
 
       if (!body.jobId) {
@@ -544,6 +545,7 @@ async function bootstrap() {
         strictQa: Boolean(body.strictQa),
         requireVoiceover: body.requireVoiceover,
         allowSilentVideo: Boolean(body.allowSilentVideo),
+        editingProfile: body.editingProfile ?? 'dynamic_finance_short',
       });
       res.json(result);
     } catch (err) {

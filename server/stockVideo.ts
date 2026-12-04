@@ -501,15 +501,35 @@ const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
   ],
 };
 
-function isCandidateVisuallyBlocked(candidate: StockCandidate, scriptTitle = ''): boolean {
+function isCandidateVisuallyBlocked(
+  candidate: StockCandidate,
+  scriptTitle = '',
+  sceneContext = '',
+): boolean {
   const haystack = `${candidate.tags} ${candidate.pageUrl} ${candidate.queryUsed}`.toLowerCase();
-  const titleLower = scriptTitle.toLowerCase();
+  const contextLower = `${scriptTitle} ${sceneContext}`.toLowerCase();
   for (const term of HARD_BLOCKED_VISUAL_TERMS) {
     // Only allow if the news topic itself explicitly discusses it (never true for pinterest/school bus/flags in PL finance)
-    if (haystack.includes(term) && !titleLower.includes(term)) {
+    if (haystack.includes(term) && !contextLower.includes(term)) {
       return true;
     }
   }
+
+  // Domain guardrails: a technically valid stock can still contradict the spoken fact.
+  const mentionsMiningOrRetirement = /górnic|kopalni|emerytur|zus|świadczeni/.test(contextLower);
+  const mentionsPln = /\b(pln|zł|złotych|złoty|złotówk)/.test(contextLower);
+  const explicitlyEuroTopic = /\beuro\b|eur|europ(?:e|ę|ą)/.test(contextLower);
+  const isEuroVisual = /\beuro\b|eur|euro banknote|euro cash|european cash/.test(haystack);
+  const isHomeInsuranceVisual = /home insurance|house insurance|insurance policy|home policy|ubezpieczen/.test(
+    haystack,
+  );
+  const isMiningMismatch = /beach|holiday|kitchen|cooking|home insurance|house insurance|insurance policy/.test(
+    haystack,
+  );
+
+  if (mentionsPln && !explicitlyEuroTopic && isEuroVisual) return true;
+  if (mentionsMiningOrRetirement && isHomeInsuranceVisual) return true;
+  if (mentionsMiningOrRetirement && isMiningMismatch) return true;
   return false;
 }
 
@@ -551,7 +571,13 @@ function scoreCandidateDeterministic(
   }
 
   // Hard penalty if blocked terms slipped into tags
-  if (isCandidateVisuallyBlocked(candidate)) {
+  if (
+    isCandidateVisuallyBlocked(
+      candidate,
+      '',
+      `${scene.voiceoverPl} ${scene.onScreenText} ${scene.visualCriteriaPl} ${scene.stockSearchQueries?.specific || ''}`,
+    )
+  ) {
     score -= 1000;
   }
 
@@ -575,7 +601,14 @@ async function gatherSceneCandidates(
   const byKey = new Map<string, StockCandidate>();
   const addCandidates = (list: StockCandidate[]) => {
     for (const c of list) {
-      if (isCandidateVisuallyBlocked(c, scriptTitle)) continue;
+      if (
+        isCandidateVisuallyBlocked(
+          c,
+          scriptTitle,
+          `${scene.voiceoverPl} ${scene.onScreenText} ${scene.visualCriteriaPl} ${scene.stockSearchQueries?.specific || ''}`,
+        )
+      )
+        continue;
       const existing = byKey.get(c.candidateKey);
       if (!existing || c.queryTierScore > existing.queryTierScore) {
         byKey.set(c.candidateKey, c);
@@ -709,7 +742,14 @@ async function gatherSafeFinanceFallbackCandidates(params: {
   const addClean = (list: StockCandidate[]) => {
     for (const c of list) {
       if (params.excludedKeys.has(c.candidateKey)) continue;
-      if (isCandidateVisuallyBlocked(c, params.scriptTitle)) continue;
+      if (
+        isCandidateVisuallyBlocked(
+          c,
+          params.scriptTitle,
+          `${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl}`,
+        )
+      )
+        continue;
       if (!isStrictFullHdPortrait(c.width, c.height)) continue;
       const existing = byKey.get(c.candidateKey);
       if (!existing || c.queryTierScore > existing.queryTierScore) {
@@ -847,12 +887,15 @@ ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
    - Wyraźne flagi USA, żółte amerykańskie autobusy szkolne, nowojorskie taksówki, reklamy Times Square albo symbole typowo amerykańskie w kadrze lub w tle (chyba że temat dotyczy bezpośrednio USA/USD).
    - Wyraźne egzotyczne lub nieeuropejskie banknoty na pierwszym planie (np. liry tureckie, rupie, banknoty z obcymi portretami/alfabetami inne niż PLN/EUR/USD) w materiale o polskich finansach.
    - Ujęcia całkowicie oderwane od finansów, nieruchomości, pracy biurowej, cen lub oszczędności (np. plaża, gotowanie, ślub, sport, kasyno).
+   - ZAWSZE odrzuć obrazowo sprzeczne materiały: euro lub obce waluty, gdy lektor mówi o złotych/PLN; polisę domu lub formularz ubezpieczenia, gdy lektor mówi o ZUS, emeryturze, świadczeniach albo górnictwie; czekoladowe/żartobliwe monety przy poważnym komunikacie finansowym.
+   - Jeśli lektor wskazuje konkretną branżę, instytucję, produkt albo zdarzenie, preferuj obraz tej branży/instytucji/produktu. Neutralny wykres jest lepszy niż błędny stock, ale nie jest idealny.
 3. SKALA DOPASOWANIA ("relevanceScore" 1–10):
    - 8–10: Idealne lub bardzo mocne ujęcie finansowe/biznesowe/życiowe spójne z tekstem lektora.
    - 6–7: Akceptowalne, neutralne ujęcie biurowe/miejskie/finansowe bez błędów.
    - 1–5: Nietrafione lub niezgodne z wykluczeniami — system automatycznie odrzuci i dopyta bezpieczne frazy finansowe!
 4. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru.
-5. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
+5. SPÓJNOŚĆ JĘZYKOWA I WALUTOWA: Czytaj treść sceny dosłownie. Nie uznawaj euro za odpowiednik złotówek i nie uznawaj dowolnego formularza za dokument emerytalny.
+6. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
 
 ${sceneSummaryText}
 
