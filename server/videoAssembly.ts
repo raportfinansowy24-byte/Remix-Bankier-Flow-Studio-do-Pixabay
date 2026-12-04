@@ -2138,6 +2138,32 @@ export async function renderFinalShortVideo(params: {
   }
 }
 
+export type RenderJobStatus = {
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  error?: string;
+  updatedAt: string;
+};
+
+function renderStatusPath(rawJobId: string): string {
+  return path.join(getJobDir(rawJobId), 'render-status.json');
+}
+
+export function writeRenderJobStatus(rawJobId: string, status: RenderJobStatus): void {
+  const jobDir = getJobDir(rawJobId);
+  fs.mkdirSync(jobDir, { recursive: true });
+  fs.writeFileSync(renderStatusPath(rawJobId), JSON.stringify(status, null, 2), 'utf-8');
+}
+
+export function readRenderJobStatus(rawJobId: string): RenderJobStatus | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(renderStatusPath(rawJobId), 'utf-8')) as RenderJobStatus;
+    if (!parsed || !['queued', 'running', 'completed', 'failed'].includes(parsed.status)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export async function inspectAssemblyJob(rawJobId: string): Promise<{
   jobId: string;
   exists: boolean;
@@ -2145,6 +2171,7 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
   ttsFullAudioUrl: string | null;
   ttsDurationSec: number;
   hasStockScenes: boolean;
+  renderStatus: RenderJobStatus | null;
 }> {
   const jobId = sanitizeJobId(rawJobId);
   const jobDir = path.join(ASSEMBLY_DATA_DIR, jobId);
@@ -2157,11 +2184,13 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
       ttsFullAudioUrl: null,
       ttsDurationSec: 0,
       hasStockScenes: false,
+      renderStatus: null,
     };
   }
 
   const entries = fs.readdirSync(jobDir);
   const hasStockScenes = entries.some((name) => /^stock-scene-\d+.*\.mp4$/i.test(name));
+  const renderStatus = readRenderJobStatus(jobId);
 
   let assembledVideo: AssembledVideoResult | null = null;
   const metaPath = path.join(jobDir, 'render-meta.json');
@@ -2239,5 +2268,6 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
     ttsFullAudioUrl,
     ttsDurationSec,
     hasStockScenes,
+    renderStatus,
   };
 }

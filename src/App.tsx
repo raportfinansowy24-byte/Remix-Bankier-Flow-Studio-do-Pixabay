@@ -1013,7 +1013,32 @@ function StudioApp() {
         throw new Error(data.error || 'Nie udało się zmontować wideo 9:16.');
       }
 
-      const assembled = data as AssembledVideoResult;
+      let assembled: AssembledVideoResult | null =
+        data?.assembledVideo ?? (data?.videoUrl ? (data as AssembledVideoResult) : null);
+      if (res.status === 202 || data?.renderStatus) {
+        for (let attempt = 0; attempt < 240; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 5000));
+          const statusRes = await fetchWithTransientRetry(
+            `/api/assembly/job/${encodeURIComponent(jobId)}`,
+          );
+          const statusData = await parseJsonResponse(statusRes);
+          if (!statusRes.ok) {
+            throw new Error(statusData.error || 'Nie udało się sprawdzić statusu montażu.');
+          }
+          if (statusData.renderStatus?.status === 'failed') {
+            const renderError = String(statusData.renderStatus.error || 'Nie udało się zmontować wideo 9:16.');
+            throw new Error(renderError.replace(/^QA_BLOCKED:\s*/, ''));
+          }
+          if (statusData.assembledVideo) {
+            assembled = statusData.assembledVideo as AssembledVideoResult;
+            break;
+          }
+        }
+        if (!assembled) {
+          throw new Error('Montaż trwa dłużej niż oczekiwano. Wynik pozostanie dostępny po odświeżeniu sesji.');
+        }
+      }
+      if (!assembled) throw new Error('Serwer nie zwrócił gotowego pliku MP4.');
       setAssembledVideosByEntry((prev) => ({
         ...prev,
         [entryId]: assembled,

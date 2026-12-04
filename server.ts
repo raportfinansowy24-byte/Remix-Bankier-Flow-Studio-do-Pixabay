@@ -57,8 +57,10 @@ import {
 import {
   generatePolishTtsForScript,
   inspectAssemblyJob,
+  readRenderJobStatus,
   renderFinalShortVideo,
   resolveJobFilePath,
+  writeRenderJobStatus,
   type RenderClipSpec,
 } from './server/videoAssembly.ts';
 import type {
@@ -539,19 +541,59 @@ async function bootstrap() {
         return;
       }
 
-      const result = await renderFinalShortVideo({
-        jobId: body.jobId,
-        clips,
-        burnCaptions: body.burnCaptions ?? true,
-        captionMode: body.captionMode,
-        showCtaBannerOnClip3: body.showCtaBannerOnClip3 ?? true,
-        ctaDomainText: body.ctaDomainText,
-        strictQa: Boolean(body.strictQa),
-        requireVoiceover: body.requireVoiceover,
-        allowSilentVideo: Boolean(body.allowSilentVideo),
-        editingProfile: body.editingProfile ?? 'dynamic_finance_short',
+      const existingStatus = readRenderJobStatus(body.jobId);
+      if (existingStatus?.status === 'queued' || existingStatus?.status === 'running') {
+        res.status(202).json({
+          jobId: body.jobId,
+          renderStatus: existingStatus.status,
+          message: 'Montaż jest już uruchomiony. Aplikacja sprawdza status w tle.',
+        });
+        return;
+      }
+
+      writeRenderJobStatus(body.jobId, {
+        status: 'queued',
+        updatedAt: new Date().toISOString(),
       });
-      res.json(result);
+
+      void (async () => {
+        writeRenderJobStatus(body.jobId!, {
+          status: 'running',
+          updatedAt: new Date().toISOString(),
+        });
+        try {
+          const result = await renderFinalShortVideo({
+            jobId: body.jobId!,
+            clips,
+            burnCaptions: body.burnCaptions ?? true,
+            captionMode: body.captionMode,
+            showCtaBannerOnClip3: body.showCtaBannerOnClip3 ?? true,
+            ctaDomainText: body.ctaDomainText,
+            strictQa: Boolean(body.strictQa),
+            requireVoiceover: body.requireVoiceover,
+            allowSilentVideo: Boolean(body.allowSilentVideo),
+            editingProfile: body.editingProfile ?? 'dynamic_finance_short',
+          });
+          writeRenderJobStatus(body.jobId!, {
+            status: 'completed',
+            updatedAt: new Date().toISOString(),
+          });
+          return result;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Nieznany błąd montażu 9:16.';
+          writeRenderJobStatus(body.jobId!, {
+            status: 'failed',
+            error: msg,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      })();
+
+      res.status(202).json({
+        jobId: body.jobId,
+        renderStatus: 'queued',
+        message: 'Montaż został uruchomiony. Możesz czekać na wynik — nie ma limitu 225 sekund.',
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       const isQaBlocked = msg.startsWith('QA_BLOCKED:');
