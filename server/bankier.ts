@@ -6,6 +6,7 @@ import {
   type NewsItem,
 } from '../src/types.ts';
 import { isQuotaOrAuthError, runWithGeminiFailover } from './gemini.ts';
+import { matchOffersToNews } from './offers.ts';
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const RSS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -70,6 +71,44 @@ const NEWS_FEED_SOURCES: FeedSourceConfig[] = [
 ];
 
 let lastServedTitles = new Set<string>();
+
+function annotateOfferFit(items: NewsItem[]): NewsItem[] {
+  return items.map((item) => {
+    const best = matchOffersToNews(item.title, item.summary, item.category)[0];
+    const score = Math.min(100, Math.max(0, Math.round(best?.score ?? 0)));
+    const status = score >= 70 ? 'strong' : score >= 40 ? 'possible' : 'informational';
+    const reason = best
+      ? status === 'strong'
+        ? 'Naturalny mostek do konkretnej oferty z katalogu.'
+        : status === 'possible'
+        ? 'Możliwe dopasowanie, ale CTA wymaga ręcznej oceny.'
+        : 'Brak mocnego, naturalnego dopasowania do aktywnej oferty.'
+      : 'Katalog ofert jest chwilowo niedostępny — news pozostaje dostępny.';
+
+    return {
+      ...item,
+      offerFit: {
+        score,
+        status,
+        ...(best?.offer.category ? { offerCategory: best.offer.category } : {}),
+        ...(best?.offer.title ? { offerTitle: best.offer.title } : {}),
+        reason,
+      },
+    };
+  });
+}
+
+function softlyRankByOfferFit(items: NewsItem[]): NewsItem[] {
+  return [...items].sort((a, b) => {
+    const aBonus = Math.min(10, Math.round((a.offerFit?.score ?? 0) / 10));
+    const bBonus = Math.min(10, Math.round((b.offerFit?.score ?? 0) / 10));
+    return (b.viralScore ?? 0) + bBonus - ((a.viralScore ?? 0) + aBonus);
+  });
+}
+
+export function rankNewsByOfferFit(items: NewsItem[]): NewsItem[] {
+  return softlyRankByOfferFit(annotateOfferFit(items));
+}
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
