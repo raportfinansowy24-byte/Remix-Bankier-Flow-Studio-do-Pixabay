@@ -10,7 +10,6 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
-  'https://www.googleapis.com/auth/notebook',
 ];
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
