@@ -86,7 +86,7 @@ export function NewsSidebar({
   return (
     <aside
       id="news-panel"
-      className="flex flex-col bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl overflow-hidden lg:h-[calc(100vh-6.75rem)] transition-colors"
+      className="studio-card flex flex-col bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl overflow-hidden lg:h-[calc(100vh-6.75rem)] transition-colors"
     >
       <div className="p-4 border-b border-slate-100 dark:border-slate-800/80 space-y-3">
         <div className="space-y-2.5">

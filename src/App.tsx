@@ -1607,14 +1607,14 @@ function StudioApp() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
+    <div className="studio-shell min-h-screen text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       {/* 3-Zone Top Bar Contract */}
-      <header className="bg-white/95 dark:bg-[#0F1623]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 sticky top-0 z-30 transition-colors">
+      <header className="studio-topbar bg-white/90 dark:bg-[#0F1623]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 sticky top-0 z-30 transition-colors">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
           <a
             href="#generator-panel"
             onClick={() => setMobileTab('studio')}
-            className="text-base font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 flex items-center gap-2"
+            className="text-[15px] font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 flex items-center gap-2"
           >
             <span className="w-2 h-2 rounded-xs bg-emerald-600 dark:bg-emerald-500 shrink-0" aria-hidden="true" />
             <span>Bankier Stock Studio</span>
@@ -1676,8 +1676,8 @@ function StudioApp() {
       </header>
 
       {/* Main 3-Column Studio Workspace */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 pt-4 sm:pt-5 pb-24 lg:pb-6">
-        <div className="grid grid-cols-1 lg:grid-cols-[316px_minmax(0,1fr)_316px] gap-5 xl:gap-6 items-start">
+      <main className="studio-main flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 pt-5 sm:pt-7 pb-24 lg:pb-8">
+        <div className="studio-grid grid grid-cols-1 lg:grid-cols-[316px_minmax(0,1fr)_316px] gap-5 xl:gap-6 items-start">
           <div className={mobileTab === 'news' ? 'block' : 'hidden lg:block'}>
             <NewsSidebar
               items={newsItems}

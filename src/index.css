@@ -8,6 +8,14 @@
 }
 
 @layer base {
+  :root {
+    --studio-ink: #142033;
+    --studio-muted: #65748b;
+    --studio-accent: #12a878;
+    --studio-surface: #ffffff;
+    --studio-canvas: #f3f6f8;
+  }
+
   html {
     font-family: var(--font-sans);
     color-scheme: light;
@@ -18,8 +26,19 @@
     color-scheme: dark;
   }
 
+  body {
+    margin: 0;
+    background: var(--studio-canvas);
+    color: var(--studio-ink);
+  }
+
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
+  }
+
+  ::selection {
+    background: rgba(18, 168, 120, 0.2);
+    color: var(--studio-ink);
   }
 }
 
@@ -37,6 +56,44 @@
   font-weight: 400;
   font-style: normal;
   font-display: swap;
+}
+
+.studio-shell {
+  background:
+    radial-gradient(circle at 6% 0%, rgba(18, 168, 120, 0.09), transparent 25rem),
+    radial-gradient(circle at 94% 12%, rgba(31, 77, 122, 0.08), transparent 24rem),
+    var(--studio-canvas);
+}
+
+.dark .studio-shell {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(18, 168, 120, 0.12), transparent 26rem),
+    radial-gradient(circle at 96% 10%, rgba(67, 99, 145, 0.12), transparent 24rem),
+    #090d16;
+}
+
+.studio-topbar {
+  box-shadow: 0 1px 0 rgba(20, 32, 51, 0.04), 0 12px 30px rgba(20, 32, 51, 0.035);
+}
+
+.studio-grid > * {
+  min-width: 0;
+}
+
+.studio-card {
+  box-shadow: 0 16px 38px rgba(20, 32, 51, 0.055), 0 2px 7px rgba(20, 32, 51, 0.035);
+}
+
+.dark .studio-card {
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.22), 0 1px 0 rgba(148, 163, 184, 0.04);
+}
+
+.studio-kicker {
+  color: var(--studio-accent);
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 
 .tabular-nums {

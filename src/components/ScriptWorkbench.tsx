@@ -475,7 +475,7 @@ export function ScriptWorkbench({
   return (
     <section id="generator-panel" className="space-y-5 min-w-0">
       {/* Active News Context + Strategy Controls */}
-      <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-5 transition-colors">
+      <div className="studio-card bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-5 transition-colors">
         {activeNews ? (
           <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
