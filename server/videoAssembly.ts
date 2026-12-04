@@ -85,6 +85,52 @@ export function cleanupExpiredAssemblyJobs(): void {
   }
 }
 
+async function generateElevenLabsAudio(params: {
+  text: string;
+  voiceId: string;
+}): Promise<Buffer> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const response = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(params.voiceId)}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'audio/mpeg',
+          'Content-Type': 'application/json',
+          'xi-api-key': process.env.ELEVENLABS_API_KEY!.trim(),
+        },
+        body: JSON.stringify({
+          text: params.text,
+          model_id: process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_multilingual_v2',
+          output_format: 'mp3_44100_128',
+          voice_settings: {
+            stability: 0.42,
+            similarity_boost: 0.78,
+            style: 0.18,
+            use_speaker_boost: true,
+          },
+        }),
+        signal: controller.signal,
+      },
+    );
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).replace(/\s+/g, ' ').trim();
+      throw new Error(
+        `ElevenLabs API HTTP ${response.status}${detail ? `: ${detail.slice(0, 180)}` : ''}`,
+      );
+    }
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (audio.length < 1_000) {
+      throw new Error('ElevenLabs API zwróciło pusty lub niepełny plik audio.');
+    }
+    return audio;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface ProbeResult {
   durationSec: number;
   videoDurationSec: number;
@@ -366,9 +412,26 @@ export async function generatePolishTtsForScript(params: {
     ]
   } Deliver a natural Polish emotional arc across paragraphs: start paragraph 1 with intriguing energetic hook emphasis, move through middle paragraphs with warm credible financial-expert clarity and emphasis on figures, and end the final paragraph with reassuring encouraging CTA warmth. Leave a brief clean pause between paragraphs.`;
 
-  let result: { data: Buffer; failoverNotice?: FailoverNotice };
+  let result: { data: Buffer; failoverNotice?: FailoverNotice } | undefined;
 
-  try {
+  const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY?.trim();
+  const elevenLabsVoiceId = process.env.ELEVENLABS_VOICE_ID?.trim();
+  if (elevenLabsApiKey && elevenLabsVoiceId) {
+    try {
+      const elevenLabsAudio = await generateElevenLabsAudio({
+        text: combinedScriptText,
+        voiceId: elevenLabsVoiceId,
+      });
+      result = { data: elevenLabsAudio };
+    } catch (elevenLabsErr) {
+      console.warn(
+        '[ElevenLabs TTS] Błąd dostawcy — przełączam na Gemini TTS:',
+        elevenLabsErr instanceof Error ? elevenLabsErr.message : String(elevenLabsErr),
+      );
+    }
+  }
+
+  if (!result) try {
     result = await runWithGeminiFailover(
       `Generowanie emocjonalnego lektora PL One-Take (Gemini Flash TTS ${voice})`,
       async (ai) => {
@@ -447,6 +510,10 @@ export async function generatePolishTtsForScript(params: {
       },
       { apiVersion: 'v1beta', timeoutMs: 30_000 },
     );
+  }
+
+  if (!result) {
+    throw new Error('Nie udało się wygenerować dźwięku TTS.');
   }
 
   const latestFailoverNotice: FailoverNotice | undefined = result.failoverNotice;
@@ -2009,4 +2076,3 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
     hasStockScenes,
   };
 }
-
