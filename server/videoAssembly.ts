@@ -898,7 +898,7 @@ function buildAssSubtitlesContent(params: {
         const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 24);
         if (wrappedHeadline) {
           const lineCount = wrappedHeadline.split('\\N').length;
-          const fontSize = lineCount >= 3 ? 52 : wrappedHeadline.length > 34 ? 56 : 62;
+          const fontSize = lineCount >= 3 ? 56 : wrappedHeadline.length > 34 ? 60 : 66;
           const hStart = formatAssTime(item.startSec);
           const hEnd = formatAssTime(hardCapEnd);
           events.push(
@@ -1004,8 +1004,8 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: SceneHeadline,Anton,60,&H0064E8FF,&H0064E8FF,&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
-Style: KaraokeGlow,Anton,86,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,72,440,1
-Style: KaraokeMain,Anton,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,72,72,440,1
+Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,440,1
+Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,64,64,440,1
 Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
 Style: EndCardGlow,Anton,90,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,64,64,0,1
 Style: EndCardDomain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,64,64,0,1
