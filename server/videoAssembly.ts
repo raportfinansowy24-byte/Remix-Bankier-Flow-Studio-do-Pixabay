@@ -420,6 +420,8 @@ export async function generatePolishTtsForScript(params: {
   } Deliver a natural Polish emotional arc across paragraphs: start paragraph 1 with intriguing energetic hook emphasis, move through middle paragraphs with warm credible financial-expert clarity and emphasis on figures, and end the final paragraph with reassuring encouraging CTA warmth. Leave a brief clean pause between paragraphs.`;
 
   let result: { data: Buffer; failoverNotice?: FailoverNotice } | undefined;
+  let ttsProvider: GeneratedTtsResult['ttsProvider'] = undefined;
+  let ttsFallbackNotice: string | undefined;
 
   const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY?.trim();
   // Antoni is a stable multilingual premade voice; override with ELEVENLABS_VOICE_ID when desired.
@@ -432,12 +434,21 @@ export async function generatePolishTtsForScript(params: {
         voiceId: elevenLabsVoiceId,
       });
       result = { data: elevenLabsAudio };
+      ttsProvider = 'elevenlabs';
+      console.info(
+        `[TTS] Dostawca ElevenLabs przyjęty (voiceId=${elevenLabsVoiceId}, model=${process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_multilingual_v2'}).`,
+      );
     } catch (elevenLabsErr) {
+      ttsFallbackNotice =
+        elevenLabsErr instanceof Error ? elevenLabsErr.message.slice(0, 240) : String(elevenLabsErr).slice(0, 240);
       console.warn(
         '[ElevenLabs TTS] Błąd dostawcy — przełączam na Gemini TTS:',
-        elevenLabsErr instanceof Error ? elevenLabsErr.message : String(elevenLabsErr),
+        ttsFallbackNotice,
       );
     }
+  } else {
+    ttsFallbackNotice = 'ELEVENLABS_API_KEY nie jest dostępny w runtime.';
+    console.warn('[ElevenLabs TTS] Brak ELEVENLABS_API_KEY — używam Gemini TTS.');
   }
 
   if (!result) try {
@@ -478,6 +489,7 @@ export async function generatePolishTtsForScript(params: {
       },
       { apiVersion: 'v1beta', timeoutMs: 35_000 },
     );
+    ttsProvider = 'gemini';
   } catch (flashTtsErr) {
     console.warn(
       '[Gemini TTS] Przełączenie awaryjne z gemini-3.8-flash-tts na gemini-3.8-flash-lite-tts:',
@@ -519,6 +531,7 @@ export async function generatePolishTtsForScript(params: {
       },
       { apiVersion: 'v1beta', timeoutMs: 30_000 },
     );
+    ttsProvider = 'gemini-lite';
   }
 
   if (!result) {
@@ -556,6 +569,9 @@ export async function generatePolishTtsForScript(params: {
     );
   }
   const totalDur = fullProbe.durationSec > 0 ? fullProbe.durationSec : 18;
+  console.info(
+    `[TTS] Gotowe: provider=${ttsProvider || 'unknown'}, duration=${totalDur.toFixed(2)}s${ttsFallbackNotice ? ', fallbackFrom=elevenlabs' : ''}.`,
+  );
   const generatedClips: GeneratedTtsClipAudio[] = [];
 
   if (nonEmptyClips.length === 1) {
@@ -577,6 +593,8 @@ export async function generatePolishTtsForScript(params: {
       totalDurationSec: totalDur,
       isOneTake: true,
       splitMode: 'single',
+      ...(ttsProvider ? { ttsProvider } : {}),
+      ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
       ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
     };
   }
@@ -668,6 +686,8 @@ export async function generatePolishTtsForScript(params: {
     totalDurationSec: totalDur,
     isOneTake: true,
     splitMode: allMatchedSilence ? 'silence' : 'proportional',
+    ...(ttsProvider ? { ttsProvider } : {}),
+    ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
 }

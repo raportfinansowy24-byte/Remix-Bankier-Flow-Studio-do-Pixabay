@@ -384,6 +384,8 @@ export interface GeneratedTtsResult {
   totalDurationSec: number;
   isOneTake?: boolean;
   splitMode?: 'silence' | 'proportional' | 'single';
+  ttsProvider?: 'elevenlabs' | 'gemini' | 'gemini-lite';
+  ttsFallbackNotice?: string;
   speedAdjusted?: boolean;
   speedFactor?: number;
   failoverNotice?: FailoverNotice;

@@ -316,6 +316,11 @@ export function StockProductionStudio({
               {ttsState.result.voice} · {ttsState.result.totalDurationSec}s
             </span>
           )}
+          {ttsState.result?.ttsProvider && (
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              · {ttsState.result.ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsState.result.ttsProvider === 'gemini-lite' ? 'Gemini Lite' : 'Gemini'}
+            </span>
+          )}
           {ttsState.isStale && (
             <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
               · Tekst zmieniony — odśwież lektora
