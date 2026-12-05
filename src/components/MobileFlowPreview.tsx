@@ -76,7 +76,7 @@ export function MobileFlowPreview({
   scriptEntryId = null,
   activeClipIndex,
   onSelectClip,
-  captionMode = 'headline_plus_karaoke',
+  captionMode = 'karaoke_voiceover',
   matchedOfferTitle,
   assembledVideo = null,
   assembling = false,

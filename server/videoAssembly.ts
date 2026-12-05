@@ -1460,7 +1460,7 @@ export async function renderFinalShortVideo(params: {
       params.captionMode,
     )
       ? params.captionMode
-      : 'headline_plus_karaoke';
+      : 'karaoke_voiceover';
 
   const hasAnyResolvableAudioInput = orderedClips.some((clip) => {
     if (clip.keepOriginalAudio) return true;

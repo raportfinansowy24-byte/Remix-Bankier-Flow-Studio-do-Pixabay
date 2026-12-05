@@ -204,7 +204,7 @@ function StudioApp() {
   const [offerMode, setOfferMode] = useState<OfferIntegrationMode>('bridge_and_comment');
   const [lockedOfferId, setLockedOfferId] = useState('');
   const [useSearchGrounding, setUseSearchGrounding] = useState(true);
-  const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('headline_plus_karaoke');
+  const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('karaoke_voiceover');
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
