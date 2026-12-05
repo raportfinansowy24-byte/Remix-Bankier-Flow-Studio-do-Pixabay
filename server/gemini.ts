@@ -84,8 +84,6 @@ const slotDispatchHistory = new Map<number, number[]>();
 const lastSlotError = new Map<number, { isAuth: boolean; message: string }>();
 const lastSearchSlotError = new Map<number, { isAuth: boolean; message: string }>();
 const permanentlyInvalidAuthSlots = new Set<number>();
-const projectQuotaCooldownUntil = new Map<GeminiCallScope, number>();
-const projectQuotaLastError = new Map<GeminiCallScope, string>();
 let lastGlobalDispatchAt = 0;
 let preferredSlotIndex = 0;
 
@@ -470,18 +468,6 @@ function parseQuotaCooldownDurationMs(
   return Math.min(MAX_QUOTA_COOLDOWN_MS, Math.max(baseMs, parsedRetryMs));
 }
 
-function isProjectWideQuotaError(raw: string): boolean {
-  return /GenerateRequestsPerDayPerProject|PerProjectPerModel|generate_content_free_tier_requests/i.test(
-    raw,
-  );
-}
-
-function markProjectQuotaCooldown(scope: GeminiCallScope, reasonMessage: string): void {
-  const duration = parseQuotaCooldownDurationMs(false, reasonMessage, scope);
-  projectQuotaCooldownUntil.set(scope, Date.now() + duration);
-  projectQuotaLastError.set(scope, formatReadableGeminiError(reasonMessage));
-}
-
 export function markKeyCooldown(
   slotIndex: number,
   isAuthError: boolean,
@@ -582,20 +568,6 @@ export async function runWithGeminiFailover<T>(
 
   return enqueueGeminiTask(contextSummary, async () => {
     const ordered = getOrderedKeyPool(undefined, scope);
-    const projectCooldownUntil = projectQuotaCooldownUntil.get(scope) ?? 0;
-    if (!bypassCooldown && projectCooldownUntil > Date.now()) {
-      throw new GeminiAllKeysExhaustedError(
-        `Limit Gemini jest wspólny dla projektu Google (${scope}); kolejne klucze nie zwiększają tego limitu. Odczekaj do odnowienia quota lub użyj projektu z aktywnym rozliczaniem.`,
-        429,
-        contextSummary,
-        [
-          ...ordered.map((s) => s.label),
-          ...(projectQuotaLastError.get(scope)
-            ? [`Projekt: ${projectQuotaLastError.get(scope)}`]
-            : []),
-        ],
-      );
-    }
     const now = Date.now();
     const cooldownMap = scope === 'search' ? searchCooldownUntil : keyCooldownUntil;
     const readySlots = ordered.filter((slot) => (cooldownMap.get(slot.index) ?? 0) <= now);
@@ -666,20 +638,6 @@ export async function runWithGeminiFailover<T>(
               // API_KEY_INVALID/UNAUTHENTICATED will not recover in this process.
               // Remove the key from subsequent failover attempts until redeploy.
               permanentlyInvalidAuthSlots.add(slot.index);
-            } else if (isProjectWideQuotaError(check.raw)) {
-              // Rotating keys cannot bypass a project/model daily quota.
-              markProjectQuotaCooldown(scope, check.raw);
-              throw new GeminiAllKeysExhaustedError(
-                `Limit Gemini jest wspólny dla projektu Google (${scope}); kolejne klucze nie zwiększają tego limitu. Odczekaj do odnowienia quota lub użyj projektu z aktywnym rozliczaniem.`,
-                429,
-                contextSummary,
-                [
-                  ...triedLabels,
-                  ...(projectQuotaLastError.get(scope)
-                    ? [`Projekt: ${projectQuotaLastError.get(scope)}`]
-                    : []),
-                ],
-              );
             }
           }
           if (i < slotsToTry.length - 1) {
@@ -1336,7 +1294,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { bypassCooldown: true, timeoutMs: 34_000, maxTransientRetries: 0 },
+      { timeoutMs: 34_000, maxTransientRetries: 0 },
     );
   }
 
