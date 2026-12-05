@@ -404,6 +404,13 @@ export async function generatePolishTtsForScript(params: {
   });
 
   const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n\n');
+  const voiceoverWordCount = combinedScriptText.trim().split(/\s+/).filter(Boolean).length;
+  const maxVoiceoverWords = 64;
+  if (voiceoverWordCount > maxVoiceoverWords) {
+    throw new Error(
+      `QA_BLOCKED: Tekst lektora ma ${voiceoverWordCount} słów, a limit dla shorta wynosi ${maxVoiceoverWords}. Wygeneruj krótszy scenariusz zamiast przyspieszać lektora.`,
+    );
+  }
   const combinedArcStyle = `${VOICE_STYLE_HINTS[voice]} ${
     FORMAT_TONE_DIRECTIONS[
       params.videoFormat && params.videoFormat !== 'auto'
@@ -542,41 +549,11 @@ export async function generatePolishTtsForScript(params: {
   }
 
   let fullProbe = await probeMediaFile(fullPath);
-  let speedAdjusted = false;
-  let speedFactor = 1;
-  const maxVoiceoverDurationSec = 24;
+  const maxVoiceoverDurationSec = 28;
   if (fullProbe.durationSec > maxVoiceoverDurationSec) {
-    const originalDurationSec = fullProbe.durationSec;
-    speedFactor = Number((originalDurationSec / maxVoiceoverDurationSec).toFixed(3));
-    const tempoFilters: string[] = [];
-    let remainingFactor = speedFactor;
-    while (remainingFactor > 2) {
-      tempoFilters.push('atempo=2.0');
-      remainingFactor /= 2;
-    }
-    tempoFilters.push(`atempo=${remainingFactor.toFixed(3)}`);
-    const pacedPath = path.join(jobDir, `tts-paced-${stamp}.wav`);
-    try {
-      await execFileAsync('ffmpeg', [
-        '-y',
-        '-i',
-        fullPath,
-        '-af',
-        tempoFilters.join(','),
-        pacedPath,
-      ]);
-      fs.renameSync(pacedPath, fullPath);
-      fullProbe = await probeMediaFile(fullPath);
-      speedAdjusted = fullProbe.durationSec > 0;
-      console.warn(
-        `[TTS QA] Audio było za długie (${originalDurationSec.toFixed(1)}s przed normalizacją); zastosowano tempo ${speedFactor.toFixed(2)}x.`,
-      );
-    } catch (tempoErr) {
-      fs.rmSync(pacedPath, { force: true });
-      throw new Error(
-        `QA_BLOCKED: Audio lektora przekracza ${maxVoiceoverDurationSec}s i nie udało się go bezpiecznie skrócić (${tempoErr instanceof Error ? tempoErr.message : String(tempoErr)}).`,
-      );
-    }
+    throw new Error(
+      `QA_BLOCKED: Audio lektora ma ${fullProbe.durationSec.toFixed(1)} s, a maksymalny limit wynosi ${maxVoiceoverDurationSec} s. Scenariusz wymaga regeneracji — lektor nie będzie przyspieszany.`,
+    );
   }
   const totalDur = fullProbe.durationSec > 0 ? fullProbe.durationSec : 18;
   const generatedClips: GeneratedTtsClipAudio[] = [];
@@ -600,7 +577,6 @@ export async function generatePolishTtsForScript(params: {
       totalDurationSec: totalDur,
       isOneTake: true,
       splitMode: 'single',
-      ...(speedAdjusted ? { speedAdjusted, speedFactor } : {}),
       ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
     };
   }
@@ -692,7 +668,6 @@ export async function generatePolishTtsForScript(params: {
     totalDurationSec: totalDur,
     isOneTake: true,
     splitMode: allMatchedSilence ? 'silence' : 'proportional',
-    ...(speedAdjusted ? { speedAdjusted, speedFactor } : {}),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
 }
@@ -1595,14 +1570,10 @@ export async function renderFinalShortVideo(params: {
 
   const minEndCardReserve = hasEndCard ? 1.45 : 0;
   const maxBodyCap = MAX_SHORT_DURATION_SEC - 0.28 - minEndCardReserve;
-  let audioTempo = 1.0;
   if (rawBodyDur > maxBodyCap && usedVoiceover) {
-    const totalSpokenRaw = clipPreps.reduce((sum, p) => sum + p.trimmedTtsDur, 0);
-    const fixedOverhead = Math.max(0, rawBodyDur - totalSpokenRaw);
-    const availableSpokenBudget = Math.max(6.0, maxBodyCap - fixedOverhead);
-    if (totalSpokenRaw > availableSpokenBudget) {
-      audioTempo = Math.min(1.55, Math.max(1.0, totalSpokenRaw / availableSpokenBudget));
-    }
+    throw new Error(
+      `QA_BLOCKED: Montaż z lektorem wymaga ${rawBodyDur.toFixed(1)} s, ale dostępne jest maksymalnie ${maxBodyCap.toFixed(1)} s. Lektor nie będzie przyspieszany — wygeneruj krótszy scenariusz.`,
+    );
   }
 
   try {
@@ -1611,7 +1582,7 @@ export async function renderFinalShortVideo(params: {
       const prep = clipPreps[idx];
       const { ttsPath, rawTtsDur, trimStartSec, trimEndSec, trimmedTtsDur, preRollMs, tailPadSec } = prep;
       const preRollSec = preRollMs / 1000;
-      const effectiveTtsDur = audioTempo > 1.01 ? trimmedTtsDur / audioTempo : trimmedTtsDur;
+      const effectiveTtsDur = trimmedTtsDur;
       const normOutPath = path.join(jobDir, `norm-clip-${clip.index}-${stamp}.mp4`);
       tempFilesToClean.push(normOutPath);
 
@@ -1620,8 +1591,7 @@ export async function renderFinalShortVideo(params: {
       const atrimAudioPart = needsTrim
         ? `atrim=start=${trimStartSec.toFixed(3)}:end=${trimEndSec.toFixed(3)},asetpts=PTS-STARTPTS,`
         : '';
-      const tempoAudioPart =
-        audioTempo > 1.01 ? `atempo=${audioTempo.toFixed(4)},asetpts=PTS-STARTPTS,` : '';
+      const tempoAudioPart = '';
       const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
 
       if (clip.sourceType === 'uploaded_video') {
@@ -1749,9 +1719,7 @@ export async function renderFinalShortVideo(params: {
         const defaultDur = clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5;
         const targetDur =
           effectiveTtsDur > 0
-            ? audioTempo > 1.01
-              ? Math.max(1.6, preRollSec + effectiveTtsDur + tailPadSec)
-              : Math.max(defaultDur, preRollSec + effectiveTtsDur + tailPadSec)
+            ? Math.max(defaultDur, preRollSec + effectiveTtsDur + tailPadSec)
             : defaultDur;
         const totalFrames = Math.max(30, Math.round(targetDur * 30));
 
