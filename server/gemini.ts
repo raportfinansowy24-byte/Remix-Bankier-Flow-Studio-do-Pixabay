@@ -1308,6 +1308,7 @@ Zasada dopasowania oferty i ruchu:
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+  const requestedSceneCount = req.sceneCountMode === '8' || req.sceneCountMode === 'auto' ? 8 : undefined;
   let parsed: GeneratedScript & { hasMatchedOffer?: boolean };
   try {
     parsed = JSON.parse(strippedJson || '{}') as GeneratedScript & {
@@ -1316,7 +1317,73 @@ Zasada dopasowania oferty i ruchu:
   } catch {
     throw new Error('Model Gemini zwrócił niekompletną odpowiedź JSON. Kliknij „Generuj skrypt” ponownie.');
   }
-  const requestedSceneCount = req.sceneCountMode === '8' || req.sceneCountMode === 'auto' ? 8 : undefined;
+  const countVoiceoverWords = (script: GeneratedScript): number =>
+    (Array.isArray(script.clips) ? script.clips : [])
+      .map((clip) => String(clip.voiceoverPl || '').trim())
+      .join(' ')
+      .split(/\s+/)
+      .filter(Boolean).length;
+
+  // Rewrite long model output semantically instead of mechanically truncating sentences.
+  const initialVoiceoverWords = countVoiceoverWords(parsed);
+  const semanticVoiceoverTargetWords = 55;
+  if (initialVoiceoverWords > semanticVoiceoverTargetWords) {
+    console.warn(
+      `[Script QA] Scenariusz ma ${initialVoiceoverWords} słów — uruchamiam semantyczną regenerację do maksymalnie ${semanticVoiceoverTargetWords} słów.`,
+    );
+    const compactRewritePrompt = `Przepisz poniższy kompletny JSON scenariusza jako krótszą, logiczną wersję gotową do publikacji.
+
+BEZWZGLĘDNE WARUNKI:
+- Zachowaj ${requestedSceneCount ? `dokładnie ${requestedSceneCount}` : 'oryginalną liczbę'} scen, ich kolejność oraz role: hook, fakty/dowód/konsekwencja, payoff_cta.
+- Zachowaj sens newsa, najważniejszą liczbę lub fakt, mocny hook i naturalne CTA na raport finansowy dwadzieścia cztery kropka pl.
+- Nie obcinaj zdań mechanicznie. Przepisz je naturalnie, usuwając powtórzenia, wstępy, ozdobniki i drugorzędne szczegóły.
+- Łącznie voiceoverPl wszystkich scen: najlepiej 42–52 słowa, absolutne maksimum ${semanticVoiceoverTargetWords} słów.
+- Zachowaj wszystkie pola JSON wymagane przez schemat, w tym zapytania stockowe, socialMeta i automationPack.
+- Liczby, kwoty, procenty i domenę w voiceoverPl zapisz słownie po polsku.
+- Nie zmieniaj faktów ani oferty; nie dodawaj nowych informacji.
+
+=== JSON DO SKRÓCENIA ===
+${strippedJson.slice(0, 24000)}`;
+
+    const compactResult = await runWithGeminiFailover(
+      `${scriptWorkContext} [semantic short-script rewrite]`,
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: compactRewritePrompt,
+          config: {
+            systemInstruction: effectiveSystemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: scriptResponseSchema,
+          },
+        }),
+      { timeoutMs: 34_000, maxTransientRetries: 0 },
+    );
+
+    if (compactResult.failoverNotice) {
+      latestFailoverNotice = compactResult.failoverNotice;
+    }
+    const compactRawText = (compactResult.data.text ?? '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    try {
+      parsed = JSON.parse(compactRawText || '{}') as GeneratedScript & {
+        hasMatchedOffer?: boolean;
+      };
+    } catch {
+      throw new Error('Regeneracja krótszego scenariusza zwróciła niekompletny JSON. Spróbuj ponownie.');
+    }
+
+    const compactWordCount = countVoiceoverWords(parsed);
+    if (compactWordCount > semanticVoiceoverTargetWords) {
+      throw new Error(
+        `QA_BLOCKED: Regeneracja scenariusza nadal ma ${compactWordCount} słów zamiast maksymalnie ${semanticVoiceoverTargetWords}. Nie skrócono tekstu mechanicznie. Spróbuj ponownie.`,
+      );
+    }
+    console.info(`[Script QA] Regeneracja zakończona: ${compactWordCount} słów lektora.`);
+  }
   if (!parsed || !Array.isArray(parsed.clips) || parsed.clips.length < (requestedSceneCount ?? 3)) {
     throw new Error(
       requestedSceneCount
