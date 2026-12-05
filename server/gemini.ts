@@ -507,7 +507,7 @@ export function getOrderedKeyPool(
   const pool = getGeminiKeyPool();
   if (pool.length === 0) {
     throw new Error(
-      'Brak skonfigurowanych kluczy GEMINI_API_KEY..GEMINI_API_KEY_5 w środowisku serwera.',
+      'Brak skonfigurowanych kluczy GEMINI_API_KEY lub GEMINI_API_KEY_<numer> w środowisku serwera.',
     );
   }
 
