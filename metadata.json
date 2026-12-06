@@ -1,6 +1,6 @@
 {
   "name": "Remix Bankier Flow Studio do Pixabay",
-  "description": "",
+  "description": "Studio produkcji pionowych filmów finansowych 9:16 (YouTube Shorts, TikTok, Reels) dla raport-finansowy24.pl: automatyczna selekcja newsów Bankier.pl i RSS, dopasowanie ofert partnerskich, scenariusze Gemini, lektor ElevenLabs/Gemini TTS, dobór klipów Full HD z Pixabay/Pexels, dynamiczny montaż FFmpeg oraz eksport do Google Drive, NotebookLM i PDF.",
   "requestFramePermissions": [
     "microphone"
   ],

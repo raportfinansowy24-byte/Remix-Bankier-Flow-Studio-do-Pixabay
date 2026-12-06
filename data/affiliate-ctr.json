@@ -7,14 +7,26 @@
   },
   "https://tmlead.pl/redirect/388900_1929": {
     "clicks": 0,
-    "impressions": 20,
-    "scriptUses": 2,
-    "lastEventAt": "2026-12-01T21:04:49.908Z"
+    "impressions": 40,
+    "scriptUses": 4,
+    "lastEventAt": "2026-12-05T16:19:21.454Z"
   },
   "https://tmlead.pl/redirect/388900_2374": {
     "clicks": 0,
     "impressions": 10,
     "scriptUses": 1,
     "lastEventAt": "2026-11-30T06:59:07.299Z"
+  },
+  "https://tmlead.pl/redirect/388900_3197": {
+    "clicks": 0,
+    "impressions": 10,
+    "scriptUses": 1,
+    "lastEventAt": "2026-12-05T06:11:20.700Z"
+  },
+  "https://tmlead.pl/redirect/388900_1280": {
+    "clicks": 0,
+    "impressions": 10,
+    "scriptUses": 1,
+    "lastEventAt": "2026-12-05T16:21:12.032Z"
   }
 }

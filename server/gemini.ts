@@ -700,6 +700,12 @@ export function formatGeminiError(err: unknown): {
     };
   }
   const raw = err instanceof Error ? err.message : String(err);
+  if (raw.startsWith('QA_BLOCKED:')) {
+    return {
+      status: 422,
+      message: raw.replace(/^QA_BLOCKED:\s*/, ''),
+    };
+  }
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
@@ -772,13 +778,12 @@ BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (OPTYMALNIE 20 s · ZAKRES 17–
 1. Decyzja "oglądam dalej vs swipe" zapada w 1 sekundę — pierwsze słowo musi zatrzymać scroll.
 2. Scena 1 ("hook") MUSI zaczynać się mocnym zatrzymującym słowem lub konstrukcją: "STOP!", "UWAGA!", "NIE RÓB TEGO", "NAJWIĘKSZY BŁĄD", "SPRAWDŹ, ZANIM..." albo pytaniem/kontrą z natychmiastową stawką dla portfela. Hook ma mieć jedną myśl, wysokie napięcie i konkretną liczbę, procent lub kwotę z newsa, jeśli taka występuje.
 3. Mieszaj minimum 3 wyzwalacze psychologiczne: FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
-4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~18 s LEKTORA -> ~20 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
-   - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~42–55 słów (absolutnie nie mniej niż 36 słów i nie więcej niż 64 słowa łącznie z zapisanymi słownie liczbami/latami, aby gotowy montaż z ~2 s kartą końcową spokojnie mieścił się w granicach 17–28 s).
-   - Pamiętaj, że zapis słowny roku lub złożonej kwoty (np. "dwa tysiące dwudziestego szóstego roku") zajmuje 4–5 słów! Dlatego w Scenie 1 ("hook") formułuj zdanie maksymalnie zwięźle (optymalnie 8–13 słów mówionych łącznie z liczbą, max ~3.5–4.0 s).
-   - Długość mówiona w każdej scenie ("voiceoverPl") MUSI być proporcjonalna do "targetDurationSec" (~2.5 słów/sekundę):
-     * Krótka scena 2.5–3.2s -> 6–8 słów lektora.
-     * Średnia scena 3.3–4.3s -> 8–11 słów lektora.
-     * Scena końcowa "payoff_cta" (3.8–5.0s) -> 9–13 słów lektora z puentą i CTA na "raport finansowy dwadzieścia cztery kropka pl".
+4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~19 s LEKTORA -> ~21 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
+   - Łączny budżet słów lektora we wszystkich 8 scenach to optymalnie ~38–46 słów (maksymalnie 49 słów / ~340 znaków łącznie z zapisanymi słownie liczbami i domeną — wtedy polski lektor czyta naturalnie w 19–23 s bez jakiegokolwiek przyspieszania).
+   - Pamiętaj, że długie polskie liczebniki (np. "dziewięćdziesięciu dwóch tysięcy") oraz domena ("raport finansowy dwadzieścia cztery kropka pl") zajmują dużo sylab! Dlatego każda z 8 scen musi mieć ultra-zwięzłą frazę:
+     * Scena 1 ("hook"): 4–6 słów mówionych (np. "STOP! Bitcoin spadł osiem procent.", max ~2.5 s).
+     * Sceny środkowe (2..7): po 4–5 słów lektora na scenę (jedno krótkie, konkretne zdanie bez przymiotników-wypełniaczy).
+     * Scena końcowa "payoff_cta": 7–8 słów z CTA na "raport finansowy dwadzieścia cztery kropka pl".
    - ZAKAZ powtarzania któregokolwiek zdania w obrębie jednej sceny lub pomiędzy kolejnymi scenami.
 5. ZASADA ZACHOWANIA VIRALOWOŚCI PRZY OFERTACH:
    - Sceny 1..(N-1) NIE MOGĄ brzmieć jak reklama ani zawierać pitchu produktowego! Scena 1 to czysty hook, sceny środkowe ("fact", "proof", "context") to twarde liczby, skutki dla portfela i realne porównania z newsa.
@@ -927,10 +932,11 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Formuła hooka: ${req.hookFormula === 'auto' ? 'Wybierz najlepszą z: contrarian | mistake_warning | list_tease' : req.hookFormula}
 - Format wideo: ${req.videoFormat === 'auto' ? 'Wybierz najlepszy z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
-  * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd, stratę lub pytanie z luką ciekawości. Maksymalnie 8–13 słów mówionych, onScreenText ≤12 słów, bez wstępu typu "dzisiaj opowiem".
+  * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd lub stratę. Maksymalnie 4–6 słów mówionych, onScreenText ≤8 słów, bez wstępu typu "dzisiaj opowiem".
   * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań!
   * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie).
-  * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.45 słów/sekundę).
+  * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę).
+  * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta — po 4–5 słów na sceny 2..7, telegraficzne zwięzłe zdania bez zbędnych przymiotników).
 - KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE w odpowiedniej polskiej odmianie (np. "tysiąc pięćset złotych", "pięć i pół procenta", "raport finansowy dwadzieścia cztery kropka pl"). Zero skrótów cyfrowych ani "https://" w tekście mówionym!
 - Tryb integracji oferty afiliacyjnej: ${req.offerMode}
 - Warianty hooka i CTA:
@@ -1264,7 +1270,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { timeoutMs: 26_000, maxTransientRetries: 0 },
+      { timeoutMs: 22_000, maxTransientRetries: 0 },
     );
   } catch (primaryErr) {
     const check = isQuotaOrAuthError(primaryErr);
@@ -1294,7 +1300,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { timeoutMs: 34_000, maxTransientRetries: 0 },
+      { bypassCooldown: true, timeoutMs: 25_000, maxTransientRetries: 0 },
     );
   }
 
@@ -1317,6 +1323,7 @@ Zasada dopasowania oferty i ruchu:
   } catch {
     throw new Error('Model Gemini zwrócił niekompletną odpowiedź JSON. Kliknij „Generuj skrypt” ponownie.');
   }
+
   const countVoiceoverWords = (script: GeneratedScript): number =>
     (Array.isArray(script.clips) ? script.clips : [])
       .map((clip) => String(clip.voiceoverPl || '').trim())
@@ -1324,65 +1331,148 @@ Zasada dopasowania oferty i ruchu:
       .split(/\s+/)
       .filter(Boolean).length;
 
+  const countVoiceoverChars = (script: GeneratedScript): number =>
+    (Array.isArray(script.clips) ? script.clips : [])
+      .map((clip) => String(clip.voiceoverPl || '').trim())
+      .join(' ')
+      .length;
+
   // Rewrite long model output semantically instead of mechanically truncating sentences.
   const initialVoiceoverWords = countVoiceoverWords(parsed);
-  const semanticVoiceoverTargetWords = 55;
-  if (initialVoiceoverWords > semanticVoiceoverTargetWords) {
+  const initialVoiceoverChars = countVoiceoverChars(parsed);
+  const semanticVoiceoverTargetWords = 49;
+  const semanticVoiceoverTargetChars = 355;
+  const semanticMaxAcceptableWords = 52;
+  if (
+    initialVoiceoverWords > semanticVoiceoverTargetWords ||
+    initialVoiceoverChars > semanticVoiceoverTargetChars
+  ) {
     console.warn(
-      `[Script QA] Scenariusz ma ${initialVoiceoverWords} słów — uruchamiam semantyczną regenerację do maksymalnie ${semanticVoiceoverTargetWords} słów.`,
+      `[Script QA] Scenariusz ma ${initialVoiceoverWords} słów (${initialVoiceoverChars} znaków) — uruchamiam semantyczną regenerację do ≤${semanticVoiceoverTargetWords} słów / ≤${semanticVoiceoverTargetChars} znaków.`,
     );
-    const compactRewritePrompt = `Przepisz poniższy kompletny JSON scenariusza jako krótszą, logiczną wersję gotową do publikacji.
 
-BEZWZGLĘDNE WARUNKI:
-- Zachowaj ${requestedSceneCount ? `dokładnie ${requestedSceneCount}` : 'oryginalną liczbę'} scen, ich kolejność oraz role: hook, fakty/dowód/konsekwencja, payoff_cta.
-- Zachowaj sens newsa, najważniejszą liczbę lub fakt, mocny hook i naturalne CTA na raport finansowy dwadzieścia cztery kropka pl.
-- Nie obcinaj zdań mechanicznie. Przepisz je naturalnie, usuwając powtórzenia, wstępy, ozdobniki i drugorzędne szczegóły.
-- Łącznie voiceoverPl wszystkich scen: najlepiej 42–52 słowa, absolutne maksimum ${semanticVoiceoverTargetWords} słów.
-- Zachowaj wszystkie pola JSON wymagane przez schemat, w tym zapytania stockowe, socialMeta i automationPack.
-- Liczby, kwoty, procenty i domenę w voiceoverPl zapisz słownie po polsku.
-- Nie zmieniaj faktów ani oferty; nie dodawaj nowych informacji.
-
-=== JSON DO SKRÓCENIA ===
-${strippedJson.slice(0, 24000)}`;
-
-    const compactResult = await runWithGeminiFailover(
-      `${scriptWorkContext} [semantic short-script rewrite]`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
-          contents: compactRewritePrompt,
-          config: {
-            systemInstruction: effectiveSystemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: scriptResponseSchema,
+    const compactClipsSchema = {
+      type: Type.OBJECT,
+      properties: {
+        clips: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              index: { type: Type.INTEGER },
+              voiceoverPl: { type: Type.STRING },
+              onScreenText: { type: Type.STRING },
+            },
+            required: ['index', 'voiceoverPl', 'onScreenText'],
           },
-        }),
-      { timeoutMs: 34_000, maxTransientRetries: 0 },
-    );
+        },
+      },
+      required: ['clips'],
+    };
 
-    if (compactResult.failoverNotice) {
-      latestFailoverNotice = compactResult.failoverNotice;
-    }
-    const compactRawText = (compactResult.data.text ?? '')
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    try {
-      parsed = JSON.parse(compactRawText || '{}') as GeneratedScript & {
-        hasMatchedOffer?: boolean;
+    const runSemanticRewritePass = async (passLabel: string, goalWords: string, maxChars: number) => {
+      const clipsForRewrite = (Array.isArray(parsed.clips) ? parsed.clips : []).map((clip, i) => ({
+        index: clip.index ?? i + 1,
+        role: clip.role,
+        words: String(clip.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length,
+        voiceoverPl: clip.voiceoverPl,
+        onScreenText: clip.onScreenText,
+      }));
+      const targetPerScene = Math.max(4, Math.floor(40 / Math.max(1, clipsForRewrite.length)));
+      const currentTotal = countVoiceoverWords(parsed);
+      const currentChars = countVoiceoverChars(parsed);
+      const compactRewritePrompt = `Skróć WYŁĄCZNIE teksty scen (voiceoverPl i onScreenText) tak, aby łączna suma słów w voiceoverPl WSZYSTKICH ${clipsForRewrite.length} scen zmieściła się w przedziale ${goalWords} słów (MAX ${maxChars} znaków łącznie).
+
+TWARDE ZASADY:
+- Zwróć dokładnie ${clipsForRewrite.length} scen o tych samych numerach "index".
+- Obecna długość to ${currentTotal} słów (${currentChars} znaków) — polski lektor czyta to za wolno (>26s). Usuń zbędne przymiotniki i dopiski, zostawiając telegraficzne, mocne zdania!
+- Scena 1 ("hook"): 4–5 słów (np. "STOP! Bitcoin runął osiem procent.").
+- Sceny środkowe (2..${Math.max(2, clipsForRewrite.length - 1)}): dokładnie po ${targetPerScene}–${targetPerScene + 1} krótkie słowa na scenę.
+- Ostatnia scena ("payoff_cta"): krótkie CTA max 7–8 słów (np. "Sprawdź na raport finansowy dwadzieścia cztery kropka pl.").
+- Liczby, kwoty, procenty i domenę w voiceoverPl zapisz słownie po polsku.
+- Nie ucinaj słów w pół zdania — każda scena musi być pełnym krótkim zdaniem.
+
+=== SCENY DO SKRÓCENIA (${currentTotal} słów -> cel ${goalWords} słów) ===
+${JSON.stringify(clipsForRewrite, null, 2)}`;
+
+      const compactResult = await runWithGeminiFailover(
+        `${scriptWorkContext} [${passLabel}]`,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: compactRewritePrompt,
+            config: {
+              systemInstruction:
+                'Jesteś bezkompromisowym redaktorem krótkich filmów 9:16. Skracasz voiceoverPl do 38–45 słów łącznie (<=330 znaków) dla całego filmu, po 4–5 słów na scenę, zachowując liczby i naturalne polskie zdania.',
+              responseMimeType: 'application/json',
+              responseSchema: compactClipsSchema,
+            },
+          }),
+        { bypassCooldown: true, timeoutMs: 18_000, maxTransientRetries: 0 },
+      );
+
+      if (compactResult.failoverNotice) {
+        latestFailoverNotice = compactResult.failoverNotice;
+      }
+      const compactRawText = (compactResult.data.text ?? '')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      let rewrittenPayload: {
+        clips?: Array<{ index?: number; voiceoverPl?: string; onScreenText?: string }>;
       };
-    } catch {
-      throw new Error('Regeneracja krótszego scenariusza zwróciła niekompletny JSON. Spróbuj ponownie.');
+      try {
+        rewrittenPayload = JSON.parse(compactRawText || '{}') as {
+          clips?: Array<{ index?: number; voiceoverPl?: string; onScreenText?: string }>;
+        };
+      } catch {
+        throw new Error('Regeneracja krótszego scenariusza zwróciła niekompletny JSON. Spróbuj ponownie.');
+      }
+
+      if (
+        !Array.isArray(rewrittenPayload.clips) ||
+        rewrittenPayload.clips.length < (requestedSceneCount ?? Math.min(3, parsed.clips.length))
+      ) {
+        throw new Error('Regeneracja krótszego scenariusza nie zachowała wymaganej liczby scen. Spróbuj ponownie.');
+      }
+
+      parsed = {
+        ...parsed,
+        clips: parsed.clips.map((orig, idx) => {
+          const match =
+            rewrittenPayload.clips!.find((c) => c.index === (orig.index ?? idx + 1)) ??
+            rewrittenPayload.clips![idx];
+          const nextVo = String(match?.voiceoverPl || orig.voiceoverPl || '').trim();
+          const nextOnScreen = String(match?.onScreenText || orig.onScreenText || '').trim();
+          return {
+            ...orig,
+            voiceoverPl: nextVo,
+            onScreenText: nextOnScreen,
+          };
+        }),
+      };
+    };
+
+    await runSemanticRewritePass('semantic short-script rewrite', '38–45', 340);
+    let compactWordCount = countVoiceoverWords(parsed);
+    let compactCharCount = countVoiceoverChars(parsed);
+
+    if (compactWordCount > semanticMaxAcceptableWords || compactCharCount > 380) {
+      console.warn(
+        `[Script QA] Po 1. przejściu scenariusz ma ${compactWordCount} słów (${compactCharCount} znaków) — uruchamiam szybką korektę docelową.`,
+      );
+      await runSemanticRewritePass('semantic tight pass-2', '35–42', 315);
+      compactWordCount = countVoiceoverWords(parsed);
+      compactCharCount = countVoiceoverChars(parsed);
     }
 
-    const compactWordCount = countVoiceoverWords(parsed);
-    if (compactWordCount > semanticVoiceoverTargetWords) {
+    if (compactWordCount > semanticMaxAcceptableWords) {
       throw new Error(
-        `QA_BLOCKED: Regeneracja scenariusza nadal ma ${compactWordCount} słów zamiast maksymalnie ${semanticVoiceoverTargetWords}. Nie skrócono tekstu mechanicznie. Spróbuj ponownie.`,
+        `QA_BLOCKED: Regeneracja scenariusza nadal ma ${compactWordCount} słów zamiast maksymalnie ${semanticMaxAcceptableWords}. Nie skrócono tekstu mechanicznie. Spróbuj ponownie.`,
       );
     }
-    console.info(`[Script QA] Regeneracja zakończona: ${compactWordCount} słów lektora.`);
+    console.info(`[Script QA] Regeneracja zakończona: ${compactWordCount} słów (${compactCharCount} znaków) lektora.`);
   }
   if (!parsed || !Array.isArray(parsed.clips) || parsed.clips.length < (requestedSceneCount ?? 3)) {
     throw new Error(

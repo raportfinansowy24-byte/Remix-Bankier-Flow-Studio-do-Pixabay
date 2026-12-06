@@ -255,15 +255,15 @@ function buildSceneEmotionStyle(params: {
   let roleArc = '';
   switch (params.role) {
     case 'hook':
-      roleArc = `${formulaHint} Scene 1 HOOK: slightly higher energy, intriguing rising inflection, and crisp vocal punch on the opening surprise or number to capture attention in 1 second—stay grounded and warm, never theatrical or screaming. Pause briefly at the end.`;
+      roleArc = `${formulaHint} Scene 1 HOOK: slightly higher energy, intriguing rising inflection, and crisp vocal punch on the opening surprise or number to capture attention in 1 second—stay grounded and warm, never theatrical or screaming.`;
       break;
     case 'proof':
       roleArc =
-        'PROOF scene: grounded, reassuring expert authority with warm conviction, highlighting real savings, rates, or wallet impact clearly. Pause briefly at the end.';
+        'PROOF scene: grounded, reassuring expert authority with warm conviction, highlighting real savings, rates, or wallet impact clearly.';
       break;
     case 'context':
       roleArc =
-        'CONTEXT scene: conversational, insightful Polish expert pacing with natural emphasis on why this matters for everyday household budgets. Pause briefly at the end.';
+        'CONTEXT scene: conversational, insightful Polish expert pacing with natural emphasis on why this matters for everyday household budgets.';
       break;
     case 'payoff_cta':
       roleArc =
@@ -272,11 +272,11 @@ function buildSceneEmotionStyle(params: {
     case 'fact':
     default:
       roleArc =
-        'FACT scene: warm, credible Polish financial expert clarity—lean vocally into percentages, amounts, and dates with natural conversational melody (never monotone). Pause briefly at the end.';
+        'FACT scene: warm, credible Polish financial expert clarity—lean vocally into percentages, amounts, and dates with natural conversational melody (never monotone).';
       break;
   }
 
-  return `${basePersona} ${formatHint} ${roleArc} Keep consistent speaker voice identity across all scenes and leave a clean brief pause between paragraphs.`;
+  return `${basePersona} ${formatHint} ${roleArc} Brisk, tight YouTube Shorts pacing with crisp transitions—keep flow lively and continuous without long pauses.`;
 }
 
 function ensureSentenceEnd(text: string): string {
@@ -394,7 +394,7 @@ export async function generatePolishTtsForScript(params: {
       videoFormat: params.videoFormat,
       hookFormula: params.hookFormula,
     });
-    const textWithBreak = idx < nonEmptyClips.length - 1 ? `${c.text}\n\n` : c.text;
+    const textWithBreak = idx < nonEmptyClips.length - 1 ? `${c.text}\n` : c.text;
     return {
       ...c,
       resolvedRole,
@@ -403,7 +403,7 @@ export async function generatePolishTtsForScript(params: {
     };
   });
 
-  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n\n');
+  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
   const voiceoverWordCount = combinedScriptText.trim().split(/\s+/).filter(Boolean).length;
   const maxVoiceoverWords = 64;
   if (voiceoverWordCount > maxVoiceoverWords) {
@@ -417,7 +417,7 @@ export async function generatePolishTtsForScript(params: {
         ? params.videoFormat
         : 'edukacja_rozrywka'
     ]
-  } Deliver a natural Polish emotional arc across paragraphs: start paragraph 1 with intriguing energetic hook emphasis, move through middle paragraphs with warm credible financial-expert clarity and emphasis on figures, and end the final paragraph with reassuring encouraging CTA warmth. Leave a brief clean pause between paragraphs.`;
+  } Deliver a brisk, energetic YouTube Shorts read under 22 seconds total with a natural Polish emotional arc: intriguing energetic hook first, crisp credible financial-expert clarity on figures in the middle, and reassuring CTA warmth at the end. Keep flow lively without long pauses between lines.`;
 
   let result: { data: Buffer; failoverNotice?: FailoverNotice } | undefined;
   let ttsProvider: GeneratedTtsResult['ttsProvider'] = undefined;
@@ -455,12 +455,35 @@ export async function generatePolishTtsForScript(params: {
     result = await runWithGeminiFailover(
       `Generowanie emocjonalnego lektora PL One-Take (Gemini Flash TTS ${voice})`,
       async (ai) => {
-        const ttsParts = sceneArcEntries.map((entry) => ({
-          text: entry.textWithBreak,
-          speechMetadata: {
-            style: entry.style,
-          },
-        }));
+        const ttsParts =
+          sceneArcEntries.length >= 3
+            ? [
+                {
+                  text: `${sceneArcEntries[0].text} `,
+                  speechMetadata: { style: sceneArcEntries[0].style },
+                },
+                {
+                  text: `${sceneArcEntries
+                    .slice(1, -1)
+                    .map((e) => e.text)
+                    .join(' ')} `,
+                  speechMetadata: {
+                    style: `${VOICE_STYLE_HINTS[voice]} Fast-paced YouTube Shorts middle read: keep momentum brisk, continuous, and crisp across all sentences with zero long pauses.`,
+                  },
+                },
+                {
+                  text: sceneArcEntries[sceneArcEntries.length - 1].text,
+                  speechMetadata: {
+                    style: sceneArcEntries[sceneArcEntries.length - 1].style,
+                  },
+                },
+              ]
+            : sceneArcEntries.map((entry) => ({
+                text: entry.textWithBreak,
+                speechMetadata: {
+                  style: entry.style,
+                },
+              }));
 
         const response = await ai.models.generateContent({
           model: 'gemini-3.8-flash-tts',
@@ -545,14 +568,14 @@ export async function generatePolishTtsForScript(params: {
   const fullPath = path.join(jobDir, fullFilename);
   fs.writeFileSync(rawPath, result.data);
 
-  // Normalize loudness to consistent broadcast level without clipping
+  // Normalize loudness and compact bloated inter-scene pauses (>0.16s) without changing natural voice speed
   try {
     await execFileAsync('ffmpeg', [
       '-y',
       '-i',
       rawPath,
       '-af',
-      'loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000',
+      'silenceremove=start_periods=1:start_duration=0.04:start_threshold=-36dB:stop_periods=-1:stop_duration=0.16:stop_threshold=-34dB,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000',
       fullPath,
     ]);
   } catch {
@@ -561,11 +584,12 @@ export async function generatePolishTtsForScript(params: {
     fs.rmSync(rawPath, { force: true });
   }
 
-  let fullProbe = await probeMediaFile(fullPath);
-  const maxVoiceoverDurationSec = 28;
+  const fullProbe = await probeMediaFile(fullPath);
+  // Keep natural voiceover pacing; cap raw audio at 26.0s so body + transitions + 1.45s EndCard fit safely inside 28s
+  const maxVoiceoverDurationSec = 26;
   if (fullProbe.durationSec > maxVoiceoverDurationSec) {
     throw new Error(
-      `QA_BLOCKED: Audio lektora ma ${fullProbe.durationSec.toFixed(1)} s, a maksymalny limit wynosi ${maxVoiceoverDurationSec} s. Scenariusz wymaga regeneracji — lektor nie będzie przyspieszany.`,
+      `QA_BLOCKED: Audio lektora ma ${fullProbe.durationSec.toFixed(1)} s, a maksymalny bezpieczny limit dla Shorta z kartą końcową wynosi ${maxVoiceoverDurationSec} s. Scenariusz wymaga regeneracji — lektor nie będzie przyspieszany.`,
     );
   }
   const totalDur = fullProbe.durationSec > 0 ? fullProbe.durationSec : 18;
@@ -1579,21 +1603,58 @@ export async function renderFinalShortVideo(params: {
     });
   }
 
-  let rawBodyDur = clipPreps[0]?.baseSegDur ?? 0;
-  for (let i = 1; i < clipPreps.length; i++) {
-    const safeTrans = Math.min(
-      0.12,
-      Math.max(0.06, Math.min(rawBodyDur, clipPreps[i].baseSegDur) * 0.22),
-    );
-    rawBodyDur = Math.max(0.1, rawBodyDur - safeTrans) + clipPreps[i].baseSegDur;
-  }
+  const calcJoinedBodyDur = (preps: ClipAudioPrep[]): number => {
+    let dur = preps[0]?.baseSegDur ?? 0;
+    for (let i = 1; i < preps.length; i++) {
+      const safeTrans = Math.min(
+        0.12,
+        Math.max(0.06, Math.min(dur, preps[i].baseSegDur) * 0.22),
+      );
+      dur = Math.max(0.1, dur - safeTrans) + preps[i].baseSegDur;
+    }
+    return dur;
+  };
+
+  let rawBodyDur = calcJoinedBodyDur(clipPreps);
 
   const minEndCardReserve = hasEndCard ? 1.45 : 0;
   const maxBodyCap = MAX_SHORT_DURATION_SEC - 0.28 - minEndCardReserve;
+  let audioTempo = 1.0;
+
   if (rawBodyDur > maxBodyCap && usedVoiceover) {
-    throw new Error(
-      `QA_BLOCKED: Montaż z lektorem wymaga ${rawBodyDur.toFixed(1)} s, ale dostępne jest maksymalnie ${maxBodyCap.toFixed(1)} s. Lektor nie będzie przyspieszany — wygeneruj krótszy scenariusz.`,
-    );
+    // Step 1: Compress inter-scene pre-roll / tail silence pads before touching audio speed
+    for (let idx = 0; idx < clipPreps.length; idx++) {
+      const prep = clipPreps[idx];
+      if (!prep.ttsPath) continue;
+      prep.preRollMs = idx > 0 ? 45 : 0;
+      prep.tailPadSec = 0.08;
+      const preRollSec = prep.preRollMs / 1000;
+      prep.baseSegDur =
+        prep.trimmedTtsDur > 0
+          ? Math.max(1.5, preRollSec + prep.trimmedTtsDur + prep.tailPadSec)
+          : prep.baseSegDur;
+    }
+    rawBodyDur = calcJoinedBodyDur(clipPreps);
+  }
+
+  if (rawBodyDur > maxBodyCap && usedVoiceover) {
+    const totalSpokenRaw = clipPreps.reduce((sum, p) => sum + p.trimmedTtsDur, 0);
+    const fixedOverhead = Math.max(0, rawBodyDur - totalSpokenRaw);
+    const availableSpokenBudget = Math.max(6.0, maxBodyCap - fixedOverhead);
+    const neededTempo = totalSpokenRaw > availableSpokenBudget ? totalSpokenRaw / availableSpokenBudget : 1.0;
+    const maxImperceptibleTempo = 1.08;
+
+    if (neededTempo > maxImperceptibleTempo) {
+      throw new Error(
+        `QA_BLOCKED: Montaż z lektorem wymaga ${rawBodyDur.toFixed(1)} s przy limicie ${maxBodyCap.toFixed(1)} s (wymagałoby przyspieszenia ${neededTempo.toFixed(2)}x powyżej bezpiecznego progu ${maxImperceptibleTempo}x). Wygeneruj krótszy scenariusz.`,
+      );
+    }
+    if (neededTempo > 1.0) {
+      audioTempo = Math.min(maxImperceptibleTempo, neededTempo);
+      console.info(
+        `[Video QA] Delikatne wyrównanie tempa na granicy budżetu: ${audioTempo.toFixed(3)}x (${rawBodyDur.toFixed(2)}s -> <=${maxBodyCap.toFixed(2)}s).`,
+      );
+    }
   }
 
   try {
@@ -1602,7 +1663,7 @@ export async function renderFinalShortVideo(params: {
       const prep = clipPreps[idx];
       const { ttsPath, rawTtsDur, trimStartSec, trimEndSec, trimmedTtsDur, preRollMs, tailPadSec } = prep;
       const preRollSec = preRollMs / 1000;
-      const effectiveTtsDur = trimmedTtsDur;
+      const effectiveTtsDur = audioTempo > 1.01 ? trimmedTtsDur / audioTempo : trimmedTtsDur;
       const normOutPath = path.join(jobDir, `norm-clip-${clip.index}-${stamp}.mp4`);
       tempFilesToClean.push(normOutPath);
 
@@ -1611,7 +1672,8 @@ export async function renderFinalShortVideo(params: {
       const atrimAudioPart = needsTrim
         ? `atrim=start=${trimStartSec.toFixed(3)}:end=${trimEndSec.toFixed(3)},asetpts=PTS-STARTPTS,`
         : '';
-      const tempoAudioPart = '';
+      const tempoAudioPart =
+        audioTempo > 1.01 ? `atempo=${audioTempo.toFixed(4)},asetpts=PTS-STARTPTS,` : '';
       const delayChain = preRollMs > 0 ? `adelay=${preRollMs}|${preRollMs},` : '';
 
       if (clip.sourceType === 'uploaded_video') {
@@ -1739,7 +1801,9 @@ export async function renderFinalShortVideo(params: {
         const defaultDur = clip.targetDurationSec ?? clip.fallbackDurationSec ?? 3.5;
         const targetDur =
           effectiveTtsDur > 0
-            ? Math.max(defaultDur, preRollSec + effectiveTtsDur + tailPadSec)
+            ? audioTempo > 1.01
+              ? Math.max(1.6, preRollSec + effectiveTtsDur + tailPadSec)
+              : Math.max(defaultDur, preRollSec + effectiveTtsDur + tailPadSec)
             : defaultDur;
         const totalFrames = Math.max(30, Math.round(targetDur * 30));
 

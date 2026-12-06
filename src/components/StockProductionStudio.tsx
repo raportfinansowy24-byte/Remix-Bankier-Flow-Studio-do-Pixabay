@@ -306,25 +306,42 @@ export function StockProductionStudio({
 
       {/* One-Take Polish Voiceover Bar */}
       <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-          <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-          <span className="font-semibold text-slate-900 dark:text-slate-100">
-            Lektor PL One-Take
-          </span>
-          {ttsState.result && (
-            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {ttsState.result.voice} · {ttsState.result.totalDurationSec}s
+        <div className="flex flex-col gap-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span className="font-semibold text-slate-900 dark:text-slate-100">
+              Lektor PL One-Take
             </span>
-          )}
-          {ttsState.result?.ttsProvider && (
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              · {ttsState.result.ttsProvider === 'elevenlabs' ? 'ElevenLabs' : ttsState.result.ttsProvider === 'gemini-lite' ? 'Gemini Lite' : 'Gemini'}
-            </span>
-          )}
-          {ttsState.isStale && (
-            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
-              · Tekst zmieniony — odśwież lektora
-            </span>
+            {ttsState.result && (
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {ttsState.result.voice} · {ttsState.result.totalDurationSec}s
+              </span>
+            )}
+            {ttsState.result?.ttsProvider && (
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                ·{' '}
+                {ttsState.result.ttsProvider === 'elevenlabs'
+                  ? 'ElevenLabs'
+                  : ttsState.result.ttsProvider === 'gemini-lite'
+                  ? 'Gemini Lite'
+                  : 'Gemini'}
+              </span>
+            )}
+            {ttsState.isStale && (
+              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                · Tekst zmieniony — odśwież lektora
+              </span>
+            )}
+          </div>
+          {ttsState.result?.ttsFallbackNotice && (
+            <div
+              className="text-[11px] text-amber-700 dark:text-amber-400/90 leading-snug"
+              title={ttsState.result.ttsFallbackNotice}
+            >
+              Przełączono z ElevenLabs na{' '}
+              {ttsState.result.ttsProvider === 'gemini-lite' ? 'Gemini Lite' : 'Gemini'}:{' '}
+              {ttsState.result.ttsFallbackNotice}
+            </div>
           )}
         </div>
 
