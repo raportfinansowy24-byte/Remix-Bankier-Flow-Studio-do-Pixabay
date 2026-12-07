@@ -1935,9 +1935,9 @@ export async function renderFinalShortVideo(params: {
         endCardDurationSec = Number(
           Math.min(3.5, Math.max(2.2, MIN_SHORT_DURATION_SEC + 0.2 - (estimatedBodyDur - 0.18))).toFixed(2),
         );
-      } else if (approxWithDefault > MAX_SHORT_DURATION_SEC) {
+      } else if (approxWithDefault > MAX_SHORT_DURATION_SEC - 0.15) {
         endCardDurationSec = Number(
-          Math.max(1.2, MAX_SHORT_DURATION_SEC - 0.2 - (estimatedBodyDur - 0.18)).toFixed(2),
+          Math.max(1.2, MAX_SHORT_DURATION_SEC - 0.35 - (estimatedBodyDur - 0.18)).toFixed(2),
         );
       }
     }
@@ -1956,25 +1956,7 @@ export async function renderFinalShortVideo(params: {
       }
     }
 
-    const allSegmentPaths = [
-      ...normalizedSegments.map((s) => s.filePath),
-      ...(endCardFilePath ? [endCardFilePath] : []),
-    ];
-    const allSegmentDurations = [
-      ...normalizedSegments.map((s) => s.durationSec),
-      ...(endCardFilePath ? [endCardActualDur] : []),
-    ];
-
-    const finalFilename = `short-916-${stamp}.mp4`;
-    const finalPath = path.join(jobDir, finalFilename);
-
-    const concatArgs: string[] = ['-y'];
-    for (const file of allSegmentPaths) {
-      concatArgs.push('-i', file);
-    }
-
-    const filterParts: string[] = [];
-    const segmentTimings: Array<{
+    interface SegmentTiming {
       clipIndex: number;
       startSec: number;
       endSec: number;
@@ -1982,81 +1964,195 @@ export async function renderFinalShortVideo(params: {
       speechEndSec: number;
       karaokeText: string;
       headlineText?: string;
-    }> = [];
-
-    let vLabel = '[0:v]';
-    let aLabel = '[0:a]';
-    let accumDur = allSegmentDurations[0];
-
-    segmentTimings.push({
-      clipIndex: normalizedSegments[0].clipIndex,
-      startSec: 0,
-      endSec: allSegmentDurations[0],
-      speechStartSec: normalizedSegments[0].speechOffsetStart,
-      speechEndSec: normalizedSegments[0].speechOffsetEnd,
-      karaokeText: normalizedSegments[0].karaokeText,
-      headlineText: normalizedSegments[0].headlineText,
-    });
-
-    let endCardWindow: { startSec: number; endSec: number; ctaDomainText: string } | undefined;
-
-    for (let i = 1; i < allSegmentPaths.length; i++) {
-      const isCtaSeg = Boolean(endCardFilePath && i === allSegmentPaths.length - 1);
-      const transDur = isCtaSeg ? 0.20 : editingProfile === 'dynamic_finance_short' ? 0.10 : 0.12;
-      const safeTrans = Math.min(
-        transDur,
-        Math.max(0.06, Math.min(accumDur, allSegmentDurations[i]) * 0.22),
-      );
-      const offset = Math.max(0.1, accumDur - safeTrans);
-      const transType = isCtaSeg
-        ? 'fade'
-        : editingProfile === 'dynamic_finance_short'
-        ? i % 3 === 1
-          ? 'smoothleft'
-          : i % 3 === 2
-          ? 'smoothright'
-          : 'fade'
-        : i % 2 === 1
-        ? 'smoothleft'
-        : 'fade';
-      const nextV = `[vx${i}]`;
-      const nextA = `[ax${i}]`;
-
-      filterParts.push(
-        `${vLabel}[${i}:v]xfade=transition=${transType}:duration=${safeTrans.toFixed(
-          3,
-        )}:offset=${offset.toFixed(3)}${nextV}`,
-      );
-      filterParts.push(
-        `${aLabel}[${i}:a]acrossfade=d=${safeTrans.toFixed(3)}:c1=tri:c2=tri${nextA}`,
-      );
-
-      vLabel = nextV;
-      aLabel = nextA;
-
-      if (isCtaSeg) {
-        endCardWindow = {
-          startSec: offset + safeTrans * 0.4,
-          endSec: offset + allSegmentDurations[i],
-          ctaDomainText,
-        };
-      } else {
-        const seg = normalizedSegments[i];
-        segmentTimings.push({
-          clipIndex: seg.clipIndex,
-          startSec: offset,
-          endSec: offset + seg.durationSec,
-          speechStartSec: offset + seg.speechOffsetStart,
-          speechEndSec: offset + seg.speechOffsetEnd,
-          karaokeText: seg.karaokeText,
-          headlineText: seg.headlineText,
-        });
-      }
-
-      accumDur = offset + allSegmentDurations[i];
     }
 
-    // Generate and overlay dark gradient vignette before burning captions
+    interface TreeNode {
+      filePath: string;
+      durationSec: number;
+      isCta: boolean;
+      timings: SegmentTiming[];
+      endCardWindow?: { startSec: number; endSec: number; ctaDomainText: string };
+    }
+
+    let nodes: TreeNode[] = normalizedSegments.map((seg) => ({
+      filePath: seg.filePath,
+      durationSec: seg.durationSec,
+      isCta: false,
+      timings: [
+        {
+          clipIndex: seg.clipIndex,
+          startSec: 0,
+          endSec: seg.durationSec,
+          speechStartSec: seg.speechOffsetStart,
+          speechEndSec: seg.speechOffsetEnd,
+          karaokeText: seg.karaokeText,
+          headlineText: seg.headlineText,
+        },
+      ],
+    }));
+
+    if (endCardFilePath) {
+      nodes.push({
+        filePath: endCardFilePath,
+        durationSec: endCardActualDur,
+        isCta: true,
+        timings: [],
+      });
+    }
+
+    // Memory-safe pairwise xfade tree (opens max 2 video decoders per FFmpeg call -> ~195 MB RSS vs >1 GB)
+    let mergeRound = 0;
+    let transitionCounter = 0;
+    while (nodes.length > 1) {
+      mergeRound += 1;
+      const nextNodes: TreeNode[] = [];
+      for (let idx = 0; idx < nodes.length; idx += 2) {
+        if (idx + 1 >= nodes.length) {
+          nextNodes.push(nodes[idx]);
+          continue;
+        }
+        const left = nodes[idx];
+        const right = nodes[idx + 1];
+        transitionCounter += 1;
+        const isCtaMerge = right.isCta;
+        const rawTransDur = isCtaMerge
+          ? 0.2
+          : editingProfile === 'dynamic_finance_short'
+          ? 0.1
+          : 0.12;
+        const safeTrans = Math.min(
+          rawTransDur,
+          Math.max(0.06, Math.min(left.durationSec, right.durationSec) * 0.22),
+        );
+        const offset = Math.max(0.1, left.durationSec - safeTrans);
+        const transType = isCtaMerge
+          ? 'fade'
+          : editingProfile === 'dynamic_finance_short'
+          ? transitionCounter % 3 === 1
+            ? 'smoothleft'
+            : transitionCounter % 3 === 2
+            ? 'smoothright'
+            : 'fade'
+          : transitionCounter % 2 === 1
+          ? 'smoothleft'
+          : 'fade';
+
+        const mergedPath = path.join(
+          jobDir,
+          `merge-r${mergeRound}-${idx}-${stamp}.mp4`,
+        );
+        tempFilesToClean.push(mergedPath);
+
+        const pairFilter = [
+          `[0:v][1:v]xfade=transition=${transType}:duration=${safeTrans.toFixed(3)}:offset=${offset.toFixed(3)}[vout]`,
+          `[0:a][1:a]acrossfade=d=${safeTrans.toFixed(3)}:c1=tri:c2=tri[aout]`,
+        ].join(';');
+
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-i',
+            left.filePath,
+            '-i',
+            right.filePath,
+            '-filter_complex',
+            pairFilter,
+            '-map',
+            '[vout]',
+            '-map',
+            '[aout]',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            '16',
+            '-threads',
+            '1',
+            '-filter_threads',
+            '1',
+            '-filter_complex_threads',
+            '1',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            mergedPath,
+          ],
+          { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 },
+        );
+
+        const mergedProbe = await probeMediaFile(mergedPath);
+        const mergedDur =
+          mergedProbe.videoDurationSec > 0
+            ? mergedProbe.videoDurationSec
+            : mergedProbe.durationSec > 0
+            ? mergedProbe.durationSec
+            : offset + right.durationSec;
+
+        const shiftedRightTimings = right.timings.map((t) => ({
+          ...t,
+          startSec: offset + t.startSec,
+          endSec: offset + t.endSec,
+          speechStartSec: offset + t.speechStartSec,
+          speechEndSec: offset + t.speechEndSec,
+        }));
+
+        const nextEndCardWindow = isCtaMerge
+          ? {
+              startSec: offset + safeTrans * 0.4,
+              endSec: Math.max(offset + right.durationSec, mergedDur),
+              ctaDomainText,
+            }
+          : right.endCardWindow
+          ? {
+              ...right.endCardWindow,
+              startSec: offset + right.endCardWindow.startSec,
+              endSec: offset + right.endCardWindow.endSec,
+            }
+          : left.endCardWindow;
+
+        nextNodes.push({
+          filePath: mergedPath,
+          durationSec: mergedDur,
+          isCta: left.isCta || right.isCta,
+          timings: [...left.timings, ...shiftedRightTimings],
+          ...(nextEndCardWindow ? { endCardWindow: nextEndCardWindow } : {}),
+        });
+      }
+      nodes = nextNodes;
+    }
+
+    const masterNode = nodes[0];
+    const segmentTimings = masterNode.timings;
+    const endCardWindow = masterNode.endCardWindow;
+    const masterProbe = await probeMediaFile(masterNode.filePath);
+    const accumDur =
+      masterProbe.videoDurationSec > 0 && masterProbe.audioDurationSec > 0
+        ? Math.min(masterProbe.videoDurationSec, masterProbe.audioDurationSec)
+        : masterNode.durationSec;
+
+    const finalFilename = `short-916-${stamp}.mp4`;
+    const finalPath = path.join(jobDir, finalFilename);
+
+    // Single-input final composite pass for vignette + ASS subtitles (~165 MB peak RSS)
+    const compositeArgs: string[] = [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i',
+      masterNode.filePath,
+    ];
+    const compositeFilters: string[] = [];
+    let compVLabel = '[0:v]';
+
     if (params.burnCaptions) {
       const vignettePath = path.join(jobDir, `vignette-${stamp}.png`);
       tempFilesToClean.push(vignettePath);
@@ -2064,15 +2160,14 @@ export async function renderFinalShortVideo(params: {
         vignettePath,
         captionMode === 'headline_plus_karaoke',
       );
-      const vigInputIndex = allSegmentPaths.length;
-      concatArgs.push('-i', vignettePath);
+      compositeArgs.push('-i', vignettePath);
       const overlayEnable = endCardWindow
         ? `:enable='lt(t,${endCardWindow.startSec.toFixed(3)})'`
         : '';
-      filterParts.push(
-        `${vLabel}[${vigInputIndex}:v]overlay=0:0${overlayEnable}[vvig]`,
+      compositeFilters.push(
+        `${compVLabel}[1:v]overlay=0:0${overlayEnable}[vvig]`,
       );
-      vLabel = '[vvig]';
+      compVLabel = '[vvig]';
     }
 
     if (params.burnCaptions || endCardWindow) {
@@ -2086,52 +2181,51 @@ export async function renderFinalShortVideo(params: {
       fs.writeFileSync(assPath, assContent, 'utf-8');
       const safeAssPath = assPath.replace(/\\/g, '/').replace(/:/g, '\\:');
       const safeFontsDir = FONTS_DIR.replace(/\\/g, '/').replace(/:/g, '\\:');
-      filterParts.push(
-        `${vLabel}ass='${safeAssPath}':fontsdir='${safeFontsDir}'[vsub]`,
+      compositeFilters.push(
+        `${compVLabel}ass='${safeAssPath}':fontsdir='${safeFontsDir}'[vsub]`,
       );
-      vLabel = '[vsub]';
+      compVLabel = '[vsub]';
     }
 
-    const hasFilterGraph = filterParts.length > 0;
-    if (hasFilterGraph) {
-      filterParts.push(
-        `${aLabel}atrim=0:${accumDur.toFixed(3)},asetpts=PTS-STARTPTS[afinal]`,
+    if (compositeFilters.length > 0) {
+      compositeArgs.push(
+        '-filter_complex',
+        compositeFilters.join(';'),
+        '-map',
+        compVLabel,
+        '-map',
+        '0:a',
+        '-t',
+        accumDur.toFixed(3),
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '19',
+        '-threads',
+        '1',
+        '-filter_threads',
+        '1',
+        '-filter_complex_threads',
+        '1',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-movflags',
+        '+faststart',
+        finalPath,
       );
-      aLabel = '[afinal]';
-      concatArgs.push('-filter_complex', filterParts.join(';'));
+      await execFileAsync('ffmpeg', compositeArgs, {
+        timeout: 180_000,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+    } else {
+      fs.copyFileSync(masterNode.filePath, finalPath);
     }
-
-    concatArgs.push(
-      '-map',
-      hasFilterGraph ? vLabel : '0:v',
-      '-map',
-      hasFilterGraph ? aLabel : '0:a',
-      '-t',
-      accumDur.toFixed(3),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-crf',
-      '19',
-      '-threads',
-      '1',
-      '-filter_threads',
-      '1',
-      '-filter_complex_threads',
-      '1',
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-      '-movflags',
-      '+faststart',
-      finalPath,
-    );
-
-    await execFileAsync('ffmpeg', concatArgs, { timeout: 180_000 });
 
     const finalProbe = await probeMediaFile(finalPath);
     const stat = fs.statSync(finalPath);
