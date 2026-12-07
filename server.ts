@@ -392,6 +392,7 @@ async function bootstrap() {
         voice?: GeminiTtsVoice;
         videoFormat?: VideoFormat;
         hookFormula?: HookFormula;
+        forceRegenerate?: boolean;
         clips?: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
       };
 
@@ -429,6 +430,7 @@ async function bootstrap() {
         voice: body.voice ?? 'Charon',
         videoFormat: body.videoFormat,
         hookFormula: body.hookFormula,
+        forceRegenerate: Boolean(body.forceRegenerate),
         clips,
       });
       res.json(result);
@@ -895,6 +897,18 @@ async function bootstrap() {
   const server = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get(/^\/workbox-[a-zA-Z0-9_-]+\.js$/, (req, res, next) => {
+      const filename = path.basename(req.path);
+      const candidate = path.join(__dirname, 'dev-dist', filename);
+      if (fs.existsSync(candidate)) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(candidate);
+        return;
+      }
+      next();
+    });
+
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

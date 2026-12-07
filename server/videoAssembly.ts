@@ -356,11 +356,137 @@ async function getAudioMaxVolumeDb(filePath: string): Promise<number> {
   }
 }
 
+const TTS_META_FILENAME = 'tts-meta.json';
+const ttsGenerationInFlight = new Map<string, Promise<GeneratedTtsResult>>();
+
+interface StoredTtsMeta {
+  signature: string;
+  voice: GeminiTtsVoice;
+  createdAt: string;
+  result: GeneratedTtsResult;
+}
+
+function normalizeTtsClipsInput(
+  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>,
+): Array<{ clipIndex: number; text: string; role?: StockSceneRole }> {
+  return [...clips]
+    .sort((a, b) => a.clipIndex - b.clipIndex)
+    .map((c) => ({
+      clipIndex: c.clipIndex,
+      role: c.role,
+      text: ensureSentenceEnd(String(c.text || '')),
+    }))
+    .filter((c) => c.text.length > 0);
+}
+
+function computeTtsSignature(
+  voice: GeminiTtsVoice,
+  clips: Array<{ clipIndex: number; text: string }>,
+): string {
+  const payload = JSON.stringify({
+    voice,
+    clips: clips.map((c) => ({
+      clipIndex: c.clipIndex,
+      text: c.text.replace(/\s+/g, ' ').trim(),
+    })),
+  });
+  return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24);
+}
+
+function isNonEmptyJobFile(jobDir: string, filename?: string | null): boolean {
+  if (!filename) return false;
+  const full = path.join(jobDir, path.basename(filename));
+  try {
+    return fs.existsSync(full) && fs.statSync(full).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function readValidCachedTtsResult(
+  jobDir: string,
+  expectedSignature?: string,
+): GeneratedTtsResult | null {
+  const metaPath = path.join(jobDir, TTS_META_FILENAME);
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StoredTtsMeta;
+    if (!parsed?.result?.fullAudioUrl) return null;
+    if (expectedSignature && parsed.signature !== expectedSignature) {
+      return null;
+    }
+    const fullFilename = path.basename(parsed.result.fullAudioUrl.split('?')[0]);
+    if (!isNonEmptyJobFile(jobDir, fullFilename)) {
+      return null;
+    }
+    const clips = Array.isArray(parsed.result.clips) ? parsed.result.clips : [];
+    if (clips.length === 0) return null;
+    for (const clip of clips) {
+      if (!isNonEmptyJobFile(jobDir, clip.filename)) {
+        return null;
+      }
+    }
+    return parsed.result;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedTtsResult(
+  jobDir: string,
+  signature: string,
+  voice: GeminiTtsVoice,
+  result: GeneratedTtsResult,
+): void {
+  try {
+    const meta: StoredTtsMeta = {
+      signature,
+      voice,
+      createdAt: new Date().toISOString(),
+      result,
+    };
+    fs.writeFileSync(
+      path.join(jobDir, TTS_META_FILENAME),
+      JSON.stringify(meta, null, 2),
+      'utf-8',
+    );
+  } catch {
+    // Non-fatal metadata write error
+  }
+}
+
+function resolveFallbackTtsClipFilename(jobId: string, clipIndex: number): string | null {
+  const jobDir = path.join(ASSEMBLY_DATA_DIR, jobId);
+  if (!fs.existsSync(jobDir)) return null;
+  const cached = readValidCachedTtsResult(jobDir);
+  const cachedMatch = cached?.clips.find((c) => c.clipIndex === clipIndex);
+  if (cachedMatch && isNonEmptyJobFile(jobDir, cachedMatch.filename)) {
+    return cachedMatch.filename;
+  }
+  const prefix = `tts-clip-${clipIndex}-`;
+  const candidates = fs
+    .readdirSync(jobDir)
+    .filter((name) => name.startsWith(prefix) && name.endsWith('.wav'))
+    .map((name) => {
+      const full = path.join(jobDir, name);
+      try {
+        const st = fs.statSync(full);
+        return { name, mtimeMs: st.mtimeMs, size: st.size };
+      } catch {
+        return { name, mtimeMs: 0, size: 0 };
+      }
+    })
+    .filter((item) => item.size > 0)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0]?.name || null;
+}
+
 export async function generatePolishTtsForScript(params: {
   jobId?: string;
   voice?: GeminiTtsVoice;
   videoFormat?: VideoFormat;
   hookFormula?: HookFormula;
+  forceRegenerate?: boolean;
   clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
 }): Promise<GeneratedTtsResult> {
   cleanupExpiredAssemblyJobs();
@@ -372,18 +498,62 @@ export async function generatePolishTtsForScript(params: {
       ? params.voice
       : 'Charon';
 
-  const nonEmptyClips = [...params.clips]
-    .sort((a, b) => a.clipIndex - b.clipIndex)
-    .map((c) => ({
-      clipIndex: c.clipIndex,
-      role: c.role,
-      text: ensureSentenceEnd(String(c.text || '')),
-    }))
-    .filter((c) => c.text.length > 0);
+  const nonEmptyClips = normalizeTtsClipsInput(params.clips);
 
   if (nonEmptyClips.length === 0) {
     throw new Error('Brak tekstu lektora do wygenerowania mowy.');
   }
+
+  const signature = computeTtsSignature(voice, nonEmptyClips);
+  if (!params.forceRegenerate) {
+    const cached = readValidCachedTtsResult(jobDir, signature);
+    if (cached) {
+      console.info(
+        `[TTS] Ponownie użyto już nagranego lektora z dysku (jobId=${jobId}, clips=${cached.clips.length}, duration=${cached.totalDurationSec}s).`,
+      );
+      return cached;
+    }
+    const inFlightKey = `${jobId}:${signature}`;
+    const existingPromise = ttsGenerationInFlight.get(inFlightKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+    const runPromise = runGeneratePolishTtsForScriptInternal({
+      jobId,
+      jobDir,
+      voice,
+      signature,
+      videoFormat: params.videoFormat,
+      hookFormula: params.hookFormula,
+      nonEmptyClips,
+    }).finally(() => {
+      ttsGenerationInFlight.delete(inFlightKey);
+    });
+    ttsGenerationInFlight.set(inFlightKey, runPromise);
+    return runPromise;
+  }
+
+  return runGeneratePolishTtsForScriptInternal({
+    jobId,
+    jobDir,
+    voice,
+    signature,
+    videoFormat: params.videoFormat,
+    hookFormula: params.hookFormula,
+    nonEmptyClips,
+  });
+}
+
+async function runGeneratePolishTtsForScriptInternal(params: {
+  jobId: string;
+  jobDir: string;
+  voice: GeminiTtsVoice;
+  signature: string;
+  videoFormat?: VideoFormat;
+  hookFormula?: HookFormula;
+  nonEmptyClips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
+}): Promise<GeneratedTtsResult> {
+  const { jobId, jobDir, voice, signature, nonEmptyClips } = params;
 
   // Single-pass One-Take prompt with per-scene emotional arc (hook -> warm expert facts -> inviting CTA)
   const sceneArcEntries = nonEmptyClips.map((c, idx) => {
@@ -609,7 +779,7 @@ export async function generatePolishTtsForScript(params: {
       text: nonEmptyClips[0].text,
     });
 
-    return {
+    const singleResult: GeneratedTtsResult = {
       jobId,
       voice,
       clips: generatedClips,
@@ -621,6 +791,8 @@ export async function generatePolishTtsForScript(params: {
       ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
       ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
     };
+    writeCachedTtsResult(jobDir, signature, voice, singleResult);
+    return singleResult;
   }
 
   // Detect natural silence gaps in the One-Take recording to slice cleanly between scenes
@@ -702,7 +874,7 @@ export async function generatePolishTtsForScript(params: {
     });
   }
 
-  return {
+  const finalResult: GeneratedTtsResult = {
     jobId,
     voice,
     clips: generatedClips,
@@ -714,6 +886,8 @@ export async function generatePolishTtsForScript(params: {
     ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
+  writeCachedTtsResult(jobDir, signature, voice, finalResult);
+  return finalResult;
 }
 
 interface KaraokeWordToken {
@@ -1486,7 +1660,18 @@ export async function renderFinalShortVideo(params: {
       ? params.captionMode
       : 'karaoke_voiceover';
 
-  const hasAnyResolvableAudioInput = orderedClips.some((clip) => {
+  const normalizedClipsWithAudio: RenderClipSpec[] = orderedClips.map((clip) => {
+    const resolvedExplicit = clip.ttsFilename
+      ? resolveJobFilePath(jobId, clip.ttsFilename)
+      : null;
+    if (resolvedExplicit) {
+      return clip;
+    }
+    const fallbackFilename = resolveFallbackTtsClipFilename(jobId, clip.index);
+    return fallbackFilename ? { ...clip, ttsFilename: fallbackFilename } : clip;
+  });
+
+  const hasAnyResolvableAudioInput = normalizedClipsWithAudio.some((clip) => {
     if (clip.keepOriginalAudio) return true;
     if (!clip.ttsFilename) return false;
     return Boolean(resolveJobFilePath(jobId, clip.ttsFilename));
@@ -1497,6 +1682,8 @@ export async function renderFinalShortVideo(params: {
       'QA_BLOCKED: Brak ścieżki audio lektora PL (TTS). Montaż został zablokowany, aby nie utworzyć niemego pliku MP4.',
     );
   }
+
+  orderedClips.splice(0, orderedClips.length, ...normalizedClipsWithAudio);
 
   const preQa = evaluatePreRenderQa({ clips: orderedClips });
   if (preQa.status === 'blocked' || (params.strictQa && preQa.status !== 'pass')) {
@@ -2316,6 +2503,7 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
   assembledVideo: AssembledVideoResult | null;
   ttsFullAudioUrl: string | null;
   ttsDurationSec: number;
+  ttsResult: GeneratedTtsResult | null;
   hasStockScenes: boolean;
   renderStatus: RenderJobStatus | null;
 }> {
@@ -2329,6 +2517,7 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
       assembledVideo: null,
       ttsFullAudioUrl: null,
       ttsDurationSec: 0,
+      ttsResult: null,
       hasStockScenes: false,
       renderStatus: null,
     };
@@ -2385,25 +2574,76 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
     }
   }
 
-  let ttsFullAudioUrl: string | null = null;
-  let ttsDurationSec = 0;
-  const ttsCandidates = entries
-    .filter((name) => /^tts-full-.*\.wav$/i.test(name))
-    .map((name) => {
-      const full = path.join(jobDir, name);
-      const st = fs.statSync(full);
-      return { name, full, mtimeMs: st.mtimeMs, size: st.size };
-    })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let ttsResult: GeneratedTtsResult | null = readValidCachedTtsResult(jobDir);
+  let ttsFullAudioUrl: string | null = ttsResult?.fullAudioUrl || null;
+  let ttsDurationSec = ttsResult?.totalDurationSec || 0;
 
-  const latestTts = ttsCandidates[0];
-  if (latestTts && latestTts.size > 0) {
-    ttsFullAudioUrl = `/api/assembly/files/${jobId}/${latestTts.name}`;
-    try {
-      const probe = await probeMediaFile(latestTts.full);
-      ttsDurationSec = probe.audioDurationSec || probe.durationSec || 0;
-    } catch {
-      ttsDurationSec = 0;
+  if (!ttsResult) {
+    const ttsCandidates = entries
+      .filter((name) => /^tts-full-.*\.wav$/i.test(name))
+      .map((name) => {
+        const full = path.join(jobDir, name);
+        const st = fs.statSync(full);
+        return { name, full, mtimeMs: st.mtimeMs, size: st.size };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    const latestTts = ttsCandidates[0];
+    if (latestTts && latestTts.size > 0) {
+      ttsFullAudioUrl = `/api/assembly/files/${jobId}/${latestTts.name}`;
+      try {
+        const probe = await probeMediaFile(latestTts.full);
+        ttsDurationSec = probe.audioDurationSec || probe.durationSec || 0;
+      } catch {
+        ttsDurationSec = 0;
+      }
+
+      const stampMatch = latestTts.name.match(/^tts-full-(\d+)\.wav$/i);
+      const stampSuffix = stampMatch?.[1];
+      const clipFiles = entries
+        .filter((name) => {
+          const m = name.match(/^tts-clip-(\d+)-(\d+)\.wav$/i);
+          if (!m) return false;
+          return stampSuffix ? m[2] === stampSuffix : true;
+        })
+        .map((name) => {
+          const m = name.match(/^tts-clip-(\d+)-(\d+)\.wav$/i)!;
+          return {
+            clipIndex: Number(m[1]),
+            filename: name,
+            full: path.join(jobDir, name),
+          };
+        })
+        .filter((c) => isNonEmptyJobFile(jobDir, c.filename))
+        .sort((a, b) => a.clipIndex - b.clipIndex);
+
+      if (clipFiles.length > 0) {
+        const recoveredClips: GeneratedTtsClipAudio[] = [];
+        for (const c of clipFiles) {
+          let dur = 2.5;
+          try {
+            const cProbe = await probeMediaFile(c.full);
+            dur = cProbe.audioDurationSec || cProbe.durationSec || dur;
+          } catch {
+            // keep default duration estimate
+          }
+          recoveredClips.push({
+            clipIndex: c.clipIndex,
+            filename: c.filename,
+            audioUrl: `/api/assembly/files/${jobId}/${c.filename}`,
+            durationSec: dur,
+            text: '',
+          });
+        }
+        ttsResult = {
+          jobId,
+          voice: 'Charon',
+          clips: recoveredClips,
+          fullAudioUrl: ttsFullAudioUrl,
+          totalDurationSec: ttsDurationSec,
+          isOneTake: true,
+        };
+      }
     }
   }
 
@@ -2413,6 +2653,7 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
     assembledVideo,
     ttsFullAudioUrl,
     ttsDurationSec,
+    ttsResult,
     hasStockScenes,
     renderStatus,
   };

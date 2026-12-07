@@ -313,6 +313,7 @@ function StudioApp() {
           assembledVideo?: AssembledVideoResult | null;
           ttsFullAudioUrl?: string | null;
           ttsDurationSec?: number;
+          ttsResult?: GeneratedTtsResult | null;
         };
         if (cancelled) return;
 
@@ -346,18 +347,33 @@ function StudioApp() {
           );
         }
 
-        if (data.ttsFullAudioUrl && !activeEntry.ttsResult) {
-          const recoveredTts: GeneratedTtsResult = {
-            jobId,
-            voice: 'Charon',
-            clips: [],
-            fullAudioUrl: data.ttsFullAudioUrl,
-            totalDurationSec:
-              data.ttsDurationSec || activeEntry.script.totalDurationSec || 20,
-            isOneTake: true,
-          };
+        const recoveredTts: GeneratedTtsResult | null =
+          data.ttsResult && data.ttsResult.fullAudioUrl
+            ? data.ttsResult
+            : data.ttsFullAudioUrl
+            ? {
+                jobId,
+                voice: 'Charon',
+                clips: [],
+                fullAudioUrl: data.ttsFullAudioUrl,
+                totalDurationSec:
+                  data.ttsDurationSec || activeEntry.script.totalDurationSec || 20,
+                isOneTake: true,
+              }
+            : null;
+
+        const needsTtsHydration =
+          Boolean(recoveredTts) &&
+          (!activeEntry.ttsResult ||
+            (activeEntry.ttsResult.clips.length === 0 && (recoveredTts?.clips.length || 0) > 0));
+
+        if (recoveredTts && needsTtsHydration) {
           setTtsStateByEntry((prev) => {
-            if (prev[entryId]?.result?.fullAudioUrl === recoveredTts.fullAudioUrl) {
+            const current = prev[entryId]?.result;
+            if (
+              current?.fullAudioUrl === recoveredTts.fullAudioUrl &&
+              (current.clips.length > 0 || recoveredTts.clips.length === 0)
+            ) {
               return prev;
             }
             return {
@@ -366,11 +382,16 @@ function StudioApp() {
             };
           });
           setScriptHistory((prev) =>
-            prev.map((item) =>
-              item.id === entryId && !item.ttsResult
-                ? { ...item, ttsResult: recoveredTts }
-                : item,
-            ),
+            prev.map((item) => {
+              if (item.id !== entryId) return item;
+              if (
+                item.ttsResult?.fullAudioUrl === recoveredTts.fullAudioUrl &&
+                (item.ttsResult.clips.length > 0 || recoveredTts.clips.length === 0)
+              ) {
+                return item;
+              }
+              return { ...item, stockJobId: jobId, ttsResult: recoveredTts };
+            }),
           );
         }
       } catch {
@@ -771,13 +792,27 @@ function StudioApp() {
     entryId: string,
     targetScript: GeneratedScript,
     explicitJobId?: string,
+    options?: { forceRegenerate?: boolean },
   ): Promise<GeneratedTtsResult | null> => {
+    const forceRegenerate = Boolean(options?.forceRegenerate);
     const existingPromise = ttsInFlightRef.current[entryId];
-    if (existingPromise) {
+    if (existingPromise && !forceRegenerate) {
       return existingPromise;
     }
 
-    const jobId = explicitJobId || getJobIdForEntry(entryId);
+    const currentState = ttsStateByEntry[entryId];
+    const historyEntry = scriptHistory.find((item) => item.id === entryId);
+    const cachedClientTts = currentState?.result ?? historyEntry?.ttsResult ?? null;
+    if (
+      !forceRegenerate &&
+      !currentState?.isStale &&
+      cachedClientTts?.fullAudioUrl &&
+      cachedClientTts.clips.length > 0
+    ) {
+      return cachedClientTts;
+    }
+
+    const jobId = explicitJobId || cachedClientTts?.jobId || getJobIdForEntry(entryId);
 
     setTtsStateByEntry((prev) => ({
       ...prev,
@@ -798,6 +833,7 @@ function StudioApp() {
             voice: 'Charon',
             videoFormat: targetScript.hookAnalysis?.formatUsed,
             hookFormula: targetScript.hookAnalysis?.formulaUsed,
+            forceRegenerate,
             clips: targetScript.clips.map((c) => ({
               clipIndex: c.index,
               text: c.voiceoverPl,
@@ -834,7 +870,7 @@ function StudioApp() {
           ...prev,
           [entryId]: {
             ...(prev[entryId] ?? {}),
-            status: 'error',
+            status: prev[entryId]?.result?.fullAudioUrl ? 'ready' : 'error',
             error:
               err instanceof Error
                 ? err.message
@@ -1067,6 +1103,44 @@ function StudioApp() {
         },
       }));
       return null;
+    }
+  };
+
+  const handleAssembleActiveEntry = async () => {
+    if (!activeEntry) return;
+    const jobId =
+      activeTtsState.result?.jobId ||
+      activeEntry.stockJobId ||
+      getJobIdForEntry(activeEntry.id);
+
+    let ttsRes: GeneratedTtsResult | null =
+      !activeTtsState.isStale &&
+      activeTtsState.result?.fullAudioUrl &&
+      activeTtsState.result.clips.length > 0
+        ? activeTtsState.result
+        : null;
+
+    if (!ttsRes) {
+      ttsRes = await generateTtsForEntry(
+        activeEntry.id,
+        activeEntry.script,
+        jobId,
+        { forceRegenerate: false },
+      );
+    }
+
+    const stockClips =
+      activeStockState.clips.length > 0
+        ? activeStockState.clips
+        : (await matchStockForEntry(activeEntry.id, activeEntry.script)) ?? [];
+
+    if (stockClips.length > 0) {
+      await assembleShortVideoForEntry(
+        activeEntry.id,
+        activeEntry.script,
+        ttsRes,
+        stockClips,
+      );
     }
   };
 
@@ -1798,35 +1872,11 @@ function StudioApp() {
                 activeEntry.id,
                 activeEntry.script,
                 activeTtsState.result?.jobId || getJobIdForEntry(activeEntry.id),
+                { forceRegenerate: Boolean(activeTtsState.result?.fullAudioUrl) },
               );
             }}
             onAssembleVideo={() => {
-              if (!activeEntry) return;
-              void (async () => {
-                let ttsRes =
-                  activeTtsState.status === 'ready' && !activeTtsState.isStale
-                    ? activeTtsState.result ?? null
-                    : null;
-                if (!ttsRes) {
-                  ttsRes = await generateTtsForEntry(
-                    activeEntry.id,
-                    activeEntry.script,
-                    activeTtsState.result?.jobId || getJobIdForEntry(activeEntry.id),
-                  );
-                }
-                const stockClips =
-                  activeStockState.clips.length > 0
-                    ? activeStockState.clips
-                    : (await matchStockForEntry(activeEntry.id, activeEntry.script)) ?? [];
-                if (stockClips.length > 0) {
-                  await assembleShortVideoForEntry(
-                    activeEntry.id,
-                    activeEntry.script,
-                    ttsRes,
-                    stockClips,
-                  );
-                }
-              })();
+              void handleAssembleActiveEntry();
             }}
               />
             </Suspense>
@@ -1857,32 +1907,7 @@ function StudioApp() {
               ttsStatus={activeTtsState.status}
               stockStatus={activeStockState.status}
               onAssembleVideo={() => {
-                if (!activeEntry) return;
-                void (async () => {
-                  let ttsRes =
-                    activeTtsState.status === 'ready' && !activeTtsState.isStale
-                      ? activeTtsState.result ?? null
-                      : null;
-                  if (!ttsRes) {
-                    ttsRes = await generateTtsForEntry(
-                      activeEntry.id,
-                      activeEntry.script,
-                      activeTtsState.result?.jobId || getJobIdForEntry(activeEntry.id),
-                    );
-                  }
-                  const stockClips =
-                    activeStockState.clips.length > 0
-                      ? activeStockState.clips
-                      : (await matchStockForEntry(activeEntry.id, activeEntry.script)) ?? [];
-                  if (stockClips.length > 0) {
-                    await assembleShortVideoForEntry(
-                      activeEntry.id,
-                      activeEntry.script,
-                      ttsRes,
-                      stockClips,
-                    );
-                  }
-                })();
+                void handleAssembleActiveEntry();
               }}
               matchedStockClips={activeStockState.clips}
             />
