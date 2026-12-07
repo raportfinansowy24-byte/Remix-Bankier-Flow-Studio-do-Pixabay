@@ -913,6 +913,10 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
       : req.sceneCountMode === '6-8'
       ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
       : 'DOKŁADNIE 8 dynamicznych scen (tryb standardowy; fallback do starszego zakresu tylko po ręcznym wyborze trybu 4–5 lub 6–8).';
+  const evidenceDirective =
+    req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
+      ? 'W standardowych 8 scenach co najmniej dwie sceny typu "proof" muszą pokazać konkretny dowód liczbowy z NEWSU lub sekcji FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH: kwotę, zmianę procentową, stopę albo porównanie. W onScreenText można użyć krótkich cyfr, ale nie wymyślaj żadnej liczby, jeśli nie wynika ze źródła; gdy źródło nie podaje liczby, użyj jakościowego faktu zamiast sztucznego social proof.'
+      : 'Dowody liczbowe muszą wynikać wyłącznie z materiału źródłowego lub zweryfikowanych faktów; nie dopisuj danych.';
 
   const extractedFactsBlock =
     Array.isArray(req.articleFacts) && req.articleFacts.length > 0
@@ -934,6 +938,7 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
   * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd lub stratę. Maksymalnie 4–6 słów mówionych, onScreenText ≤8 słów, bez wstępu typu "dzisiaj opowiem".
   * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań!
+  * Dowód i wiarygodność: ${evidenceDirective}
   * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie).
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę).
   * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta — po 4–5 słów na sceny 2..7, telegraficzne zwięzłe zdania bez zbędnych przymiotników).

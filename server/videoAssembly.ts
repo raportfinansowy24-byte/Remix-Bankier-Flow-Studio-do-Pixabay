@@ -915,6 +915,58 @@ function formatAssTime(sec: number): string {
   )}.${String(cs).padStart(2, '0')}`;
 }
 
+function createTransitionSfxTrack(params: {
+  jobDir: string;
+  stamp: number;
+  durationSec: number;
+  transitionTimes: number[];
+  tempFilesToClean: string[];
+}): string | null {
+  const sampleRate = 48_000;
+  const channels = 2;
+  const frameCount = Math.max(1, Math.ceil(params.durationSec * sampleRate));
+  const samples = Buffer.alloc(frameCount * channels * 2);
+
+  for (const transitionTime of params.transitionTimes) {
+    const start = Math.max(0, Math.floor(transitionTime * sampleRate));
+    const length = Math.min(Math.floor(0.13 * sampleRate), frameCount - start);
+    for (let i = 0; i < length; i++) {
+      const t = i / sampleRate;
+      const envelope = Math.exp(-24 * t);
+      const whoosh = Math.sin(2 * Math.PI * (520 + 900 * t) * t) * 0.045;
+      const click = Math.sin(2 * Math.PI * 1450 * t) * Math.exp(-70 * t) * 0.035;
+      const value = Math.max(-1, Math.min(1, (whoosh + click) * envelope));
+      for (let channel = 0; channel < channels; channel++) {
+        const offset = ((start + i) * channels + channel) * 2;
+        samples.writeInt16LE(Math.round(value * 32767), offset);
+      }
+    }
+  }
+
+  if (params.transitionTimes.length === 0) return null;
+
+  const dataSize = samples.length;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * channels * 2, 28);
+  header.writeUInt16LE(channels * 2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  const outputPath = path.join(params.jobDir, `transition-sfx-${params.stamp}.wav`);
+  fs.writeFileSync(outputPath, Buffer.concat([header, samples]));
+  params.tempFilesToClean.push(outputPath);
+  return outputPath;
+}
+
 function escapeAssText(text: string): string {
   return text.replace(/\{/g, '(').replace(/\}/g, ')');
 }
@@ -1202,8 +1254,8 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: SceneHeadline,Anton,60,&H0064E8FF,&H0064E8FF,&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
-Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,440,1
-Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,64,64,440,1
+Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,560,1
+Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,64,64,560,1
 Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
 Style: EndCardGlow,Anton,90,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,64,64,0,1
 Style: EndCardDomain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,64,64,0,1
@@ -1581,9 +1633,9 @@ async function splitNormalizedSegmentIntoBeats(params: {
   durationSec: number;
 }): Promise<string[]> {
   const { inputPath, jobDir, clipIndex, stamp, durationSec } = params;
-  if (durationSec <= 3.05) return [inputPath];
+  if (durationSec <= 2.75) return [inputPath];
 
-  const beatCount = Math.max(2, Math.round(durationSec / 2.6));
+  const beatCount = Math.max(2, Math.round(durationSec / 2.45));
   const beatDuration = durationSec / beatCount;
   const outputPattern = path.join(jobDir, `dynamic-beat-${clipIndex}-${stamp}-%02d.mp4`);
   await execFileAsync(
@@ -1882,8 +1934,11 @@ export async function renderFinalShortVideo(params: {
 
         const args: string[] = ['-y'];
         const filters: string[] = [];
+        const punchScale = clip.index % 2 === 0 ? 1.06 : 1.035;
+        const punchWidth = Math.round(1080 * punchScale);
+        const punchHeight = Math.round(1920 * punchScale);
         const videoFilterSteps: string[] = [
-          'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1',
+          `scale=${punchWidth}:${punchHeight}:force_original_aspect_ratio=increase,crop=1080:1920:x='(in_w-out_w)/2+18*sin(2*PI*t/${targetDur.toFixed(3)})':y='(in_h-out_h)/2+12*cos(2*PI*t/${targetDur.toFixed(3)})',fps=30,setsar=1`,
         ];
 
         if (baseDur >= targetDur) {
@@ -2327,6 +2382,16 @@ export async function renderFinalShortVideo(params: {
 
     const finalFilename = `short-916-${stamp}.mp4`;
     const finalPath = path.join(jobDir, finalFilename);
+    const transitionSfxPath = createTransitionSfxTrack({
+      jobDir,
+      stamp,
+      durationSec: accumDur,
+      transitionTimes: segmentTimings
+        .slice(1)
+        .map((timing) => timing.startSec)
+        .filter((time) => time > 0.08 && time < accumDur - 0.2),
+      tempFilesToClean,
+    });
 
     // Single-input final composite pass for vignette + ASS subtitles (~165 MB peak RSS)
     const compositeArgs: string[] = [
@@ -2339,6 +2404,7 @@ export async function renderFinalShortVideo(params: {
     ];
     const compositeFilters: string[] = [];
     let compVLabel = '[0:v]';
+    let nextInputIndex = 1;
 
     if (params.burnCaptions) {
       const vignettePath = path.join(jobDir, `vignette-${stamp}.png`);
@@ -2348,11 +2414,12 @@ export async function renderFinalShortVideo(params: {
         captionMode === 'headline_plus_karaoke',
       );
       compositeArgs.push('-i', vignettePath);
+      const vignetteInputIndex = nextInputIndex++;
       const overlayEnable = endCardWindow
         ? `:enable='lt(t,${endCardWindow.startSec.toFixed(3)})'`
         : '';
       compositeFilters.push(
-        `${compVLabel}[1:v]overlay=0:0${overlayEnable}[vvig]`,
+        `${compVLabel}[${vignetteInputIndex}:v]overlay=0:0${overlayEnable}[vvig]`,
       );
       compVLabel = '[vvig]';
     }
@@ -2374,6 +2441,16 @@ export async function renderFinalShortVideo(params: {
       compVLabel = '[vsub]';
     }
 
+    let compALabel = '0:a';
+    if (transitionSfxPath) {
+      compositeArgs.push('-i', transitionSfxPath);
+      const sfxInputIndex = nextInputIndex++;
+      compositeFilters.push(
+        `[0:a][${sfxInputIndex}:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`,
+      );
+      compALabel = '[aout]';
+    }
+
     if (compositeFilters.length > 0) {
       compositeArgs.push(
         '-filter_complex',
@@ -2381,7 +2458,7 @@ export async function renderFinalShortVideo(params: {
         '-map',
         compVLabel,
         '-map',
-        '0:a',
+        compALabel,
         '-t',
         accumDur.toFixed(3),
         '-c:v',
