@@ -70,6 +70,11 @@ import {
   isManusConfigured,
   sendManusMessage,
 } from './server/manus.ts';
+import {
+  getSupabaseStatus,
+  persistPipelineRun,
+  persistShortJob,
+} from './server/supabase.ts';
 import type {
   GeminiTtsVoice,
   GeneratedScript,
@@ -89,6 +94,10 @@ async function bootstrap() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'bankier-flow-studio' });
+  });
+
+  app.get('/api/supabase/status', async (_req, res) => {
+    res.json(await getSupabaseStatus());
   });
 
   app.get('/api/manus/status', (_req, res) => {
@@ -453,6 +462,26 @@ async function bootstrap() {
         ...(systemPromptDirective ? { systemPromptDirective } : {}),
       });
 
+      const pipelineRunId = `run_flow_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const resultRecord = result as GeneratedScript & Record<string, unknown>;
+      void persistPipelineRun({
+        id: pipelineRunId,
+        title: body.articleTitle.trim(),
+        articleUrl: body.articleUrl?.trim(),
+        niche: body.articleCategory,
+        hookText: typeof resultRecord.hook === 'string'
+          ? resultRecord.hook
+          : typeof resultRecord.hookText === 'string'
+          ? resultRecord.hookText
+          : result.clips?.[0]?.voiceoverPl || body.articleTitle.trim(),
+        ctaText: typeof resultRecord.ctaText === 'string' ? resultRecord.ctaText : undefined,
+        selectedHookVariant: typeof resultRecord.hookFormula === 'string' ? resultRecord.hookFormula : undefined,
+        facts: effectiveFacts,
+        plan: result,
+        qualityGate: { source: 'bankier.pl', comparator: Boolean(comparatorContext) },
+        architecture: result.clips || [],
+      }).catch((error) => console.warn('[Supabase] Nie zapisano przebiegu Flow:', error));
+
       if (result.matchedOffer) {
         recordAffiliateLinkEvent({
           offerId: result.matchedOffer.offerId,
@@ -653,12 +682,16 @@ async function bootstrap() {
         status: 'queued',
         updatedAt: new Date().toISOString(),
       });
+      void persistShortJob({ id: body.jobId, status: 'queued' })
+        .catch((error) => console.warn('[Supabase] Nie zapisano kolejki renderowania:', error));
 
       void (async () => {
         writeRenderJobStatus(body.jobId!, {
           status: 'running',
           updatedAt: new Date().toISOString(),
         });
+        void persistShortJob({ id: body.jobId!, status: 'processing' })
+          .catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
         try {
           const result = await renderFinalShortVideo({
             jobId: body.jobId!,
@@ -676,6 +709,15 @@ async function bootstrap() {
             status: 'completed',
             updatedAt: new Date().toISOString(),
           });
+          const assembledRecord = result as typeof result & Record<string, unknown>;
+          void persistShortJob({
+            id: body.jobId!,
+            status: 'completed',
+            outputUrl: typeof assembledRecord.outputUrl === 'string' ? assembledRecord.outputUrl : undefined,
+            outputFilename: typeof assembledRecord.filename === 'string' ? assembledRecord.filename : undefined,
+            durationSeconds: typeof assembledRecord.durationSeconds === 'number' ? assembledRecord.durationSeconds : undefined,
+            fileSizeBytes: typeof assembledRecord.fileSizeBytes === 'number' ? assembledRecord.fileSizeBytes : undefined,
+          }).catch((error) => console.warn('[Supabase] Nie zapisano zakończenia renderowania:', error));
           return result;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Nieznany błąd montażu 9:16.';
@@ -684,6 +726,8 @@ async function bootstrap() {
             error: msg,
             updatedAt: new Date().toISOString(),
           });
+          void persistShortJob({ id: body.jobId!, status: 'failed', error: msg })
+            .catch((error) => console.warn('[Supabase] Nie zapisano błędu renderowania:', error));
         }
       })();
 
