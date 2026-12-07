@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { Clapperboard, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
+import { Bot, Clapperboard, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
 import {
   type AffiliateOffer,
   type AssembledVideoResult,
@@ -32,6 +32,11 @@ const OfferCatalogModal = lazy(() =>
 );
 const LiveVoiceDrawer = lazy(() =>
   import('./components/LiveVoiceDrawer.tsx').then(({ LiveVoiceDrawer: Drawer }) => ({
+    default: Drawer,
+  })),
+);
+const ManusAssistantDrawer = lazy(() =>
+  import('./components/ManusAssistantDrawer.tsx').then(({ ManusAssistantDrawer: Drawer }) => ({
     default: Drawer,
   })),
 );
@@ -236,6 +241,7 @@ function StudioApp() {
   );
 
   const [liveOpen, setLiveOpen] = useState(false);
+  const [manusOpen, setManusOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'news' | 'studio' | 'preview'>('studio');
   const [quotaRefreshTrigger, setQuotaRefreshTrigger] = useState(0);
   const [assembledVideosByEntry, setAssembledVideosByEntry] = useState<
@@ -1721,6 +1727,14 @@ function StudioApp() {
               <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               Asystent Live
             </button>
+            <button
+              type="button"
+              onClick={() => setManusOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2 py-1 text-emerald-700 transition-colors hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+            >
+              <Bot className="h-3.5 w-3.5 shrink-0" />
+              Asystent Manus
+            </button>
           </nav>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -2048,6 +2062,10 @@ function StudioApp() {
           activeNews={activeNews}
           script={script}
         />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <ManusAssistantDrawer open={manusOpen} onClose={() => setManusOpen(false)} />
       </Suspense>
     </div>
   );
