@@ -45,6 +45,7 @@ import {
   toggleOfferEnabled,
 } from './server/offers.ts';
 import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
+import { getComparatorContext, getComparatorStatus } from './server/comparator.ts';
 import {
   autoMatchAndDownloadStockForScript,
   createStockBundleZip,
@@ -145,6 +146,23 @@ async function bootstrap() {
 
   app.get('/api/quota-status', (_req, res) => {
     res.json(getGeminiQuotaStatus());
+  });
+
+  app.get('/api/comparator/status', async (_req, res) => {
+    res.json(await getComparatorStatus());
+  });
+
+  app.get('/api/comparator/context', async (req, res) => {
+    const title = String(req.query.title || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Brak parametru title.' });
+      return;
+    }
+    res.json(await getComparatorContext(
+      title,
+      String(req.query.summary || '').trim(),
+      String(req.query.category || '').trim(),
+    ));
   });
 
   app.get('/api/news', async (req, res) => {
@@ -407,6 +425,18 @@ async function bootstrap() {
         return;
       }
 
+      const comparatorContext = await getComparatorContext(
+        body.articleTitle.trim(),
+        effectiveText,
+        body.articleCategory,
+      );
+      const userDirective = typeof body.systemPromptDirective === 'string'
+        ? body.systemPromptDirective.trim().slice(0, 1200)
+        : '';
+      const systemPromptDirective = [userDirective, comparatorContext.systemPromptDirective]
+        .filter(Boolean)
+        .join('\n\n');
+
       const result = await transformNewsToScript({
         articleTitle: body.articleTitle.trim(),
         articleText: effectiveText,
@@ -420,9 +450,7 @@ async function bootstrap() {
         lockedOfferId: body.lockedOfferId,
         useSearchGrounding: body.useSearchGrounding ?? true,
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
-        ...(typeof body.systemPromptDirective === 'string' && body.systemPromptDirective.trim()
-          ? { systemPromptDirective: body.systemPromptDirective.trim().slice(0, 1200) }
-          : {}),
+        ...(systemPromptDirective ? { systemPromptDirective } : {}),
       });
 
       if (result.matchedOffer) {
@@ -433,7 +461,16 @@ async function bootstrap() {
         });
       }
 
-      res.json(result);
+      res.json({
+        ...result,
+        conversionContext: {
+          comparatorBaseUrl: comparatorContext.comparatorBaseUrl,
+          landingPath: comparatorContext.landingPath,
+          sourceTag: comparatorContext.sourceTag,
+          recommendedCategory: comparatorContext.recommendedCategory,
+          articleTitle: comparatorContext.articleTitle,
+        },
+      });
     } catch (err) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({

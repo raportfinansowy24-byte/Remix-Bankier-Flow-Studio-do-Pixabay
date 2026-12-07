@@ -129,6 +129,27 @@ function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
+function buildConversionLandingUrl(script: GeneratedScript): string | null {
+  const context = script.conversionContext;
+  if (!context?.comparatorBaseUrl || !context.landingPath) return null;
+  const campaign =
+    context.articleTitle
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 42) || 'bankier-news';
+  const url = new URL(
+    `${context.comparatorBaseUrl.replace(/\/$/, '')}${context.landingPath}`,
+  );
+  url.searchParams.set('source', 'shorts');
+  url.searchParams.set('campaign', campaign);
+  url.searchParams.set('variant', 'standard');
+  url.searchParams.set('platform', 'shorts');
+  return url.toString();
+}
+
 function formatEntryDate(iso: string): string {
   try {
     return new Intl.DateTimeFormat('pl-PL', {
@@ -1882,6 +1903,30 @@ export function ScriptWorkbench({
                   {copiedKey === 'offer-url' ? 'Skopiowano link' : 'Kopiuj link oferty'}
                 </button>
               </div>
+            </div>
+          )}
+
+          {script.conversionContext && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 rounded-2xl p-5 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+                Ścieżka Short → kalkulator
+              </div>
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                Dla tego tematu rekomendowana jest ścieżka{' '}
+                <strong>{script.conversionContext.landingPath}</strong>. Link zachowuje kampanię, wariant i platformę do późniejszego trackingu.
+              </p>
+              {buildConversionLandingUrl(script) && (
+                <a
+                  href={buildConversionLandingUrl(script) ?? undefined}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:underline break-all"
+                >
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  {buildConversionLandingUrl(script)}
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              )}
             </div>
           )}
 

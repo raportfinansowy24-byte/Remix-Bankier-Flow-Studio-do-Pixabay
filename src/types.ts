@@ -300,6 +300,13 @@ export interface GeneratedScript {
   groundingSources: GroundingSource[];
   groundedFactsSummary: string;
   failoverNotice?: FailoverNotice;
+  conversionContext?: {
+    comparatorBaseUrl: string;
+    landingPath: string;
+    sourceTag: string;
+    recommendedCategory: string;
+    articleTitle: string;
+  };
 }
 
 export interface VisualAsset {
