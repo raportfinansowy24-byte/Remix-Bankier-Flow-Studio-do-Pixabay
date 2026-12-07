@@ -138,6 +138,7 @@ export interface StockSceneClip {
   onScreenText: string;
   voiceoverPl: string;
   estimatedSpeechSec: number;
+  sourceLabel?: string;
 }
 
 export interface MatchedStockVideoClip {
@@ -258,6 +259,7 @@ export interface AutomationPack12 {
 
 export interface GeneratedScript {
   scriptTitle: string;
+  sourceLabel: string;
   totalDurationSec: number;
   hookAnalysis: {
     formulaUsed: Exclude<HookFormula, 'auto'>;

@@ -1033,6 +1033,10 @@ function StudioApp() {
           targetDurationSec: fallbackDur,
           onScreenText: clip.onScreenText,
           voiceoverPl: clip.voiceoverPl,
+          sourceLabel:
+            clip.role === 'fact' || clip.role === 'proof' || clip.role === 'context'
+              ? clip.sourceLabel || targetScript.sourceLabel
+              : undefined,
           ttsFilename: ttsSeg?.filename,
           keepOriginalAudio: false,
         };

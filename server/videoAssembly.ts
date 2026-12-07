@@ -1128,6 +1128,7 @@ function buildAssSubtitlesContent(params: {
     speechEndSec: number;
     karaokeText: string;
     headlineText?: string;
+    sourceLabel?: string;
   }>;
   burnCaptions: boolean;
   endCard?: {
@@ -1155,6 +1156,13 @@ function buildAssSubtitlesContent(params: {
             `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(540,315)\\fs${fontSize}\\fad(90,70)}${wrappedHeadline}`,
           );
         }
+      }
+
+      if (item.sourceLabel && item.startSec < hardCapEnd) {
+        const sourceText = escapeAssText(item.sourceLabel.toLocaleUpperCase('pl-PL'));
+        events.push(
+          `Dialogue: 2,${formatAssTime(item.startSec)},${formatAssTime(hardCapEnd)},SourceLabel,,0,0,0,,{\\an5\\pos(540,145)\\fad(120,90)}${sourceText}`,
+        );
       }
 
       const tokens = tokenizeForKaraoke(item.karaokeText);
@@ -1254,6 +1262,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: SceneHeadline,Anton,60,&H0064E8FF,&H0064E8FF,&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
+Style: SourceLabel,Anton,34,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,48,48,0,1
 Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,560,1
 Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,64,64,560,1
 Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
@@ -1606,6 +1615,7 @@ export interface RenderClipSpec {
   sourceStartOffsetSec?: number;
   onScreenText: string;
   voiceoverPl?: string;
+  sourceLabel?: string;
   ttsFilename?: string;
   keepOriginalAudio: boolean;
 }
@@ -1756,6 +1766,7 @@ export async function renderFinalShortVideo(params: {
     speechOffsetEnd: number;
     karaokeText: string;
     headlineText?: string;
+    sourceLabel?: string;
   }> = [];
 
   let usedVoiceover = false;
@@ -2156,6 +2167,7 @@ export async function renderFinalShortVideo(params: {
           speechOffsetEnd: Math.max(0.25, beatDur - 0.06),
           karaokeText: beatTexts[beatIdx] || resolvedKaraokeText,
           headlineText: beatIdx === 0 ? resolvedHeadlineText || undefined : undefined,
+          sourceLabel: beatIdx === 0 ? clip.sourceLabel || undefined : undefined,
         });
       }
     }
@@ -2170,16 +2182,16 @@ export async function renderFinalShortVideo(params: {
       estimatedBodyDur = Math.max(0.1, estimatedBodyDur - safeTrans) + normalizedSegments[i].durationSec;
     }
 
-    let endCardDurationSec = 2.2;
+    let endCardDurationSec = 1.75;
     if (hasEndCard) {
       const approxWithDefault = estimatedBodyDur - 0.18 + endCardDurationSec;
       if (approxWithDefault < MIN_SHORT_DURATION_SEC) {
         endCardDurationSec = Number(
-          Math.min(3.5, Math.max(2.2, MIN_SHORT_DURATION_SEC + 0.2 - (estimatedBodyDur - 0.18))).toFixed(2),
+          Math.min(3.2, Math.max(1.75, MIN_SHORT_DURATION_SEC + 0.2 - (estimatedBodyDur - 0.18))).toFixed(2),
         );
       } else if (approxWithDefault > MAX_SHORT_DURATION_SEC - 0.15) {
         endCardDurationSec = Number(
-          Math.max(1.2, MAX_SHORT_DURATION_SEC - 0.35 - (estimatedBodyDur - 0.18)).toFixed(2),
+          Math.max(1.35, MAX_SHORT_DURATION_SEC - 0.35 - (estimatedBodyDur - 0.18)).toFixed(2),
         );
       }
     }
@@ -2206,6 +2218,7 @@ export async function renderFinalShortVideo(params: {
       speechEndSec: number;
       karaokeText: string;
       headlineText?: string;
+      sourceLabel?: string;
     }
 
     interface TreeNode {
@@ -2229,6 +2242,7 @@ export async function renderFinalShortVideo(params: {
           speechEndSec: seg.speechOffsetEnd,
           karaokeText: seg.karaokeText,
           headlineText: seg.headlineText,
+          sourceLabel: seg.sourceLabel,
         },
       ],
     }));
@@ -2389,7 +2403,8 @@ export async function renderFinalShortVideo(params: {
       transitionTimes: segmentTimings
         .slice(1)
         .map((timing) => timing.startSec)
-        .filter((time) => time > 0.08 && time < accumDur - 0.2),
+        .filter((time) => time > 0.08 && time < accumDur - 0.2)
+        .concat(endCardWindow ? [endCardWindow.startSec] : []),
       tempFilesToClean,
     });
 

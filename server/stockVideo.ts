@@ -451,6 +451,10 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'tiktok ui',
   'instagram app',
   'american flag',
+  'dollar',
+  'dollars',
+  'us dollar',
+  'dollar bill',
   'usa flag',
   'us flag',
   'school bus',
@@ -526,10 +530,17 @@ function isCandidateVisuallyBlocked(
   const isMiningMismatch = /beach|holiday|kitchen|cooking|home insurance|house insurance|insurance policy/.test(
     haystack,
   );
+  const isRetirementPropertyVisual =
+    /house keys|home keys|apartment keys|real estate|property|house|mortgage|home purchase|nieruchom/.test(
+      haystack,
+    );
+  const isDollarVisual = /\bdollar\b|dollars|usd|american money|us currency/.test(haystack);
 
   if (mentionsPln && !explicitlyEuroTopic && isEuroVisual) return true;
   if (mentionsMiningOrRetirement && isHomeInsuranceVisual) return true;
   if (mentionsMiningOrRetirement && isMiningMismatch) return true;
+  if (mentionsMiningOrRetirement && isRetirementPropertyVisual) return true;
+  if (!/usd|dolar|dollar|ameryk|usa/.test(contextLower) && isDollarVisual) return true;
   return false;
 }
 

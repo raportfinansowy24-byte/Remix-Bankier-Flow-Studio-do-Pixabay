@@ -799,7 +799,11 @@ WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativ
   * "stockSearchQueries.broad": 2 bezpieczne słowa ratunkowe po angielsku mocno osadzone w finansach (np. "finance money", "banking office", "real estate").
   * "stockSearchQueries.polishQuery": 2–3 słowa po polsku pod parametr locale=pl-PL w Pexels (np. "liczenie pieniędzy gotówka", "podpis umowy biurko", "oszczędzanie monety").
 - RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć INNE zapytania i inne plany zdjęciowe (zmieniaj rytm: zbliżenie detalu -> ujęcie osoby/emocji -> nowoczesne biuro/miasto -> dokument/karty/gotówka -> końcowe ujęcie pod CTA), aby wyszukiwarka nie pobrała identycznych ujęć do dwóch scen!
-- "negativeExclusions": zawsze podaj 3–4 wykluczenia pod konkretny temat sceny ORAZ obowiązkowo uwzględnij blokady: "obcy interfejs aplikacji lub angielski tekst na ekranie telefonu", "flagi USA i amerykańskie znaki", "sceny religijne lub niespójne z finansami", "znaki wodne".`;
+	- "negativeExclusions": zawsze podaj 3–4 wykluczenia pod konkretny temat sceny ORAZ obowiązkowo uwzględnij blokady: "obcy interfejs aplikacji lub angielski tekst na ekranie telefonu", "flagi USA i amerykańskie znaki", "sceny religijne lub niespójne z finansami", "znaki wodne".
+- ŹRÓDŁO FAKTÓW: News pochodzi z Bankier.pl. Wszystkie liczby i fakty merytoryczne muszą pochodzić wyłącznie z tytułu, treści, articleFacts albo zweryfikowanego Google Search. Nie dopisuj liczb, prognoz ani „dowodów społecznych”.
+- KONTEKST POLSKI: Jeśli temat dotyczy Polski, ZUS, emerytur, rent, składek lub złotych, nie używaj słowa „dollars”, dolarów ani wizualiów USD, amerykańskich flag, kluczy do mieszkania, domu lub nieruchomości — chyba że news wprost dotyczy mieszkań/nieruchomości albo USD. Preferuj starszą osobę, dokument świadczenia, przelew, budżet, składki i wykres demograficzny.
+- Każda scena typu fact/proof/context zawierająca liczbę musi mieć konkretne visualCriteriaPl zgodne z tezą sceny oraz negativeExclusions blokujące sprzeczne waluty i motywy. W odpowiedzi ustaw sourceLabel na "Źródło: Bankier.pl" albo, gdy wynika to z treści, "Źródło: Bankier.pl / dane ZUS".
+`;
 
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
@@ -937,9 +941,10 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Format wideo: ${req.videoFormat === 'auto' ? 'Wybierz najlepszy z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
   * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd lub stratę. Maksymalnie 4–6 słów mówionych, onScreenText ≤8 słów, bez wstępu typu "dzisiaj opowiem".
-  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań!
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań! Przy ZUS/emeryturach użyj starszej osoby, dokumentu emerytalnego, przelewu lub wykresu, nigdy kluczy/domów.
   * Dowód i wiarygodność: ${evidenceDirective}
-  * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie).
+  * Przed ostatnią sceną musi pojawić się logiczny most: najpierw „co ta wiadomość oznacza dla Twojego budżetu”, potem „sprawdź własne liczby w kalkulatorze/porównywarce”, dopiero na końcu oferta. Nie przeskakuj bezpośrednio z makrotematu do bonusu lub konta.
+  * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie), dopasowane do tematu (np. kalkulator emerytalny/budżetowy zamiast przypadkowych kont).
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę).
   * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta — po 4–5 słów na sceny 2..7, telegraficzne zwięzłe zdania bez zbędnych przymiotników).
 - KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE w odpowiedniej polskiej odmianie (np. "tysiąc pięćset złotych", "pięć i pół procenta", "raport finansowy dwadzieścia cztery kropka pl"). Zero skrótów cyfrowych ani "https://" w tekście mówionym!
@@ -992,6 +997,7 @@ Zasada dopasowania oferty i ruchu:
     type: Type.OBJECT,
     properties: {
       scriptTitle: { type: Type.STRING },
+      sourceLabel: { type: Type.STRING },
       totalDurationSec: { type: Type.NUMBER },
       hookAnalysis: {
         type: Type.OBJECT,
@@ -1101,6 +1107,7 @@ Zasada dopasowania oferty i ruchu:
             onScreenText: { type: Type.STRING },
             voiceoverPl: { type: Type.STRING },
             estimatedSpeechSec: { type: Type.NUMBER },
+            sourceLabel: { type: Type.STRING },
           },
           required: [
             'index',
@@ -1115,6 +1122,7 @@ Zasada dopasowania oferty i ruchu:
             'onScreenText',
             'voiceoverPl',
             'estimatedSpeechSec',
+            'sourceLabel',
           ],
         },
       },
@@ -1249,6 +1257,7 @@ Zasada dopasowania oferty i ruchu:
     },
     required: [
       'scriptTitle',
+      'sourceLabel',
       'totalDurationSec',
       'hookAnalysis',
       'hasMatchedOffer',
@@ -1550,6 +1559,11 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     : undefined;
 
   const sanitized = sanitizeGeneratedScriptClips((parsed.clips ?? []).slice(0, 8));
+  const sourceLabel = /\b(zus|zakład ubezpieczeń społecznych|emerytur|rent|świadczeni|składek)\b/i.test(
+    `${req.articleTitle} ${req.articleText}`,
+  )
+    ? 'Źródło: Bankier.pl / dane ZUS'
+    : 'Źródło: Bankier.pl';
   let timeCursor = 0;
   const finalClips = sanitized.clips.map((c, idx, arr) => {
     const dur = Math.max(
@@ -1564,6 +1578,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     const role = isFirst ? 'hook' : isLast ? 'payoff_cta' : c.role || 'fact';
     const hookVoiceover = isFirst ? strengthenGeneratedHookText(c.voiceoverPl) : c.voiceoverPl;
     const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 72) : c.onScreenText;
+    const isFactualScene = role === 'fact' || role === 'proof' || role === 'context';
     return {
       ...c,
       index: idx + 1,
@@ -1579,6 +1594,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         broad: 'finance',
         polishQuery: 'finanse pieniądze',
       },
+      ...(isFactualScene ? { sourceLabel } : {}),
     };
   });
 
@@ -1596,6 +1612,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
 
   return {
     scriptTitle: parsed.scriptTitle,
+    sourceLabel,
     totalDurationSec: Number(timeCursor.toFixed(1)) || parsed.totalDurationSec || 18,
     hookAnalysis: {
       ...parsed.hookAnalysis,
