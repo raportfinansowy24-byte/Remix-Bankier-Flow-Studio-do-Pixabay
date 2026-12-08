@@ -608,7 +608,17 @@ export async function runWithGeminiFailover<T>(
           callTimeoutMs,
           `${slot.envName} (${scope})`,
         );
-        preferredSlotIndex = slot.index;
+        // Advance the preferred slot after every successful request. Previously
+        // the just-used slot stayed preferred, so isolated requests could keep
+        // hitting the same key instead of distributing work across the pool.
+        const nextPool = getGeminiKeyPool().filter(
+          (candidate) => !permanentlyInvalidAuthSlots.has(candidate.index),
+        );
+        const currentPosition = nextPool.findIndex((candidate) => candidate.index === slot.index);
+        preferredSlotIndex =
+          currentPosition >= 0 && nextPool.length > 0
+            ? nextPool[(currentPosition + 1) % nextPool.length].index
+            : slot.index;
         if (!bypassCooldown) {
           clearKeyCooldown(slot.index, scope);
         }
@@ -1284,7 +1294,10 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { timeoutMs: 22_000, maxTransientRetries: 0 },
+      // A 503 is a provider-side transient error, not proof that the current
+      // API key is exhausted. Still try the next key once before using the
+      // lighter-model fallback.
+      { timeoutMs: 22_000, maxTransientRetries: 1 },
     );
   } catch (primaryErr) {
     const check = isQuotaOrAuthError(primaryErr);
@@ -1314,7 +1327,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { bypassCooldown: true, timeoutMs: 25_000, maxTransientRetries: 0 },
+      { bypassCooldown: true, timeoutMs: 25_000, maxTransientRetries: 1 },
     );
   }
 
