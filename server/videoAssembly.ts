@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import {
   type AssembledVideoResult,
   type CaptionRenderMode,
+  type CaptionStyle,
   type FailoverNotice,
   type GeneratedTtsClipAudio,
   type GeminiTtsVoice,
@@ -21,6 +22,7 @@ import {
   evaluatePreRenderQa,
   normalizeVoiceoverForKaraokeDisplay,
 } from '../src/utils/scriptQa.ts';
+import { getCaptionColors } from '../src/utils/captionStyle.ts';
 import { formatReadableGeminiError, runWithGeminiFailover } from './gemini.ts';
 import { proxyMediaAsset } from './media.ts';
 
@@ -1137,6 +1139,7 @@ function buildAssSubtitlesContent(params: {
     sourceLabel?: string;
   }>;
   burnCaptions: boolean;
+  captionStyle?: CaptionStyle;
   endCard?: {
     startSec: number;
     endSec: number;
@@ -1144,6 +1147,7 @@ function buildAssSubtitlesContent(params: {
   };
 }): string {
   const events: string[] = [];
+  const captionColors = getCaptionColors(params.captionStyle);
 
   if (params.burnCaptions) {
     for (const item of params.timings) {
@@ -1203,7 +1207,7 @@ function buildAssSubtitlesContent(params: {
                   .map((w) => {
                     const isAct = wordCounterGlow++ === activeIdx;
                     return isAct
-                      ? `{\\1c&H0000D7FF&\\3c&H0000A8FF&\\bord6\\blur7\\shad0}${w.display}`
+                      ? `{\\1c${captionColors.activeAss}\\3c${captionColors.glowAss}\\bord6\\blur7\\shad0}${w.display}`
                       : `{\\alpha&HFF&}${w.display}`;
                   })
                   .join(' '),
@@ -1217,7 +1221,7 @@ function buildAssSubtitlesContent(params: {
                   .map((w) => {
                     const isAct = wordCounterMain++ === activeIdx;
                     return isAct
-                      ? `{\\b1\\1c&H0000D7FF&\\3c&H00101828&\\bord5\\shad0}${w.display}`
+                      ? `{\\b1\\1c${captionColors.activeAss}\\3c${captionColors.outlineAss}\\bord5\\shad0}${w.display}`
                       : `{\\b0\\1c&H00FFFFFF&\\3c&H00101828&\\bord4\\shad1}${w.display}`;
                   })
                   .join(' '),
@@ -1267,7 +1271,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: SceneHeadline,Anton,60,&H0064E8FF,&H0064E8FF,&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
+Style: SceneHeadline,Anton,60,${captionColors.headlineHex === '#FFFFFF' ? '&H00FFFFFF&' : '&H000014FF&'},${captionColors.headlineHex === '#FFFFFF' ? '&H00FFFFFF&' : '&H000014FF&'},&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
 Style: SourceLabel,Anton,34,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,48,48,0,1
 Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,560,1
 Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,64,64,560,1
@@ -1613,6 +1617,7 @@ async function verifyRenderedVideoPostQa(params: {
 
 export interface RenderClipSpec {
   index: number;
+  role?: StockSceneRole;
   sourceType: 'uploaded_video' | 'image_fallback';
   clipFilename?: string;
   imageUrl?: string;
@@ -1703,6 +1708,7 @@ export async function renderFinalShortVideo(params: {
   clips: RenderClipSpec[];
   burnCaptions: boolean;
   captionMode?: CaptionRenderMode;
+  captionStyle?: CaptionStyle;
   showCtaBannerOnClip3: boolean;
   ctaDomainText?: string;
   strictQa?: boolean;
@@ -2451,6 +2457,7 @@ export async function renderFinalShortVideo(params: {
       const assContent = buildAssSubtitlesContent({
         timings: segmentTimings,
         burnCaptions: params.burnCaptions,
+        captionStyle: params.captionStyle,
         endCard: endCardWindow,
       });
       fs.writeFileSync(assPath, assContent, 'utf-8');

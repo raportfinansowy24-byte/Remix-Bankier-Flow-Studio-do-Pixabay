@@ -1953,8 +1953,24 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         broad: 'finance',
         polishQuery: 'finanse pieniądze',
       },
-    };
+      };
   });
+
+  if (matchedOffer && req.offerMode === 'bridge_and_comment' && finalClips.length > 0) {
+    const last = finalClips[finalClips.length - 1];
+    const bridge = String(matchedOffer.clip3BridgeLine || '').trim() ||
+      'Pełne zestawienie i aktualne warunki sprawdzisz na raport finansowy dwadzieścia cztery kropka pl.';
+    const bridgeAlreadyPresent = /raport[- ]finansowy24|porównywark|kalkulator|zestawieni/i.test(
+      `${last.voiceoverPl} ${last.onScreenText}`,
+    );
+    if (!bridgeAlreadyPresent) {
+      finalClips[finalClips.length - 1] = {
+        ...last,
+        voiceoverPl: `${last.voiceoverPl.trim()} ${bridge}`.trim(),
+        onScreenText: `${last.onScreenText || 'SPRAWDŹ AKTUALNE WARUNKI'} · RAPORT-FINANSOWY24.PL`,
+      };
+    }
+  }
 
   const finalFullVoiceover =
     finalClips

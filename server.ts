@@ -650,6 +650,7 @@ async function bootstrap() {
         clips?: RenderClipSpec[];
         burnCaptions?: boolean;
         captionMode?: 'headline_plus_karaoke' | 'karaoke_voiceover' | 'on_screen_only';
+        captionStyle?: 'red_karaoke' | 'white_red' | 'neutral';
         showCtaBannerOnClip3?: boolean;
         ctaDomainText?: string;
         strictQa?: boolean;
@@ -699,6 +700,7 @@ async function bootstrap() {
             clips,
             burnCaptions: body.burnCaptions ?? true,
             captionMode: body.captionMode,
+            captionStyle: body.captionStyle,
             showCtaBannerOnClip3: body.showCtaBannerOnClip3 ?? true,
             ctaDomainText: body.ctaDomainText,
             strictQa: Boolean(body.strictQa),

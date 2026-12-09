@@ -136,6 +136,8 @@ export function evaluatePreRenderQa(params: {
     targetDurationSec?: number;
     onScreenText?: string;
     voiceoverPl?: string;
+    role?: string;
+    sourceLabel?: string;
   }>;
 }): Pick<VideoAssemblyQaReport, 'status' | 'warnings' | 'errors'> & {
   noDuplicateSentences: boolean;
@@ -157,6 +159,16 @@ export function evaluatePreRenderQa(params: {
   }
 
   let wordBudgetOk = true;
+  const factualClips = params.clips.filter((clip) =>
+    ['fact', 'proof', 'context'].includes(String(clip.role || '').toLowerCase()),
+  );
+  const proofClips = params.clips.filter((clip) => String(clip.role || '').toLowerCase() === 'proof');
+  if (factualClips.some((clip) => !String(clip.sourceLabel || '').trim())) {
+    errors.push('Co najmniej jedna scena faktowa nie ma etykiety źródła Bankier.pl.');
+  }
+  if (params.clips.length >= 6 && proofClips.length < 2) {
+    errors.push(`Short ma ${params.clips.length} scen, ale tylko ${proofClips.length} sceny typu „proof”. Wymagane są co najmniej 2.`);
+  }
   for (const clip of params.clips) {
     const voice = String(clip.voiceoverPl || '').trim();
     const onScreen = String(clip.onScreenText || '').trim();

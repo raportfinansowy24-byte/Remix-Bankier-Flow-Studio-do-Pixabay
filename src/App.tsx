@@ -4,6 +4,7 @@ import {
   type AffiliateOffer,
   type AssembledVideoResult,
   type CaptionRenderMode,
+  type CaptionStyle,
   type FailoverNotice,
   type GeneratedScript,
   type GeneratedTtsResult,
@@ -210,6 +211,7 @@ function StudioApp() {
   const [lockedOfferId, setLockedOfferId] = useState('');
   const [useSearchGrounding, setUseSearchGrounding] = useState(true);
   const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('karaoke_voiceover');
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>('red_karaoke');
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -1028,6 +1030,7 @@ function StudioApp() {
 
         return {
           index: clip.index,
+          role: clip.role,
           sourceType: 'uploaded_video' as const,
           clipFilename: matched.localFilename,
           targetDurationSec: fallbackDur,
@@ -1050,6 +1053,7 @@ function StudioApp() {
           clips: renderClips,
           burnCaptions: true,
           captionMode,
+          captionStyle,
           showCtaBannerOnClip3: true,
           ctaDomainText: 'raport-finansowy24.pl',
         }),
@@ -1834,6 +1838,8 @@ function StudioApp() {
             onUseSearchGroundingChange={setUseSearchGrounding}
             captionMode={captionMode}
             onCaptionModeChange={setCaptionMode}
+            captionStyle={captionStyle}
+            onCaptionStyleChange={setCaptionStyle}
             generating={generating}
             error={genError}
             errorContext={genErrorContext}
@@ -1911,6 +1917,7 @@ function StudioApp() {
               activeClipIndex={activeClipIndex}
               onSelectClip={setActiveClipIndex}
               captionMode={captionMode}
+              captionStyle={captionStyle}
               matchedOfferTitle={
                 (lockedOfferId
                   ? catalog?.offers.find((o) => o.id === lockedOfferId)?.title

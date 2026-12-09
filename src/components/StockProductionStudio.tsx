@@ -15,11 +15,13 @@ import {
 import {
   type AssembledVideoResult,
   type CaptionRenderMode,
+  type CaptionStyle,
   type GeneratedScript,
   type ScriptTtsState,
   type StockMatchState,
 } from '../types.ts';
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
+import { CAPTION_STYLE_OPTIONS } from '../utils/captionStyle.ts';
 
 interface StockProductionStudioProps {
   script: GeneratedScript;
@@ -30,6 +32,8 @@ interface StockProductionStudioProps {
   assembleError: string | null;
   captionMode: CaptionRenderMode;
   onCaptionModeChange: (mode: CaptionRenderMode) => void;
+  captionStyle: CaptionStyle;
+  onCaptionStyleChange: (style: CaptionStyle) => void;
   onRetryStockMatch: () => void;
   onRegenerateTts: () => void;
   onAssembleVideo: () => void;
@@ -64,6 +68,8 @@ export function StockProductionStudio({
   assembleError,
   captionMode,
   onCaptionModeChange,
+  captionStyle,
+  onCaptionStyleChange,
   onRetryStockMatch,
   onRegenerateTts,
   onAssembleVideo,
@@ -407,6 +413,30 @@ export function StockProductionStudio({
               }`}
             >
               {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3 space-y-2">
+        <div>
+          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Kolor aktywnego słowa karaoke</div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Ten sam wybór trafia do podglądu i finalnego MP4.</p>
+        </div>
+        <div className="grid gap-1.5 sm:grid-cols-3">
+          {CAPTION_STYLE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onCaptionStyleChange(opt.id)}
+              className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                captionStyle === opt.id
+                  ? 'border-red-500 bg-red-50 text-red-700 dark:border-red-400 dark:bg-red-950/30 dark:text-red-200'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-red-300'
+              }`}
+            >
+              <div className="text-[11px] font-semibold">{opt.label}</div>
+              <div className="mt-0.5 text-[10px] opacity-80">{opt.description}</div>
             </button>
           ))}
         </div>

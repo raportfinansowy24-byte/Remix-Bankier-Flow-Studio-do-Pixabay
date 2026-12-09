@@ -14,12 +14,14 @@ import {
 import {
   type AssembledVideoResult,
   type CaptionRenderMode,
+  type CaptionStyle,
   type GeneratedScript,
   type MatchedStockVideoClip,
   type ScriptTtsState,
   type StockMatchState,
 } from '../types.ts';
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
+import { getCaptionColors } from '../utils/captionStyle.ts';
 
 interface MobileFlowPreviewProps {
   script: GeneratedScript | null;
@@ -27,6 +29,7 @@ interface MobileFlowPreviewProps {
   activeClipIndex: number;
   onSelectClip: (index: number) => void;
   captionMode?: CaptionRenderMode;
+  captionStyle?: CaptionStyle;
   matchedOfferTitle?: string | null;
   assembledVideo?: AssembledVideoResult | null;
   assembling?: boolean;
@@ -77,6 +80,7 @@ export function MobileFlowPreview({
   activeClipIndex,
   onSelectClip,
   captionMode = 'karaoke_voiceover',
+  captionStyle = 'red_karaoke',
   matchedOfferTitle,
   assembledVideo = null,
   assembling = false,
@@ -86,6 +90,7 @@ export function MobileFlowPreview({
   onAssembleVideo,
   matchedStockClips = [],
 }: MobileFlowPreviewProps) {
+  const captionColors = getCaptionColors(captionStyle);
   const [showFlowRef, setShowFlowRef] = useState(false);
   const [previewMode, setPreviewMode] = useState<'simulator' | 'video'>(() =>
     assembledVideo?.videoUrl ? 'video' : 'simulator',
@@ -416,7 +421,10 @@ export function MobileFlowPreview({
 
                 {captionMode === 'headline_plus_karaoke' && activeClip.onScreenText?.trim() && (
                   <div className="relative z-10 mt-4 px-2 text-center">
-                    <div className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight text-amber-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                    <div
+                      className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                      style={{ color: captionColors.headlineHex }}
+                    >
                       {activeClip.onScreenText}
                     </div>
                   </div>
@@ -437,7 +445,10 @@ export function MobileFlowPreview({
                               return (
                                 <span key={wIdx}>
                                   {wIdx > 0 ? ' ' : ''}
-                                  <span className={isAct ? 'text-[#FF1414]' : 'text-white'}>
+                                  <span
+                                    className={isAct ? '' : 'text-white'}
+                                    style={isAct ? { color: captionColors.activeHex } : undefined}
+                                  >
                                     {word}
                                   </span>
                                 </span>

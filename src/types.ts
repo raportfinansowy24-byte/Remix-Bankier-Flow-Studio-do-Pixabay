@@ -26,6 +26,8 @@ export type CaptionRenderMode =
   | 'karaoke_voiceover'
   | 'on_screen_only';
 
+export type CaptionStyle = 'red_karaoke' | 'white_red' | 'neutral';
+
 export type StockSceneRole =
   | 'hook'
   | 'fact'

@@ -40,6 +40,7 @@ import {
   type AffiliateOffer,
   type AssembledVideoResult,
   type CaptionRenderMode,
+  type CaptionStyle,
   type GeneratedScript,
   type HookFormula,
   type NewsItem,
@@ -80,6 +81,8 @@ interface ScriptWorkbenchProps {
   onUseSearchGroundingChange: (v: boolean) => void;
   captionMode: CaptionRenderMode;
   onCaptionModeChange: (mode: CaptionRenderMode) => void;
+  captionStyle: CaptionStyle;
+  onCaptionStyleChange: (style: CaptionStyle) => void;
   generating: boolean;
   error: string | null;
   errorContext?: string | null;
@@ -183,6 +186,8 @@ export function ScriptWorkbench({
   onUseSearchGroundingChange,
   captionMode,
   onCaptionModeChange,
+  captionStyle,
+  onCaptionStyleChange,
   generating,
   error,
   errorContext,
@@ -1423,6 +1428,8 @@ export function ScriptWorkbench({
             assembleError={assembleError}
             captionMode={captionMode}
             onCaptionModeChange={onCaptionModeChange}
+            captionStyle={captionStyle}
+            onCaptionStyleChange={onCaptionStyleChange}
             onRetryStockMatch={onRetryStockMatch}
             onRegenerateTts={onRegenerateTts}
             onAssembleVideo={onAssembleVideo}
