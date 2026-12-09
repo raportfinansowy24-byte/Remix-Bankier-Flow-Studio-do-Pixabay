@@ -3,6 +3,7 @@ import {
   type AffiliateOffer,
   type FailoverNotice,
   type GeminiKeyQuotaSlotStatus,
+  type GeminiModelCooldownInfo,
   type GeminiQuotaStatusResponse,
   type GeneratedScript,
   type GroundingSource,
@@ -15,6 +16,7 @@ export interface GeminiKeySlot {
   index: number;
   envName: string;
   label: string;
+  keySuffix: string;
   apiKey: string;
 }
 
@@ -50,9 +52,11 @@ class GeminiQueueFullError extends Error {
 }
 
 export type GeminiCallScope = 'standard' | 'search';
+export type GeminiQuotaKind = 'per_minute' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
 
 export interface GeminiFailoverOptions {
   scope?: GeminiCallScope;
+  model?: string;
   skipIfAllCooling?: boolean;
   bypassCooldown?: boolean;
   apiVersion?: string;
@@ -62,13 +66,14 @@ export interface GeminiFailoverOptions {
 
 const QUOTA_COOLDOWN_MS = 60_000;
 const DAILY_QUOTA_COOLDOWN_MS = 30 * 60_000;
+const LIMIT_ZERO_COOLDOWN_MS = 6 * 60 * 60_000;
 // Per-project daily limits can return retryDelay values of several hours.
-// A one-hour cap caused repeated calls against an exhausted Google project.
+// Cooldowns are strictly scoped per (slotIndex, model, scope) so one model never blocks another.
 const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60_000;
 const SEARCH_QUOTA_COOLDOWN_MS = 120_000;
 const AUTH_COOLDOWN_MS = 10 * 60_000;
-const DEFAULT_CALL_TIMEOUT_MS = 22_000;
-const SEARCH_CALL_TIMEOUT_MS = 16_000;
+const DEFAULT_CALL_TIMEOUT_MS = 28_000;
+const SEARCH_CALL_TIMEOUT_MS = 24_000;
 const MIN_GLOBAL_GAP_MS = 350;
 const MIN_KEY_GAP_MS = 2_000;
 const RPM_WINDOW_MS = 60_000;
@@ -77,15 +82,24 @@ const FAILOVER_BACKOFF_MS = 350;
 const MAX_PACING_WAIT_MS = 20_000;
 const MAX_QUEUE_SIZE = 24;
 
-const keyCooldownUntil = new Map<number, number>();
-const searchCooldownUntil = new Map<number, number>();
+interface ModelCooldownRecord {
+  slotIndex: number;
+  model: string;
+  scope: GeminiCallScope;
+  until: number;
+  isAuth: boolean;
+  quotaKind: GeminiQuotaKind;
+  message: string;
+}
+
+const modelCooldowns = new Map<string, ModelCooldownRecord>();
 const lastSlotDispatchAt = new Map<number, number>();
 const slotDispatchHistory = new Map<number, number[]>();
-const lastSlotError = new Map<number, { isAuth: boolean; message: string }>();
-const lastSearchSlotError = new Map<number, { isAuth: boolean; message: string }>();
 const permanentlyInvalidAuthSlots = new Set<number>();
+const permanentAuthMessages = new Map<number, string>();
 let lastGlobalDispatchAt = 0;
-let preferredSlotIndex = 0;
+let roundRobinCursor = 0;
+let hasLoggedKeyPoolSummary = false;
 
 interface QueuedGeminiTask<T> {
   run: () => Promise<T>;
@@ -201,9 +215,62 @@ export function getGeminiThrottleStatus(): {
   };
 }
 
+function normalizeModelKey(model?: string): string {
+  const cleaned = model?.trim();
+  return cleaned && cleaned.length > 0 ? cleaned : 'default';
+}
+
+function getCooldownBucketKey(
+  slotIndex: number,
+  model?: string,
+  scope: GeminiCallScope = 'standard',
+): string {
+  return `${slotIndex}::${scope}::${normalizeModelKey(model)}`;
+}
+
+function pruneExpiredCooldowns(now = Date.now()): void {
+  for (const [key, record] of modelCooldowns.entries()) {
+    if (record.until <= now) {
+      modelCooldowns.delete(key);
+    }
+  }
+}
+
+function getSlotCooldownRecord(
+  slotIndex: number,
+  model?: string,
+  scope: GeminiCallScope = 'standard',
+  now = Date.now(),
+): ModelCooldownRecord | undefined {
+  const bucketKey = getCooldownBucketKey(slotIndex, model, scope);
+  const record = modelCooldowns.get(bucketKey);
+  if (!record) return undefined;
+  if (record.until <= now) {
+    modelCooldowns.delete(bucketKey);
+    return undefined;
+  }
+  return record;
+}
+
+function getActiveSlotCooldownRecords(
+  slotIndex: number,
+  now = Date.now(),
+): ModelCooldownRecord[] {
+  pruneExpiredCooldowns(now);
+  const records: ModelCooldownRecord[] = [];
+  for (const record of modelCooldowns.values()) {
+    if (record.slotIndex === slotIndex && record.until > now) {
+      records.push(record);
+    }
+  }
+  records.sort((a, b) => a.until - b.until);
+  return records;
+}
+
 export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   const pool = getGeminiKeyPool();
   const now = Date.now();
+  pruneExpiredCooldowns(now);
 
   const keys: GeminiKeyQuotaSlotStatus[] = pool.map((slot) => {
     const history = pruneSlotHistory(slot.index, now);
@@ -214,22 +281,47 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
         ? Math.max(1, Math.ceil((oldestTs + RPM_WINDOW_MS - now) / 1000))
         : 0;
 
-    const cooldownUntil = Math.max(
-      keyCooldownUntil.get(slot.index) ?? 0,
-      permanentlyInvalidAuthSlots.has(slot.index) ? now + AUTH_COOLDOWN_MS : 0,
-    );
+    const activeCooldowns = getActiveSlotCooldownRecords(slot.index, now);
+    const modelCooldownInfos: GeminiModelCooldownInfo[] = activeCooldowns.map((rec) => ({
+      model: rec.model,
+      scope: rec.scope,
+      quotaKind: rec.quotaKind,
+      cooldownRemainingSec: Math.max(1, Math.ceil((rec.until - now) / 1000)),
+      ...(rec.message ? { message: rec.message } : {}),
+    }));
+
+    const standardCooldowns = activeCooldowns.filter((r) => r.scope === 'standard');
+    const searchCooldowns = activeCooldowns.filter((r) => r.scope === 'search');
+
+    const isPermInvalid = permanentlyInvalidAuthSlots.has(slot.index);
+    const defaultStd = standardCooldowns.find((r) => r.model === 'default');
+    const primaryStd = standardCooldowns.find((r) => r.model === 'gemini-4-hydrogen');
+    const liteStd = standardCooldowns.find((r) => r.model === 'gemini-3.1-flash-lite');
+
+    // A slot is only globally blocked for standard text when its key is invalid
+    // or both the primary model and Flash Lite fallback (or the 'default' bucket) are cooling.
+    const blockingStdRecords = isPermInvalid
+      ? []
+      : defaultStd
+      ? [defaultStd]
+      : primaryStd && liteStd
+      ? [primaryStd, liteStd]
+      : [];
+
+    const cooldownUntil = isPermInvalid
+      ? now + AUTH_COOLDOWN_MS
+      : blockingStdRecords.length > 0
+      ? Math.min(...blockingStdRecords.map((r) => r.until))
+      : 0;
     const cooldownRemainingSec =
       cooldownUntil > now ? Math.max(1, Math.ceil((cooldownUntil - now) / 1000)) : 0;
-    if (cooldownRemainingSec === 0) {
-      lastSlotError.delete(slot.index);
-    }
 
-    const searchUntil = searchCooldownUntil.get(slot.index) ?? 0;
+    const searchUntil =
+      searchCooldowns.length > 0
+        ? Math.min(...searchCooldowns.map((r) => r.until))
+        : 0;
     const searchCooldownRemainingSec =
       searchUntil > now ? Math.max(1, Math.ceil((searchUntil - now) / 1000)) : 0;
-    if (searchCooldownRemainingSec === 0) {
-      lastSearchSlotError.delete(slot.index);
-    }
 
     const pacingWaitMs = getSlotPacingWaitMs(slot.index, now);
 
@@ -248,27 +340,33 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
         ? windowResetInSec
         : Math.max(windowResetInSec, pacingSec);
 
-    const slotErr = lastSlotError.get(slot.index);
-    const searchErr = lastSearchSlotError.get(slot.index);
+    const slotErrMessage = isPermInvalid
+      ? permanentAuthMessages.get(slot.index) || 'Nieprawidłowy klucz API (401/403).'
+      : blockingStdRecords[0]?.message;
+    const searchErrMessage = searchCooldowns[0]?.message;
 
     return {
       index: slot.index,
       envName: slot.envName,
       label: slot.label,
+      keySuffix: slot.keySuffix,
       usedInWindow,
       maxRpm: MAX_RPM_PER_KEY,
       status,
       windowResetInSec,
       cooldownRemainingSec,
       nextResetSec,
-      ...(slotErr && cooldownRemainingSec > 0 ? { lastError: slotErr.message } : {}),
+      ...(slotErrMessage && cooldownRemainingSec > 0
+        ? { lastError: slotErrMessage }
+        : {}),
       ...(searchCooldownRemainingSec > 0
         ? {
             searchStatus: 'cooldown' as const,
             searchCooldownRemainingSec,
-            ...(searchErr ? { searchLastError: searchErr.message } : {}),
+            ...(searchErrMessage ? { searchLastError: searchErrMessage } : {}),
           }
         : { searchStatus: 'ready' as const }),
+      ...(modelCooldownInfos.length > 0 ? { modelCooldowns: modelCooldownInfos } : {}),
     };
   });
 
@@ -296,7 +394,14 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   };
 }
 
-export function getGeminiKeyPool(): GeminiKeySlot[] {
+function maskKeySuffix(apiKey: string): string {
+  return apiKey.length >= 4 ? apiKey.slice(-4) : '****';
+}
+
+function scanGeminiEnvCandidates(): {
+  pool: GeminiKeySlot[];
+  duplicates: Array<{ duplicateEnvName: string; primaryEnvName: string; keySuffix: string }>;
+} {
   const candidates: Array<{ order: number; envName: string; raw?: string }> = [];
 
   for (const [envName, raw] of Object.entries(process.env)) {
@@ -314,24 +419,73 @@ export function getGeminiKeyPool(): GeminiKeySlot[] {
     }
   }
 
-  candidates.sort((a, b) => a.order - b.order);
+  candidates.sort(
+    (a, b) => a.order - b.order || a.envName.localeCompare(b.envName),
+  );
 
   const pool: GeminiKeySlot[] = [];
-  const seenKeys = new Set<string>();
+  const seenKeys = new Map<string, string>();
+  const duplicates: Array<{
+    duplicateEnvName: string;
+    primaryEnvName: string;
+    keySuffix: string;
+  }> = [];
 
   for (const c of candidates) {
-    const trimmed = c.raw?.trim();
-    if (!trimmed || seenKeys.has(trimmed)) continue;
-    seenKeys.add(trimmed);
+    const trimmed = c.raw
+      ?.trim()
+      .replace(/^['"]+|['"]+$/g, '')
+      .trim();
+    if (!trimmed) continue;
+    const existingEnv = seenKeys.get(trimmed);
+    if (existingEnv) {
+      duplicates.push({
+        duplicateEnvName: c.envName,
+        primaryEnvName: existingEnv,
+        keySuffix: maskKeySuffix(trimmed),
+      });
+      continue;
+    }
+    seenKeys.set(trimmed, c.envName);
     pool.push({
       index: pool.length,
       envName: c.envName,
       label: `Klucz #${c.order} (${c.envName})`,
+      keySuffix: maskKeySuffix(trimmed),
       apiKey: trimmed,
     });
   }
 
-  return pool;
+  return { pool, duplicates };
+}
+
+export function logGeminiKeyPoolStartupSummary(force = false): void {
+  if (hasLoggedKeyPoolSummary && !force) return;
+  hasLoggedKeyPoolSummary = true;
+  const { pool, duplicates } = scanGeminiEnvCandidates();
+  if (pool.length === 0) {
+    console.warn(
+      '[Gemini Pool][UWAGA] Brak skonfigurowanych kluczy GEMINI_API_KEY / GEMINI_API_KEY_<numer> w środowisku serwera.',
+    );
+    return;
+  }
+  const slotSummary = pool
+    .map((slot) => `${slot.envName}(...${slot.keySuffix})`)
+    .join(', ');
+  console.info(
+    `[Gemini Pool] Załadowano ${pool.length} unikalnych kluczy API: ${slotSummary}`,
+  );
+  if (duplicates.length > 0) {
+    console.warn(
+      `[Gemini Pool][UWAGA] Wykryto duplikaty wartości kluczy (pominięto w puli): ${duplicates
+        .map((d) => `${d.duplicateEnvName}==${d.primaryEnvName}(...${d.keySuffix})`)
+        .join(', ')}`,
+    );
+  }
+}
+
+export function getGeminiKeyPool(): GeminiKeySlot[] {
+  return scanGeminiEnvCandidates().pool;
 }
 
 export function createClientForSlot(
@@ -343,7 +497,7 @@ export function createClientForSlot(
     apiKey: slot.apiKey,
     ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
-      timeout: timeoutMs,
+      timeout: timeoutMs + 5_000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -386,11 +540,21 @@ export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boo
   return { match: isQuota || isAuth, isQuota, isAuth, raw };
 }
 
+function isInvalidApiKeyError(raw: string): boolean {
+  return (
+    raw.includes('API_KEY_INVALID') ||
+    raw.includes('UNAUTHENTICATED') ||
+    raw.toLowerCase().includes('api key not valid') ||
+    raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED')
+  );
+}
+
 function isTransientServerError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err);
   return (
     raw.includes('503') ||
     raw.includes('504') ||
+    raw.includes('DEADLINE_EXCEEDED') ||
     raw.includes('UNAVAILABLE') ||
     raw.includes('Przekroczono czas oczekiwania') ||
     raw.toLowerCase().includes('timed out') ||
@@ -399,8 +563,48 @@ function isTransientServerError(err: unknown): boolean {
   );
 }
 
-function formatReadableGeminiError(raw: string): string {
+export function shouldFallbackToLiteModel(err: unknown): boolean {
+  if (
+    err instanceof GeminiAllKeysExhaustedError &&
+    err.status === 403 &&
+    permanentlyInvalidAuthSlots.size >= Math.max(1, getGeminiKeyPool().length)
+  ) {
+    return false;
+  }
+  const check = isQuotaOrAuthError(err);
+  return (
+    err instanceof GeminiAllKeysExhaustedError ||
+    isTransientServerError(err) ||
+    check.isQuota ||
+    check.raw.includes('504') ||
+    check.raw.includes('DEADLINE_EXCEEDED') ||
+    check.raw.includes('PERMISSION_DENIED') ||
+    check.raw.includes('403')
+  );
+}
+
+interface QuotaDiagnostics {
+  quotaKind: GeminiQuotaKind;
+  quotaMetric?: string;
+  quotaId?: string;
+  quotaValue?: string;
+  retryDelay?: string;
+  retryDelayMs: number;
+  readableMessage: string;
+}
+
+function extractQuotaDiagnostics(
+  raw: string,
+  isAuthError = false,
+): QuotaDiagnostics {
   const sanitized = raw.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]').trim();
+  let quotaMetric: string | undefined;
+  let quotaId: string | undefined;
+  let quotaValue: string | undefined;
+  let retryDelay: string | undefined;
+  let retryDelayMs = 0;
+  let readableMessage = sanitized.slice(0, 280);
+
   const jsonStart = sanitized.indexOf('{');
   if (jsonStart !== -1) {
     try {
@@ -425,12 +629,20 @@ function formatReadableGeminiError(raw: string): string {
             : [];
           for (const v of violations) {
             const metric = v.quotaMetric ? String(v.quotaMetric).split('/').pop() : '';
-            const quotaId = v.quotaId ? String(v.quotaId) : '';
-            const quotaVal = v.quotaValue !== undefined ? `limit=${v.quotaValue}` : '';
-            const info = [metric, quotaId, quotaVal].filter(Boolean).join(', ');
+            const id = v.quotaId ? String(v.quotaId) : '';
+            const val = v.quotaValue !== undefined ? String(v.quotaValue) : '';
+            if (!quotaMetric && metric) quotaMetric = metric;
+            if (!quotaId && id) quotaId = id;
+            if (quotaValue === undefined && val) quotaValue = val;
+            const info = [metric, id, val ? `limit=${val}` : ''].filter(Boolean).join(', ');
             if (info) parts.push(`[${info}]`);
           }
           if (typeof d.retryDelay === 'string' && d.retryDelay) {
+            retryDelay = d.retryDelay;
+            const secMatch = d.retryDelay.match(/(\d+(?:\.\d+)?)s/i);
+            if (secMatch) {
+              retryDelayMs = Math.max(retryDelayMs, Math.ceil(Number(secMatch[1]) * 1000));
+            }
             parts.push(`retry ${d.retryDelay}`);
           }
         }
@@ -440,32 +652,90 @@ function formatReadableGeminiError(raw: string): string {
           .trim();
         if (cleanMsg) parts.push(cleanMsg);
         const combined = parts.join(' — ');
-        if (combined) return combined.slice(0, 280);
+        if (combined) readableMessage = combined.slice(0, 280);
       }
     } catch {
-      // Fall through to plain sanitized text
+      // Fall through to regex parsing
     }
   }
-  return sanitized.slice(0, 280);
+
+  if (retryDelayMs === 0) {
+    const retryMatch =
+      sanitized.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i) ??
+      sanitized.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+    if (retryMatch) {
+      retryDelay = `${retryMatch[1]}s`;
+      retryDelayMs = Math.ceil(Number(retryMatch[1]) * 1000);
+    }
+  }
+
+  const combinedText = `${quotaId ?? ''} ${quotaMetric ?? ''} ${sanitized}`;
+  let quotaKind: GeminiQuotaKind = 'quota';
+  if (isAuthError) {
+    quotaKind = 'auth';
+  } else if (
+    quotaValue === '0' ||
+    /\blimit\s*[:=]\s*0\b/i.test(combinedText) ||
+    /\bquotaValue["']?\s*[:=]\s*["']?0\b/i.test(sanitized)
+  ) {
+    quotaKind = 'limit_zero';
+  } else if (/PerDay|GenerateRequestsPerDay|RequestsPerDay/i.test(combinedText)) {
+    quotaKind = 'per_day';
+  } else if (/PerMinute|GenerateRequestsPerMinute|RequestsPerMinute/i.test(combinedText)) {
+    quotaKind = 'per_minute';
+  }
+
+  return {
+    quotaKind,
+    quotaMetric,
+    quotaId,
+    quotaValue,
+    retryDelay,
+    retryDelayMs,
+    readableMessage,
+  };
+}
+
+export function formatReadableGeminiError(raw: string): string {
+  return extractQuotaDiagnostics(raw).readableMessage;
+}
+
+function formatQuotaKindLabelPl(kind: GeminiQuotaKind): string {
+  switch (kind) {
+    case 'limit_zero':
+      return 'limit=0 (model niedostępny w tej puli/koncie)';
+    case 'per_day':
+      return 'wyczerpany limit dzienny (PerDay)';
+    case 'per_minute':
+      return 'chwilowy limit minutowy (PerMinute)';
+    case 'auth':
+      return 'błąd autoryzacji (401/403)';
+    default:
+      return 'limit 429 RESOURCE_EXHAUSTED';
+  }
 }
 
 function parseQuotaCooldownDurationMs(
   isAuthError: boolean,
   reasonMessage: string | undefined,
   scope: GeminiCallScope,
-): number {
-  if (isAuthError) return AUTH_COOLDOWN_MS;
-  const raw = reasonMessage || '';
-  const retryMatch = raw.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i);
-  const parsedRetryMs = retryMatch ? Math.ceil(Number(retryMatch[1]) * 1000) : 0;
-  const isDailyQuota = /PerDay|GenerateRequestsPerDay/i.test(raw);
+): { durationMs: number; diag: QuotaDiagnostics } {
+  const diag = extractQuotaDiagnostics(reasonMessage || '', isAuthError);
+  if (isAuthError) {
+    return { durationMs: AUTH_COOLDOWN_MS, diag };
+  }
   const baseMs =
-    scope === 'search'
-      ? SEARCH_QUOTA_COOLDOWN_MS
-      : isDailyQuota
+    diag.quotaKind === 'limit_zero'
+      ? LIMIT_ZERO_COOLDOWN_MS
+      : diag.quotaKind === 'per_day'
       ? DAILY_QUOTA_COOLDOWN_MS
+      : scope === 'search'
+      ? SEARCH_QUOTA_COOLDOWN_MS
       : QUOTA_COOLDOWN_MS;
-  return Math.min(MAX_QUOTA_COOLDOWN_MS, Math.max(baseMs, parsedRetryMs));
+  return {
+    durationMs: Math.min(MAX_QUOTA_COOLDOWN_MS, Math.max(baseMs, diag.retryDelayMs)),
+    diag,
+  };
 }
 
 export function markKeyCooldown(
@@ -473,36 +743,39 @@ export function markKeyCooldown(
   isAuthError: boolean,
   reasonMessage?: string,
   scope: GeminiCallScope = 'standard',
+  model = 'default',
 ): void {
-  const duration = parseQuotaCooldownDurationMs(isAuthError, reasonMessage, scope);
-  const targetCooldownMap = scope === 'search' ? searchCooldownUntil : keyCooldownUntil;
-  const targetErrMap = scope === 'search' ? lastSearchSlotError : lastSlotError;
-
-  targetCooldownMap.set(slotIndex, Date.now() + duration);
-  if (reasonMessage) {
-    targetErrMap.set(slotIndex, {
-      isAuth: isAuthError,
-      message: formatReadableGeminiError(reasonMessage),
-    });
-  }
+  const normalizedModel = normalizeModelKey(model);
+  const { durationMs, diag } = parseQuotaCooldownDurationMs(
+    isAuthError,
+    reasonMessage,
+    scope,
+  );
+  const bucketKey = getCooldownBucketKey(slotIndex, normalizedModel, scope);
+  modelCooldowns.set(bucketKey, {
+    slotIndex,
+    model: normalizedModel,
+    scope,
+    until: Date.now() + durationMs,
+    isAuth: isAuthError,
+    quotaKind: diag.quotaKind,
+    message: diag.readableMessage,
+  });
 }
 
 export function clearKeyCooldown(
   slotIndex: number,
   scope: GeminiCallScope = 'standard',
+  model = 'default',
 ): void {
-  if (scope === 'search') {
-    searchCooldownUntil.delete(slotIndex);
-    lastSearchSlotError.delete(slotIndex);
-  } else {
-    keyCooldownUntil.delete(slotIndex);
-    lastSlotError.delete(slotIndex);
-  }
+  const bucketKey = getCooldownBucketKey(slotIndex, model, scope);
+  modelCooldowns.delete(bucketKey);
 }
 
 export function getOrderedKeyPool(
   excludeIndices?: Set<number>,
   scope: GeminiCallScope = 'standard',
+  model = 'default',
 ): GeminiKeySlot[] {
   const pool = getGeminiKeyPool();
   if (pool.length === 0) {
@@ -512,32 +785,45 @@ export function getOrderedKeyPool(
   }
 
   const now = Date.now();
-  const cooldownMap = scope === 'search' ? searchCooldownUntil : keyCooldownUntil;
+  const normalizedModel = normalizeModelKey(model);
+  const poolSize = pool.length;
+  const cursor = ((roundRobinCursor % poolSize) + poolSize) % poolSize;
+
   const candidates = pool.filter(
     (slot) => !excludeIndices?.has(slot.index) && !permanentlyInvalidAuthSlots.has(slot.index),
   );
-  const ready = candidates.filter((slot) => (cooldownMap.get(slot.index) ?? 0) <= now);
-  const cooling = candidates.filter((slot) => (cooldownMap.get(slot.index) ?? 0) > now);
+  const ready: GeminiKeySlot[] = [];
+  const cooling: Array<{ slot: GeminiKeySlot; until: number }> = [];
 
-  // Rotate evenly across ready keys by picking shortest pacing wait, then least recently used slot
+  for (const slot of candidates) {
+    const rec = getSlotCooldownRecord(slot.index, normalizedModel, scope, now);
+    if (rec) {
+      cooling.push({ slot, until: rec.until });
+    } else {
+      ready.push(slot);
+    }
+  }
+
+  // Rotate evenly across ready keys: prefer 0 pacing wait, then true round-robin distance from cursor
   ready.sort((a, b) => {
     const waitDiff = getSlotPacingWaitMs(a.index, now) - getSlotPacingWaitMs(b.index, now);
     if (waitDiff !== 0) return waitDiff;
+    const distA = (a.index - cursor + poolSize) % poolSize;
+    const distB = (b.index - cursor + poolSize) % poolSize;
+    if (distA !== distB) return distA - distB;
     const lastA = lastSlotDispatchAt.get(a.index) ?? 0;
     const lastB = lastSlotDispatchAt.get(b.index) ?? 0;
     if (lastA !== lastB) return lastA - lastB;
-    if (a.index === preferredSlotIndex && b.index !== preferredSlotIndex) return -1;
-    if (b.index === preferredSlotIndex && a.index !== preferredSlotIndex) return 1;
     return a.index - b.index;
   });
 
   cooling.sort((a, b) => {
-    const coolDiff = (cooldownMap.get(a.index) ?? 0) - (cooldownMap.get(b.index) ?? 0);
+    const coolDiff = a.until - b.until;
     if (coolDiff !== 0) return coolDiff;
-    return a.index - b.index;
+    return a.slot.index - b.slot.index;
   });
 
-  return [...ready, ...cooling];
+  return [...ready, ...cooling.map((c) => c.slot)];
 }
 
 export function getNextAvailableKeySlot(excludeIndices?: Set<number>): GeminiKeySlot | null {
@@ -550,12 +836,62 @@ export function getNextAvailableKeySlot(excludeIndices?: Set<number>): GeminiKey
 }
 
 export function setPreferredKeySlot(slotIndex: number): void {
-  preferredSlotIndex = slotIndex;
+  const poolSize = Math.max(1, getGeminiKeyPool().length);
+  roundRobinCursor = (slotIndex + 1) % poolSize;
 }
 
 export function getGeminiClient(): GoogleGenAI {
   const ordered = getOrderedKeyPool();
   return createClientForSlot(ordered[0]);
+}
+
+function summarizeAllCoolingReason(
+  ordered: GeminiKeySlot[],
+  model: string,
+  scope: GeminiCallScope,
+  now: number,
+): { message: string; dominantStatus: number } {
+  const records = ordered
+    .map((slot) => getSlotCooldownRecord(slot.index, model, scope, now))
+    .filter((rec): rec is ModelCooldownRecord => Boolean(rec));
+
+  const minSec =
+    records.length > 0
+      ? Math.max(1, Math.ceil((Math.min(...records.map((r) => r.until)) - now) / 1000))
+      : 60;
+  const allLimitZero =
+    records.length > 0 && records.every((r) => r.quotaKind === 'limit_zero');
+  const allDaily =
+    records.length > 0 &&
+    records.every((r) => r.quotaKind === 'per_day' || r.quotaKind === 'limit_zero');
+  const allAuth = records.length > 0 && records.every((r) => r.isAuth);
+
+  const scopeNote = scope === 'search' ? ' (Google Search Grounding)' : '';
+  const modelNote = model !== 'default' ? ` dla modelu ${model}` : '';
+  const slotLabels = ordered.map((s) => `${s.envName}(...${s.keySuffix})`).join(', ');
+
+  if (allAuth) {
+    return {
+      dominantStatus: 403,
+      message: `Wszystkie klucze (${slotLabels}) odrzuciły dostęp${modelNote}${scopeNote}. Sprawdź uprawnienia projektu/klucza.`,
+    };
+  }
+  if (allLimitZero) {
+    return {
+      dominantStatus: 429,
+      message: `Wszystkie ${ordered.length} klucze (${slotLabels}) mają limit=0${modelNote}${scopeNote} — ten model wymaga aktywnego limitu/projektu w Google AI.`,
+    };
+  }
+  if (allDaily) {
+    return {
+      dominantStatus: 429,
+      message: `Wszystkie ${ordered.length} klucze (${slotLabels}) wyczerpały limit dzienny (PerDay)${modelNote}${scopeNote}. Kolejna próba za ok. ${minSec}s.`,
+    };
+  }
+  return {
+    dominantStatus: 429,
+    message: `Wszystkie ${ordered.length} klucze (${slotLabels}) oczekują w oknie cooldown 429${modelNote}${scopeNote} (odblokowanie za ok. ${minSec}s).`,
+  };
 }
 
 export async function runWithGeminiFailover<T>(
@@ -564,20 +900,22 @@ export async function runWithGeminiFailover<T>(
   options?: GeminiFailoverOptions,
 ): Promise<{ data: T; failoverNotice?: FailoverNotice }> {
   const scope: GeminiCallScope = options?.scope ?? 'standard';
+  const modelKey = normalizeModelKey(options?.model);
   const bypassCooldown = Boolean(options?.bypassCooldown);
 
   return enqueueGeminiTask(contextSummary, async () => {
-    const ordered = getOrderedKeyPool(undefined, scope);
+    const ordered = getOrderedKeyPool(undefined, scope, modelKey);
+    const totalPoolSize = Math.max(1, getGeminiKeyPool().length);
     const now = Date.now();
-    const cooldownMap = scope === 'search' ? searchCooldownUntil : keyCooldownUntil;
-    const readySlots = ordered.filter((slot) => (cooldownMap.get(slot.index) ?? 0) <= now);
+    const readySlots = ordered.filter(
+      (slot) => !getSlotCooldownRecord(slot.index, modelKey, scope, now),
+    );
 
     if (!bypassCooldown && readySlots.length === 0) {
+      const summary = summarizeAllCoolingReason(ordered, modelKey, scope, now);
       throw new GeminiAllKeysExhaustedError(
-        scope === 'search'
-          ? `Wszystkie klucze (${ordered.map((s) => s.label).join(', ')}) oczekują w oknie cooldown dla Google Search Grounding.`
-          : `Wszystkie skonfigurowane klucze (${ordered.map((s) => s.label).join(', ')}) oczekują w oknie cooldown 429.`,
-        429,
+        summary.message,
+        summary.dominantStatus,
         contextSummary,
         ordered.map((s) => s.label),
       );
@@ -589,6 +927,7 @@ export async function runWithGeminiFailover<T>(
     let switchedFromLabel: string | null = null;
     let switchReason = '';
     const triedLabels: string[] = [];
+    const quotaKindsSeen = new Set<GeminiQuotaKind>();
     const callTimeoutMs =
       options?.timeoutMs ??
       (scope === 'search' ? SEARCH_CALL_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS);
@@ -598,7 +937,8 @@ export async function runWithGeminiFailover<T>(
 
     for (let i = 0; i < slotsToTry.length; i++) {
       const slot = slotsToTry[i];
-      triedLabels.push(slot.label);
+      triedLabels.push(`${slot.envName}(...${slot.keySuffix})`);
+      roundRobinCursor = (slot.index + 1) % totalPoolSize;
       const ai = createClientForSlot(slot, options?.apiVersion, callTimeoutMs);
 
       try {
@@ -606,22 +946,9 @@ export async function runWithGeminiFailover<T>(
         const data = await withCallTimeout(
           operation(ai, slot),
           callTimeoutMs,
-          `${slot.envName} (${scope})`,
+          `${slot.envName} (${modelKey}/${scope})`,
         );
-        // Advance the preferred slot after every successful request. Previously
-        // the just-used slot stayed preferred, so isolated requests could keep
-        // hitting the same key instead of distributing work across the pool.
-        const nextPool = getGeminiKeyPool().filter(
-          (candidate) => !permanentlyInvalidAuthSlots.has(candidate.index),
-        );
-        const currentPosition = nextPool.findIndex((candidate) => candidate.index === slot.index);
-        preferredSlotIndex =
-          currentPosition >= 0 && nextPool.length > 0
-            ? nextPool[(currentPosition + 1) % nextPool.length].index
-            : slot.index;
-        if (!bypassCooldown) {
-          clearKeyCooldown(slot.index, scope);
-        }
+        clearKeyCooldown(slot.index, scope, modelKey);
 
         const failoverNotice: FailoverNotice | undefined = switchedFromLabel
           ? {
@@ -638,31 +965,44 @@ export async function runWithGeminiFailover<T>(
         lastError = err;
         const check = isQuotaOrAuthError(err);
         if (check.match) {
-          console.error(
-            `[Gemini Failover][${scope}] ${slot.envName}:`,
-            formatReadableGeminiError(check.raw),
+          const diag = extractQuotaDiagnostics(check.raw, check.isAuth);
+          quotaKindsSeen.add(diag.quotaKind);
+          console.info(
+            `[Gemini Failover][${scope}][${modelKey}] ${slot.envName}(...${slot.keySuffix}) [${diag.quotaKind}${diag.quotaId ? ` ${diag.quotaId}` : ''}${diag.quotaValue !== undefined ? ` limit=${diag.quotaValue}` : ''}${diag.retryDelay ? ` retry=${diag.retryDelay}` : ''}]:`,
+            diag.readableMessage,
           );
           if (!bypassCooldown) {
-            markKeyCooldown(slot.index, check.isAuth, check.raw, scope);
-            if (check.isAuth) {
+            markKeyCooldown(slot.index, check.isAuth, check.raw, scope, modelKey);
+            if (check.isAuth && isInvalidApiKeyError(check.raw)) {
               // API_KEY_INVALID/UNAUTHENTICATED will not recover in this process.
-              // Remove the key from subsequent failover attempts until redeploy.
               permanentlyInvalidAuthSlots.add(slot.index);
+              permanentAuthMessages.set(slot.index, diag.readableMessage);
             }
           }
           if (i < slotsToTry.length - 1) {
             if (!switchedFromLabel) {
               switchedFromLabel = slot.label;
-              switchReason = check.isQuota
-                ? 'Przekroczono limit zapytań (429 RESOURCE_EXHAUSTED)'
-                : 'Błąd autoryzacji klucza (403)';
+              switchReason = formatQuotaKindLabelPl(diag.quotaKind);
             }
             continue;
           }
+
+          const allLimitZero =
+            quotaKindsSeen.size === 1 && quotaKindsSeen.has('limit_zero');
+          const allPerDay =
+            !allLimitZero &&
+            Array.from(quotaKindsSeen).every(
+              (k) => k === 'per_day' || k === 'limit_zero',
+            );
+          const modelLabel = modelKey !== 'default' ? ` dla modelu ${modelKey}` : '';
           throw new GeminiAllKeysExhaustedError(
             check.isQuota
-              ? `Wszystkie skonfigurowane klucze (${triedLabels.join(', ')}) osiągnęły limit 429 RESOURCE_EXHAUSTED.`
-              : `Wszystkie skonfigurowane klucze (${triedLabels.join(', ')}) odrzuciły autoryzację.`,
+              ? allLimitZero
+                ? `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) mają limit=0${modelLabel}.`
+                : allPerDay
+                ? `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) wyczerpały limit dzienny (PerDay)${modelLabel}.`
+                : `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) osiągnęły limit 429 RESOURCE_EXHAUSTED${modelLabel}.`
+              : `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) odrzuciły autoryzację${modelLabel}.`,
             check.isQuota ? 429 : 403,
             contextSummary,
             triedLabels,
@@ -675,7 +1015,7 @@ export async function runWithGeminiFailover<T>(
         ) {
           transientRetries += 1;
           console.warn(
-            `[Gemini Transient][${scope}] ${slot.envName}: ponawiam na kolejnym slocie...`,
+            `[Gemini Transient][${scope}][${modelKey}] ${slot.envName}(...${slot.keySuffix}): ponawiam na kolejnym slocie...`,
           );
           await sleep(500);
           continue;
@@ -809,11 +1149,7 @@ WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativ
   * "stockSearchQueries.broad": 2 bezpieczne słowa ratunkowe po angielsku mocno osadzone w finansach (np. "finance money", "banking office", "real estate").
   * "stockSearchQueries.polishQuery": 2–3 słowa po polsku pod parametr locale=pl-PL w Pexels (np. "liczenie pieniędzy gotówka", "podpis umowy biurko", "oszczędzanie monety").
 - RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć INNE zapytania i inne plany zdjęciowe (zmieniaj rytm: zbliżenie detalu -> ujęcie osoby/emocji -> nowoczesne biuro/miasto -> dokument/karty/gotówka -> końcowe ujęcie pod CTA), aby wyszukiwarka nie pobrała identycznych ujęć do dwóch scen!
-	- "negativeExclusions": zawsze podaj 3–4 wykluczenia pod konkretny temat sceny ORAZ obowiązkowo uwzględnij blokady: "obcy interfejs aplikacji lub angielski tekst na ekranie telefonu", "flagi USA i amerykańskie znaki", "sceny religijne lub niespójne z finansami", "znaki wodne".
-- ŹRÓDŁO FAKTÓW: News pochodzi z Bankier.pl. Wszystkie liczby i fakty merytoryczne muszą pochodzić wyłącznie z tytułu, treści, articleFacts albo zweryfikowanego Google Search. Nie dopisuj liczb, prognoz ani „dowodów społecznych”.
-- KONTEKST POLSKI: Jeśli temat dotyczy Polski, ZUS, emerytur, rent, składek lub złotych, nie używaj słowa „dollars”, dolarów ani wizualiów USD, amerykańskich flag, kluczy do mieszkania, domu lub nieruchomości — chyba że news wprost dotyczy mieszkań/nieruchomości albo USD. Preferuj starszą osobę, dokument świadczenia, przelew, budżet, składki i wykres demograficzny.
-- Każda scena typu fact/proof/context zawierająca liczbę musi mieć konkretne visualCriteriaPl zgodne z tezą sceny oraz negativeExclusions blokujące sprzeczne waluty i motywy. W odpowiedzi ustaw sourceLabel na "Źródło: Bankier.pl" albo, gdy wynika to z treści, "Źródło: Bankier.pl / dane ZUS".
-`;
+- "negativeExclusions": zawsze podaj 3–4 wykluczenia pod konkretny temat sceny ORAZ obowiązkowo uwzględnij blokady: "obcy interfejs aplikacji lub angielski tekst na ekranie telefonu", "flagi USA i amerykańskie znaki", "sceny religijne lub niespójne z finansami", "znaki wodne".`;
 
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
@@ -845,7 +1181,13 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
           }),
-        { scope: 'search', skipIfAllCooling: true, timeoutMs: 12_000, maxTransientRetries: 0 },
+        {
+          model: 'gemini-4-hydrogen',
+          scope: 'search',
+          skipIfAllCooling: true,
+          timeoutMs: 12_000,
+          maxTransientRetries: 0,
+        },
       );
 
       if (groundingResult.failoverNotice) {
@@ -927,10 +1269,6 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
       : req.sceneCountMode === '6-8'
       ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
       : 'DOKŁADNIE 8 dynamicznych scen (tryb standardowy; fallback do starszego zakresu tylko po ręcznym wyborze trybu 4–5 lub 6–8).';
-  const evidenceDirective =
-    req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
-      ? 'W standardowych 8 scenach co najmniej dwie sceny typu "proof" muszą pokazać konkretny dowód liczbowy z NEWSU lub sekcji FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH: kwotę, zmianę procentową, stopę albo porównanie. W onScreenText można użyć krótkich cyfr, ale nie wymyślaj żadnej liczby, jeśli nie wynika ze źródła; gdy źródło nie podaje liczby, użyj jakościowego faktu zamiast sztucznego social proof.'
-      : 'Dowody liczbowe muszą wynikać wyłącznie z materiału źródłowego lub zweryfikowanych faktów; nie dopisuj danych.';
 
   const extractedFactsBlock =
     Array.isArray(req.articleFacts) && req.articleFacts.length > 0
@@ -951,13 +1289,15 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Format wideo: ${req.videoFormat === 'auto' ? 'Wybierz najlepszy z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
   * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd lub stratę. Maksymalnie 4–6 słów mówionych, onScreenText ≤8 słów, bez wstępu typu "dzisiaj opowiem".
-  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań! Przy ZUS/emeryturach użyj starszej osoby, dokumentu emerytalnego, przelewu lub wykresu, nigdy kluczy/domów.
-  * Dowód i wiarygodność: ${evidenceDirective}
-  * Przed ostatnią sceną musi pojawić się logiczny most: najpierw „co ta wiadomość oznacza dla Twojego budżetu”, potem „sprawdź własne liczby w kalkulatorze/porównywarce”, dopiero na końcu oferta. Nie przeskakuj bezpośrednio z makrotematu do bonusu lub konta.
-  * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie), dopasowane do tematu (np. kalkulator emerytalny/budżetowy zamiast przypadkowych kont).
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań!
+  * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie).
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę).
   * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta — po 4–5 słów na sceny 2..7, telegraficzne zwięzłe zdania bez zbędnych przymiotników).
 - KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE w odpowiedniej polskiej odmianie (np. "tysiąc pięćset złotych", "pięć i pół procenta", "raport finansowy dwadzieścia cztery kropka pl"). Zero skrótów cyfrowych ani "https://" w tekście mówionym!
+- ŹRÓDŁO FAKTÓW ("sourceLabel") I KONTEKST POLSKI:
+  * Ustaw główne pole "sourceLabel" na zwięzłą etykietę źródła faktów (np. "Źródło: Bankier.pl / dane ZUS" gdy temat dotyczy emerytur/ZUS/składek/waloryzacji albo "Źródło: Bankier.pl").
+  * Dla scen faktowych ("fact", "proof", "context") ustaw "clips[].sourceLabel" zgodne z powyższym źródłem, a dla "hook" i "payoff_cta" zostaw pusty ciąg lub pomiń.
+  * Cały kontekst osadzaj w realiach polskich (PLN, NBP, ZUS, KNF, MF, polskie banki), bez dolarów czy amerykańskich odniesień, chyba że news wprost dotyczy USA/USD.
 - Tryb integracji oferty afiliacyjnej: ${req.offerMode}
 - Warianty hooka i CTA:
   * Wygeneruj dokładnie 3 warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy, z konkretną liczbą z newsa; pamiętaj o zapisie słownym w "voiceoverOpening").
@@ -1132,7 +1472,6 @@ Zasada dopasowania oferty i ruchu:
             'onScreenText',
             'voiceoverPl',
             'estimatedSpeechSec',
-            'sourceLabel',
           ],
         },
       },
@@ -1294,26 +1633,18 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      // A 503 is a provider-side transient error, not proof that the current
-      // API key is exhausted. Still try the next key once before using the
-      // lighter-model fallback.
-      { timeoutMs: 22_000, maxTransientRetries: 1 },
+      { model: 'gemini-4-hydrogen', timeoutMs: 28_000, maxTransientRetries: 0 },
     );
   } catch (primaryErr) {
-    const check = isQuotaOrAuthError(primaryErr);
-    const shouldFallbackToLite =
-      primaryErr instanceof GeminiAllKeysExhaustedError ||
-      isTransientServerError(primaryErr) ||
-      check.isQuota ||
-      check.raw.includes('504') ||
-      check.raw.includes('DEADLINE_EXCEEDED');
-    if (!shouldFallbackToLite) {
+    if (!shouldFallbackToLiteModel(primaryErr)) {
       throw primaryErr;
     }
 
-    console.warn(
+    console.info(
       '[Gemini Model Fallback] gemini-4-hydrogen przeciążony/wyczerpany — przełączam na gemini-3.1-flash-lite:',
-      primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+      formatReadableGeminiError(
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+      ),
     );
     scriptResult = await runWithGeminiFailover(
       `${scriptWorkContext} [fallback gemini-3.1-flash-lite]`,
@@ -1327,7 +1658,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { bypassCooldown: true, timeoutMs: 25_000, maxTransientRetries: 1 },
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 25_000, maxTransientRetries: 0 },
     );
   }
 
@@ -1435,7 +1766,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
               responseSchema: compactClipsSchema,
             },
           }),
-        { bypassCooldown: true, timeoutMs: 18_000, maxTransientRetries: 0 },
+        { model: 'gemini-3.1-flash-lite', timeoutMs: 18_000, maxTransientRetries: 0 },
       );
 
       if (compactResult.failoverNotice) {
@@ -1571,12 +1902,15 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       }
     : undefined;
 
+  const defaultSourceLabel =
+    String(parsed.sourceLabel || '').trim() ||
+    (/zus|emeryt|waloryzac|składk|świadczen/i.test(
+      `${req.articleTitle} ${req.articleText} ${(req.articleFacts ?? []).join(' ')}`,
+    )
+      ? 'Źródło: Bankier.pl / dane ZUS'
+      : 'Źródło: Bankier.pl');
+
   const sanitized = sanitizeGeneratedScriptClips((parsed.clips ?? []).slice(0, 8));
-  const sourceLabel = /\b(zus|zakład ubezpieczeń społecznych|emerytur|rent|świadczeni|składek)\b/i.test(
-    `${req.articleTitle} ${req.articleText}`,
-  )
-    ? 'Źródło: Bankier.pl / dane ZUS'
-    : 'Źródło: Bankier.pl';
   let timeCursor = 0;
   const finalClips = sanitized.clips.map((c, idx, arr) => {
     const dur = Math.max(
@@ -1591,7 +1925,10 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     const role = isFirst ? 'hook' : isLast ? 'payoff_cta' : c.role || 'fact';
     const hookVoiceover = isFirst ? strengthenGeneratedHookText(c.voiceoverPl) : c.voiceoverPl;
     const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 72) : c.onScreenText;
-    const isFactualScene = role === 'fact' || role === 'proof' || role === 'context';
+    const sceneSourceLabel =
+      role === 'fact' || role === 'proof' || role === 'context'
+        ? String(c.sourceLabel || '').trim() || defaultSourceLabel
+        : undefined;
     return {
       ...c,
       index: idx + 1,
@@ -1600,6 +1937,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       endSec,
       targetDurationSec: Number(dur.toFixed(1)),
       ...(isFirst ? { voiceoverPl: hookVoiceover, onScreenText: hookOnScreen } : {}),
+      ...(sceneSourceLabel ? { sourceLabel: sceneSourceLabel } : {}),
       negativeExclusions: Array.isArray(c.negativeExclusions) ? c.negativeExclusions : [],
       stockSearchQueries: c.stockSearchQueries || {
         specific: 'finance money banknotes',
@@ -1607,7 +1945,6 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         broad: 'finance',
         polishQuery: 'finanse pieniądze',
       },
-      ...(isFactualScene ? { sourceLabel } : {}),
     };
   });
 
@@ -1625,7 +1962,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
 
   return {
     scriptTitle: parsed.scriptTitle,
-    sourceLabel,
+    sourceLabel: defaultSourceLabel,
     totalDurationSec: Number(timeCursor.toFixed(1)) || parsed.totalDurationSec || 18,
     hookAnalysis: {
       ...parsed.hookAnalysis,

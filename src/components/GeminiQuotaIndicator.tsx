@@ -130,7 +130,10 @@ export function GeminiQuotaIndicator({
         const hasTimer =
           prev.nextResetSec > 0 ||
           prev.keys.some(
-            (k) => k.nextResetSec > 0 || (k.searchCooldownRemainingSec ?? 0) > 0,
+            (k) =>
+              k.nextResetSec > 0 ||
+              (k.searchCooldownRemainingSec ?? 0) > 0 ||
+              Boolean(k.modelCooldowns?.some((m) => m.cooldownRemainingSec > 0)),
           );
         if (!hasTimer) return prev;
 
@@ -142,6 +145,12 @@ export function GeminiQuotaIndicator({
             0,
             (k.searchCooldownRemainingSec ?? 0) - 1,
           );
+          const nextModelCooldowns = k.modelCooldowns
+            ?.map((m) => ({
+              ...m,
+              cooldownRemainingSec: Math.max(0, m.cooldownRemainingSec - 1),
+            }))
+            .filter((m) => m.cooldownRemainingSec > 0);
           const nextStatus: GeminiKeyQuotaSlotStatus['status'] =
             nextCool > 0
               ? 'cooldown'
@@ -162,6 +171,9 @@ export function GeminiQuotaIndicator({
                   searchStatus: nextSearchCool > 0 ? 'cooldown' : 'ready',
                 }
               : {}),
+            ...(nextModelCooldowns && nextModelCooldowns.length > 0
+              ? { modelCooldowns: nextModelCooldowns }
+              : { modelCooldowns: undefined }),
           };
         });
 
@@ -441,6 +453,11 @@ export function GeminiQuotaIndicator({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
                         {key.envName}
+                        {key.keySuffix && (
+                          <span className="ml-1.5 text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                            …{key.keySuffix}
+                          </span>
+                        )}
                       </span>
                       <div className="flex items-center gap-1.5 text-[11px] shrink-0">
                         <span className={`font-semibold ${stateTextClass}`}>
@@ -479,14 +496,44 @@ export function GeminiQuotaIndicator({
                         {key.lastError}
                       </p>
                     )}
-                    {!key.lastError && key.searchStatus === 'cooldown' && (
-                      <p className="text-[10px] text-amber-800/90 dark:text-amber-300 leading-snug break-words">
-                        Search Grounding: limit 429 (
-                        {key.searchCooldownRemainingSec ?? 0}s) · Generowanie
-                        skryptów: gotowe
-                        {key.searchLastError ? ` — ${key.searchLastError}` : ''}
-                      </p>
+                    {key.modelCooldowns && key.modelCooldowns.length > 0 && (
+                      <div className="space-y-0.5">
+                        {key.modelCooldowns.map((mc) => {
+                          const kindText =
+                            mc.quotaKind === 'limit_zero'
+                              ? 'limit=0'
+                              : mc.quotaKind === 'per_day'
+                              ? 'limit dzienny'
+                              : mc.quotaKind === 'per_minute'
+                              ? 'limit min.'
+                              : mc.quotaKind === 'auth'
+                              ? 'błąd 403'
+                              : 'limit 429';
+                          return (
+                            <p
+                              key={`${mc.scope}-${mc.model}`}
+                              className="text-[10px] text-amber-800/90 dark:text-amber-300 leading-snug break-words"
+                            >
+                              <span className="font-mono font-medium">
+                                {mc.model}
+                              </span>
+                              {mc.scope === 'search' ? ' (Search)' : ''}: {kindText}{' '}
+                              ({mc.cooldownRemainingSec}s)
+                            </p>
+                          );
+                        })}
+                      </div>
                     )}
+                    {!key.lastError &&
+                      (!key.modelCooldowns || key.modelCooldowns.length === 0) &&
+                      key.searchStatus === 'cooldown' && (
+                        <p className="text-[10px] text-amber-800/90 dark:text-amber-300 leading-snug break-words">
+                          Search Grounding: limit 429 (
+                          {key.searchCooldownRemainingSec ?? 0}s) · Generowanie
+                          skryptów: gotowe
+                          {key.searchLastError ? ` — ${key.searchLastError}` : ''}
+                        </p>
+                      )}
                   </div>
                 );
               })

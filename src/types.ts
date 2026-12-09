@@ -190,10 +190,19 @@ export interface FailoverNotice {
   switchedAt: string;
 }
 
+export interface GeminiModelCooldownInfo {
+  model: string;
+  scope: 'standard' | 'search';
+  quotaKind: 'per_minute' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
+  cooldownRemainingSec: number;
+  message?: string;
+}
+
 export interface GeminiKeyQuotaSlotStatus {
   index: number;
   envName: string;
   label: string;
+  keySuffix?: string;
   usedInWindow: number;
   maxRpm: number;
   status: 'ready' | 'throttled' | 'cooldown';
@@ -204,6 +213,7 @@ export interface GeminiKeyQuotaSlotStatus {
   searchStatus?: 'ready' | 'cooldown';
   searchCooldownRemainingSec?: number;
   searchLastError?: string;
+  modelCooldowns?: GeminiModelCooldownInfo[];
 }
 
 export interface GeminiQuotaStatusResponse {
@@ -259,7 +269,7 @@ export interface AutomationPack12 {
 
 export interface GeneratedScript {
   scriptTitle: string;
-  sourceLabel: string;
+  sourceLabel?: string;
   totalDurationSec: number;
   hookAnalysis: {
     formulaUsed: Exclude<HookFormula, 'auto'>;

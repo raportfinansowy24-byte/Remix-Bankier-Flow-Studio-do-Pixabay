@@ -5,8 +5,116 @@ import {
   type FailoverNotice,
   type NewsItem,
 } from '../src/types.ts';
-import { isQuotaOrAuthError, runWithGeminiFailover } from './gemini.ts';
+import {
+  formatReadableGeminiError,
+  isQuotaOrAuthError,
+  runWithGeminiFailover,
+  shouldFallbackToLiteModel,
+} from './gemini.ts';
 import { matchOffersToNews } from './offers.ts';
+
+async function runBankierGeminiWithLiteFallback(
+  contextSummary: string,
+  contents: string,
+  options: { scope: 'standard' | 'search'; useSearchTool?: boolean },
+) {
+  // For RSS curation without Google Search, Flash Lite is fast (~1-2s) and avoids 504 deadlines.
+  if (!options.useSearchTool) {
+    try {
+      return await runWithGeminiFailover(
+        contextSummary,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents,
+          }),
+        {
+          model: 'gemini-3.1-flash-lite',
+          scope: options.scope,
+          skipIfAllCooling: true,
+          timeoutMs: 20_000,
+          maxTransientRetries: 0,
+        },
+      );
+    } catch (liteErr) {
+      if (!shouldFallbackToLiteModel(liteErr)) {
+        throw liteErr;
+      }
+      console.info(
+        `[Bankier Fallback] gemini-3.1-flash-lite (${options.scope}) niedostępny — przełączam na gemini-4-hydrogen:`,
+        formatReadableGeminiError(
+          liteErr instanceof Error ? liteErr.message : String(liteErr),
+        ),
+      );
+      return await runWithGeminiFailover(
+        `${contextSummary} [fallback gemini-4-hydrogen]`,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          }),
+        {
+          model: 'gemini-4-hydrogen',
+          scope: options.scope,
+          skipIfAllCooling: true,
+          timeoutMs: 28_000,
+          maxTransientRetries: 0,
+        },
+      );
+    }
+  }
+
+  try {
+    return await runWithGeminiFailover(
+      contextSummary,
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        }),
+      {
+        model: 'gemini-4-hydrogen',
+        scope: options.scope,
+        skipIfAllCooling: true,
+        timeoutMs: 24_000,
+        maxTransientRetries: 0,
+      },
+    );
+  } catch (primaryErr) {
+    if (!shouldFallbackToLiteModel(primaryErr)) {
+      throw primaryErr;
+    }
+    console.info(
+      `[Bankier Fallback] gemini-4-hydrogen (${options.scope}) niedostępny — przełączam na gemini-3.1-flash-lite:`,
+      formatReadableGeminiError(
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+      ),
+    );
+    return await runWithGeminiFailover(
+      `${contextSummary} [fallback gemini-3.1-flash-lite]`,
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents,
+          config: { tools: [{ googleSearch: {} }] },
+        }),
+      {
+        model: 'gemini-3.1-flash-lite',
+        scope: options.scope,
+        skipIfAllCooling: true,
+        timeoutMs: 24_000,
+        maxTransientRetries: 0,
+      },
+    );
+  }
+}
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const RSS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -751,17 +859,10 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów:
 - "viralReason": krótkie uzasadnienie (max 14 słów), dlaczego zatrzyma widza w 0-2s`;
 
   try {
-    const { data: response, failoverNotice } = await runWithGeminiFailover(
+    const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Selekcja 6 tematów finansowych z RSS (${todayIso})`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-      { scope: 'standard', skipIfAllCooling: true },
+      prompt,
+      { scope: 'standard', useSearchTool: false },
     );
 
     const rawText = (response.text ?? '').trim();
@@ -885,18 +986,10 @@ Zwróć wyłącznie poprawny JSON:
 Jeśli nie możesz potwierdzić dokładnych liczb dla tego artykułu, opisz wyłącznie zweryfikowany kontekst bez zmyślania cyfr i zwróć krótką tablicę facts.`;
 
   try {
-    const { data: response, failoverNotice } = await runWithGeminiFailover(
+    const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Pobieranie leadu i liczb z artykułu: „${rawItem.title.slice(0, 70)}”`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: enrichPrompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-      { scope: 'search', skipIfAllCooling: true },
+      enrichPrompt,
+      { scope: 'search', useSearchTool: true },
     );
 
     const rawText = (response.text ?? '').trim();
@@ -1020,18 +1113,10 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
 - "viralReason": krótkie, naturalne uzasadnienie po polsku (max 14 słów), dlaczego ten temat zatrzyma widza w pierwszej sekundzie`;
 
   try {
-    const { data: response, failoverNotice } = await runWithGeminiFailover(
+    const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Automatyczna selekcja 6 najbardziej viralowych wiadomości finansowych (${todayIso})`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-      { scope: 'search', skipIfAllCooling: true },
+      prompt,
+      { scope: 'search', useSearchTool: true },
     );
 
     const rawText = (response.text ?? '').trim();
@@ -1198,18 +1283,10 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
 - "viralReason": krótkie uzasadnienie po polsku (max 14 słów) pod kątem hooka 0–2s`;
 
   try {
-    const { data: response, failoverNotice } = await runWithGeminiFailover(
+    const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Wyszukiwanie tematów finansowych dla frazy: „${query}”`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-      { scope: 'search', skipIfAllCooling: true },
+      prompt,
+      { scope: 'search', useSearchTool: true },
     );
 
     const rawText = (response.text ?? '').trim();

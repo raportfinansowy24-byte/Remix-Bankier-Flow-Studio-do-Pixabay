@@ -21,7 +21,7 @@ import {
   evaluatePreRenderQa,
   normalizeVoiceoverForKaraokeDisplay,
 } from '../src/utils/scriptQa.ts';
-import { runWithGeminiFailover } from './gemini.ts';
+import { formatReadableGeminiError, runWithGeminiFailover } from './gemini.ts';
 import { proxyMediaAsset } from './media.ts';
 
 const execFileAsync = promisify(execFile);
@@ -680,14 +680,20 @@ async function runGeneratePolishTtsForScriptInternal(params: {
         }
         return Buffer.from(base64Audio, 'base64');
       },
-      { apiVersion: 'v1beta', timeoutMs: 35_000 },
+      { model: 'gemini-3.8-flash-tts', apiVersion: 'v1beta', timeoutMs: 35_000 },
     );
     ttsProvider = 'gemini';
   } catch (flashTtsErr) {
-    console.warn(
-      '[Gemini TTS] Przełączenie awaryjne z gemini-3.8-flash-tts na gemini-3.8-flash-lite-tts:',
+    const flashErrSummary = formatReadableGeminiError(
       flashTtsErr instanceof Error ? flashTtsErr.message : String(flashTtsErr),
     );
+    console.info(
+      '[Gemini TTS] Przełączenie awaryjne z gemini-3.8-flash-tts na gemini-3.8-flash-lite-tts:',
+      flashErrSummary,
+    );
+    ttsFallbackNotice = ttsFallbackNotice
+      ? `${ttsFallbackNotice} Flash TTS: ${flashErrSummary.slice(0, 140)}`
+      : `Przełączono na gemini-3.8-flash-lite-tts (${flashErrSummary.slice(0, 140)})`;
     result = await runWithGeminiFailover(
       `Generowanie lektora PL One-Take (Gemini Flash Lite TTS ${voice})`,
       async (ai) => {
@@ -722,7 +728,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
         }
         return Buffer.from(audioOut.data, 'base64');
       },
-      { apiVersion: 'v1beta', timeoutMs: 30_000 },
+      { model: 'gemini-3.8-flash-lite-tts', apiVersion: 'v1beta', timeoutMs: 30_000 },
     );
     ttsProvider = 'gemini-lite';
   }

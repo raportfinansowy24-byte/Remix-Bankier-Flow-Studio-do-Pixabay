@@ -28,6 +28,7 @@ import {
   getGeminiQuotaStatus,
   getOrderedKeyPool,
   isQuotaOrAuthError,
+  logGeminiKeyPoolStartupSummary,
   markKeyCooldown,
   setPreferredKeySlot,
   transformNewsToScript,
@@ -710,12 +711,24 @@ async function bootstrap() {
             updatedAt: new Date().toISOString(),
           });
           const assembledRecord = result as typeof result & Record<string, unknown>;
+          const resolvedOutputUrl =
+            typeof assembledRecord.videoUrl === 'string'
+              ? assembledRecord.videoUrl
+              : typeof assembledRecord.outputUrl === 'string'
+              ? assembledRecord.outputUrl
+              : undefined;
+          const resolvedDurationSeconds =
+            typeof assembledRecord.durationSec === 'number'
+              ? assembledRecord.durationSec
+              : typeof assembledRecord.durationSeconds === 'number'
+              ? assembledRecord.durationSeconds
+              : undefined;
           void persistShortJob({
             id: body.jobId!,
             status: 'completed',
-            outputUrl: typeof assembledRecord.outputUrl === 'string' ? assembledRecord.outputUrl : undefined,
+            outputUrl: resolvedOutputUrl,
             outputFilename: typeof assembledRecord.filename === 'string' ? assembledRecord.filename : undefined,
-            durationSeconds: typeof assembledRecord.durationSeconds === 'number' ? assembledRecord.durationSeconds : undefined,
+            durationSeconds: resolvedDurationSeconds,
             fileSizeBytes: typeof assembledRecord.fileSizeBytes === 'number' ? assembledRecord.fileSizeBytes : undefined,
           }).catch((error) => console.warn('[Supabase] Nie zapisano zakończenia renderowania:', error));
           return result;
@@ -1143,7 +1156,7 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
       switchedFromLabel?: string,
       switchReason?: string,
     ): Promise<void> => {
-      const ordered = getOrderedKeyPool(triedSlotIndices);
+      const ordered = getOrderedKeyPool(triedSlotIndices, 'standard', 'gemini-3.8-live');
       if (ordered.length === 0) {
         const configuredNames = getGeminiKeyPool()
           .map((k) => k.envName)
@@ -1267,7 +1280,7 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
           lastErr = err;
           const check = isQuotaOrAuthError(err);
           if (check.match) {
-            markKeyCooldown(slot.index, check.isAuth);
+            markKeyCooldown(slot.index, check.isAuth, check.raw, 'standard', 'gemini-3.8-live');
             triedSlotIndices.add(slot.index);
             if (!prevFailedLabel) {
               prevFailedLabel = slot.label;
@@ -1297,7 +1310,7 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
       if (isClosed || isReconnecting) return;
       isReconnecting = true;
       try {
-        markKeyCooldown(failedSlot.index, isAuth);
+        markKeyCooldown(failedSlot.index, isAuth, reason, 'standard', 'gemini-3.8-live');
         triedSlotIndices.add(failedSlot.index);
         try {
           liveSession?.close();
@@ -1361,6 +1374,7 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Bankier Flow Studio listening on http://0.0.0.0:${PORT}`);
+    logGeminiKeyPoolStartupSummary();
   });
 }
 

@@ -1,6 +1,10 @@
 import sharp from 'sharp';
 import { type VisualAsset } from '../src/types.ts';
-import { runWithGeminiFailover } from './gemini.ts';
+import {
+  formatReadableGeminiError,
+  runWithGeminiFailover,
+  shouldFallbackToLiteModel,
+} from './gemini.ts';
 
 export const STRICT_916_WIDTH = 1080;
 export const STRICT_916_HEIGHT = 1920;
@@ -363,18 +367,45 @@ Zwróć wyłącznie JSON — tablicę do 3 obiektów z polami:
 - "url": bezpośredni URL do obrazu (.jpg, .png, .webp) jeśli znany z oficjalnego źródła (np. NBP, bankier.pl, oficjalna strona banku), w przeciwnym razie pusty string
 - "title": krótki opis grafiki po polsku (np. "Baner oferty bankowej", "Wykres stóp NBP")`;
 
-    const { data: response } = await runWithGeminiFailover(
-      `Wyszukiwanie grafik prasowych i ofertowych 9:16 dla: „${articleTitle.slice(0, 60)}”`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-          },
-        }),
-      { scope: 'search', skipIfAllCooling: true },
-    );
+    const pressContext = `Wyszukiwanie grafik prasowych i ofertowych 9:16 dla: „${articleTitle.slice(0, 60)}”`;
+    let responseResult;
+    try {
+      responseResult = await runWithGeminiFailover(
+        pressContext,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+            },
+          }),
+        { model: 'gemini-4-hydrogen', scope: 'search', skipIfAllCooling: true },
+      );
+    } catch (primaryErr) {
+      if (!shouldFallbackToLiteModel(primaryErr)) {
+        throw primaryErr;
+      }
+      console.info(
+        '[Media Fallback] gemini-4-hydrogen niedostępny — przełączam na gemini-3.1-flash-lite:',
+        formatReadableGeminiError(
+          primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+        ),
+      );
+      responseResult = await runWithGeminiFailover(
+        `${pressContext} [fallback gemini-3.1-flash-lite]`,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: prompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+            },
+          }),
+        { model: 'gemini-3.1-flash-lite', scope: 'search', skipIfAllCooling: true },
+      );
+    }
+    const { data: response } = responseResult;
 
     const raw = (response.text ?? '').trim();
     const match = raw.match(/\[[\s\S]*\]/);

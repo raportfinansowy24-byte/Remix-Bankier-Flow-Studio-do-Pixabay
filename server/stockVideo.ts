@@ -8,7 +8,11 @@ import {
   type MatchedStockVideoClip,
   type StockSceneClip,
 } from '../src/types.ts';
-import { runWithGeminiFailover } from './gemini.ts';
+import {
+  formatReadableGeminiError,
+  runWithGeminiFailover,
+  shouldFallbackToLiteModel,
+} from './gemini.ts';
 import {
   cleanupExpiredAssemblyJobs,
   getJobDir,
@@ -956,20 +960,47 @@ Poniżej znajdują się miniatury JPEG kandydatów oznaczone ich dokładnym "can
     required: ['selections'],
   };
 
-  const res = await runWithGeminiFailover(
-    `Reranking i weryfikacja wizualna ${params.scenesToEvaluate.length} scen stockowych (Pixabay/Pexels)`,
-    (ai) =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: parts,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: rerankSchema,
-        },
-      }),
-    { timeoutMs: 40_000 },
-  );
+  const rerankContext = `Reranking i weryfikacja wizualna ${params.scenesToEvaluate.length} scen stockowych (Pixabay/Pexels)`;
+  let res;
+  try {
+    res = await runWithGeminiFailover(
+      rerankContext,
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: parts,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: rerankSchema,
+          },
+        }),
+      { model: 'gemini-4-hydrogen', timeoutMs: 40_000 },
+    );
+  } catch (primaryErr) {
+    if (!shouldFallbackToLiteModel(primaryErr)) {
+      throw primaryErr;
+    }
+    console.info(
+      '[Stock Rerank Fallback] gemini-4-hydrogen niedostępny — przełączam na gemini-3.1-flash-lite:',
+      formatReadableGeminiError(
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+      ),
+    );
+    res = await runWithGeminiFailover(
+      `${rerankContext} [fallback gemini-3.1-flash-lite]`,
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: parts,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: rerankSchema,
+          },
+        }),
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 40_000 },
+    );
+  }
 
   const raw = (res.data.text ?? '').trim()
     .replace(/^```(?:json)?\s*/i, '')
