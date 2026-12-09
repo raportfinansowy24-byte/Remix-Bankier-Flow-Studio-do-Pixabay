@@ -269,7 +269,7 @@ export interface AutomationPack12 {
 
 export interface GeneratedScript {
   scriptTitle: string;
-  sourceLabel?: string;
+  sourceLabel: string;
   totalDurationSec: number;
   hookAnalysis: {
     formulaUsed: Exclude<HookFormula, 'auto'>;
