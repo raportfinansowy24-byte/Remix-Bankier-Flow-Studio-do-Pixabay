@@ -1200,19 +1200,25 @@ function buildAssSubtitlesContent(params: {
             const startStr = formatAssTime(slot.start);
             const endStr = formatAssTime(Math.min(hardCapEnd, slot.end));
 
-            let wordCounterGlow = 0;
-            const glowLineStr = chunk.lines
-              .map((line) =>
-                line
-                  .map((w) => {
-                    const isAct = wordCounterGlow++ === activeIdx;
-                    return isAct
-                      ? `{\\1c${captionColors.activeAss}\\3c${captionColors.glowAss}\\bord6\\blur7\\shad0}${w.display}`
-                      : `{\\alpha&HFF&}${w.display}`;
-                  })
-                  .join(' '),
-              )
-              .join('\\N');
+            if (captionColors.hasRedGlow) {
+              let wordCounterGlow = 0;
+              const glowLineStr = chunk.lines
+                .map((line) =>
+                  line
+                    .map((w) => {
+                      const isAct = wordCounterGlow++ === activeIdx;
+                      return isAct
+                        ? `{\\b1\\1c${captionColors.activeAss}\\3c${captionColors.glowAss}\\bord8\\blur8\\shad0}${w.display}`
+                        : `{\\b1\\1c${captionColors.inactiveGlowPrimaryAss}\\3c${captionColors.inactiveGlowBorderAss}\\bord5\\blur6\\shad0}${w.display}`;
+                    })
+                    .join(' '),
+                )
+                .join('\\N');
+
+              events.push(
+                `Dialogue: 0,${startStr},${endStr},KaraokeGlow,,0,0,0,,${glowLineStr}`,
+              );
+            }
 
             let wordCounterMain = 0;
             const mainLineStr = chunk.lines
@@ -1221,16 +1227,13 @@ function buildAssSubtitlesContent(params: {
                   .map((w) => {
                     const isAct = wordCounterMain++ === activeIdx;
                     return isAct
-                      ? `{\\b1\\1c${captionColors.activeAss}\\3c${captionColors.outlineAss}\\bord5\\shad0}${w.display}`
-                      : `{\\b0\\1c&H00FFFFFF&\\3c&H00101828&\\bord4\\shad1}${w.display}`;
+                      ? `{\\b1\\1c${captionColors.activeAss}\\3c${captionColors.outlineAss}\\bord6\\shad1}${w.display}`
+                      : `{\\b1\\1c&H00FFFFFF&\\3c${captionColors.outlineAss}\\bord5.5\\shad1}${w.display}`;
                   })
                   .join(' '),
               )
               .join('\\N');
 
-            events.push(
-              `Dialogue: 0,${startStr},${endStr},KaraokeGlow,,0,0,0,,${glowLineStr}`,
-            );
             events.push(
               `Dialogue: 1,${startStr},${endStr},KaraokeMain,,0,0,0,,${mainLineStr}`,
             );
@@ -1271,10 +1274,10 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: SceneHeadline,Anton,60,${captionColors.headlineHex === '#FFFFFF' ? '&H00FFFFFF&' : '&H000014FF&'},${captionColors.headlineHex === '#FFFFFF' ? '&H00FFFFFF&' : '&H000014FF&'},&H00081016,&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
+Style: SceneHeadline,Anton,60,${captionColors.headlineAss},${captionColors.headlineAss},${captionColors.outlineAss},&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
 Style: SourceLabel,Anton,34,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,48,48,0,1
 Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,560,1
-Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6.5,2,2,64,64,560,1
+Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6,2,2,64,64,560,1
 Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
 Style: EndCardGlow,Anton,90,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,64,64,0,1
 Style: EndCardDomain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,64,64,0,1

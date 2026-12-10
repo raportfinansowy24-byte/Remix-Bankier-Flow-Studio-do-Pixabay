@@ -1953,21 +1953,61 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         broad: 'finance',
         polishQuery: 'finanse pieniądze',
       },
-      };
+    };
   });
+
+  if (finalClips.length >= 6) {
+    const middleIndices = finalClips
+      .map((clip, idx) => ({ clip, idx }))
+      .filter(({ idx }) => idx > 0 && idx < finalClips.length - 1);
+    let proofCount = middleIndices.filter(({ clip }) => clip.role === 'proof').length;
+    if (proofCount < 2) {
+      const candidates = middleIndices
+        .filter(({ clip }) => clip.role !== 'proof')
+        .sort((a, b) => {
+          const scoreClip = (c: typeof a.clip, i: number) => {
+            const text = `${c.voiceoverPl} ${c.onScreenText}`;
+            const hasDigitOrUnit =
+              /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text)
+                ? 10
+                : 0;
+            const roleScore = c.role === 'fact' ? 3 : 1;
+            return hasDigitOrUnit + roleScore - i * 0.01;
+          };
+          return scoreClip(b.clip, b.idx) - scoreClip(a.clip, a.idx);
+        });
+      for (const candidate of candidates) {
+        if (proofCount >= 2) break;
+        const orig = finalClips[candidate.idx];
+        finalClips[candidate.idx] = {
+          ...orig,
+          role: 'proof',
+          roleLabel:
+            orig.roleLabel && !/fakt|kontekst/i.test(orig.roleLabel)
+              ? orig.roleLabel
+              : 'Dowód liczbowy',
+          sourceLabel: orig.sourceLabel || defaultSourceLabel,
+        };
+        proofCount += 1;
+      }
+    }
+  }
 
   if (matchedOffer && req.offerMode === 'bridge_and_comment' && finalClips.length > 0) {
     const last = finalClips[finalClips.length - 1];
-    const bridge = String(matchedOffer.clip3BridgeLine || '').trim() ||
-      'Pełne zestawienie i aktualne warunki sprawdzisz na raport finansowy dwadzieścia cztery kropka pl.';
-    const bridgeAlreadyPresent = /raport[- ]finansowy24|porównywark|kalkulator|zestawieni/i.test(
+    const compactBridge = 'Sprawdź szczegóły na raport finansowy dwadzieścia cztery kropka pl.';
+    const bridgeAlreadyPresent = /raport[- ]finansowy24|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery|porównywark|kalkulator|zestawieni/i.test(
       `${last.voiceoverPl} ${last.onScreenText}`,
     );
     if (!bridgeAlreadyPresent) {
+      const currentWords = String(last.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length;
       finalClips[finalClips.length - 1] = {
         ...last,
-        voiceoverPl: `${last.voiceoverPl.trim()} ${bridge}`.trim(),
-        onScreenText: `${last.onScreenText || 'SPRAWDŹ AKTUALNE WARUNKI'} · RAPORT-FINANSOWY24.PL`,
+        voiceoverPl:
+          currentWords <= 5
+            ? `${last.voiceoverPl.trim()} ${compactBridge}`.trim()
+            : compactBridge,
+        onScreenText: `${last.onScreenText || 'SPRAWDŹ WARUNKI'} · RAPORT-FINANSOWY24.PL`,
       };
     }
   }

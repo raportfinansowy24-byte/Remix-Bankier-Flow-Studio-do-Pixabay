@@ -21,7 +21,7 @@ import {
   type StockMatchState,
 } from '../types.ts';
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
-import { getCaptionColors } from '../utils/captionStyle.ts';
+import { DEFAULT_CAPTION_STYLE, getCaptionColors } from '../utils/captionStyle.ts';
 
 interface MobileFlowPreviewProps {
   script: GeneratedScript | null;
@@ -80,7 +80,7 @@ export function MobileFlowPreview({
   activeClipIndex,
   onSelectClip,
   captionMode = 'karaoke_voiceover',
-  captionStyle = 'red_karaoke',
+  captionStyle = DEFAULT_CAPTION_STYLE,
   matchedOfferTitle,
   assembledVideo = null,
   assembling = false,
@@ -435,7 +435,11 @@ export function MobileFlowPreview({
                     {activeClip.roleLabel}
                   </div>
                   {currentChunkView && (
-                    <div className="space-y-0.5 text-xl leading-tight caption-montserrat-glow">
+                    <div
+                      className={`space-y-0.5 text-xl leading-tight ${
+                        captionColors.hasRedGlow ? 'caption-montserrat-glow' : 'caption-neutral-stroke'
+                      }`}
+                    >
                       {(() => {
                         let cursor = 0;
                         return currentChunkView.lines.map((line, lIdx) => (
@@ -460,9 +464,17 @@ export function MobileFlowPreview({
                     </div>
                   )}
                   {activeClip.index === lastClipIndex && (
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] caption-montserrat-glow text-white">
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] text-white ${
+                        captionColors.hasRedGlow ? 'caption-montserrat-glow' : 'caption-neutral-stroke'
+                      }`}
+                    >
                       <span>raport-finansowy24.pl</span>
-                      <ArrowRight className="w-3 h-3 text-[#FF1414]" />
+                      <ArrowRight
+                        className={`w-3 h-3 ${
+                          captionColors.hasRedGlow ? 'text-[#FF1414]' : 'text-white'
+                        }`}
+                      />
                     </div>
                   )}
                 </div>

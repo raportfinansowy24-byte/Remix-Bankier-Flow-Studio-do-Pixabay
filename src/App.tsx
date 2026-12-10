@@ -25,6 +25,7 @@ import { NewsSidebar } from './components/NewsSidebar.tsx';
 import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
 
 const OfferCatalogModal = lazy(() =>
   import('./components/OfferCatalogModal.tsx').then(({ OfferCatalogModal: Modal }) => ({
@@ -211,7 +212,7 @@ function StudioApp() {
   const [lockedOfferId, setLockedOfferId] = useState('');
   const [useSearchGrounding, setUseSearchGrounding] = useState(true);
   const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('karaoke_voiceover');
-  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>('red_karaoke');
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(DEFAULT_CAPTION_STYLE);
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -1038,7 +1039,7 @@ function StudioApp() {
           voiceoverPl: clip.voiceoverPl,
           sourceLabel:
             clip.role === 'fact' || clip.role === 'proof' || clip.role === 'context'
-              ? clip.sourceLabel || targetScript.sourceLabel
+              ? clip.sourceLabel || targetScript.sourceLabel || 'Źródło: Bankier.pl'
               : undefined,
           ttsFilename: ttsSeg?.filename,
           keepOriginalAudio: false,

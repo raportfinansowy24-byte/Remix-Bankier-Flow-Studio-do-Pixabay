@@ -1052,6 +1052,19 @@ async function bootstrap() {
   const server = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(
+        `self.addEventListener('install', () => self.skipWaiting());\n` +
+          `self.addEventListener('activate', (event) => {\n` +
+          `  event.waitUntil(self.registration.unregister().then(() => self.clients.matchAll()).then((clients) => {\n` +
+          `    clients.forEach((client) => client.navigate(client.url));\n` +
+          `  }).catch(() => {}));\n` +
+          `});\n`,
+      );
+    });
+
     app.get(/^\/workbox-[a-zA-Z0-9_-]+\.js$/, (req, res, next) => {
       const filename = path.basename(req.path);
       const candidate = path.join(__dirname, 'dev-dist', filename);

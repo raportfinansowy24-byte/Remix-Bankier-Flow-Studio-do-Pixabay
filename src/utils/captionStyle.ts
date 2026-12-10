@@ -1,6 +1,6 @@
 import type { CaptionStyle } from '../types.ts';
 
-export const DEFAULT_CAPTION_STYLE: CaptionStyle = 'red_karaoke';
+export const DEFAULT_CAPTION_STYLE: CaptionStyle = 'white_red';
 
 export const CAPTION_STYLE_OPTIONS: Array<{
   id: CaptionStyle;
@@ -8,43 +8,55 @@ export const CAPTION_STYLE_OPTIONS: Array<{
   description: string;
 }> = [
   {
-    id: 'red_karaoke',
-    label: 'Jaskrawa czerwień karaoke',
-    description: 'Aktywne słowo czerwone, pozostałe białe',
+    id: 'white_red',
+    label: 'Biały + czerwony (Shorts)',
+    description: 'Białe słowa, czerwone aktywne słowo i czerwona poświata',
   },
   {
-    id: 'white_red',
-    label: 'Biały + czerwony',
-    description: 'Biały nagłówek i czerwone aktywne słowo',
+    id: 'red_karaoke',
+    label: 'Czerwony nagłówek + karaoke',
+    description: 'Czerwony nagłówek i aktywne słowo z poświatą',
   },
   {
     id: 'neutral',
     label: 'Neutralny',
-    description: 'Białe napisy bez czerwonego akcentu',
+    description: 'Czyste białe napisy z czarnym obrysem bez poświaty',
   },
 ];
 
 export const CAPTION_COLORS = {
-  red_karaoke: {
-    activeHex: '#FF1414',
-    headlineHex: '#FF1414',
-    activeAss: '&H000014FF&',
-    glowAss: '&H000000FF&',
-    outlineAss: '&H00101828&',
-  },
   white_red: {
     activeHex: '#FF1414',
     headlineHex: '#FFFFFF',
-    activeAss: '&H000014FF&',
+    headlineAss: '&H00FFFFFF&',
+    activeAss: '&H001414FF&',
     glowAss: '&H000000FF&',
-    outlineAss: '&H00101828&',
+    inactiveGlowPrimaryAss: '&H551010E8&',
+    inactiveGlowBorderAss: '&H660C0CD8&',
+    outlineAss: '&H00000000&',
+    hasRedGlow: true,
+  },
+  red_karaoke: {
+    activeHex: '#FF1414',
+    headlineHex: '#FF1414',
+    headlineAss: '&H001414FF&',
+    activeAss: '&H001414FF&',
+    glowAss: '&H000000FF&',
+    inactiveGlowPrimaryAss: '&H551010E8&',
+    inactiveGlowBorderAss: '&H660C0CD8&',
+    outlineAss: '&H00000000&',
+    hasRedGlow: true,
   },
   neutral: {
     activeHex: '#FFFFFF',
     headlineHex: '#FFFFFF',
+    headlineAss: '&H00FFFFFF&',
     activeAss: '&H00FFFFFF&',
-    glowAss: '&H00FFFFFF&',
-    outlineAss: '&H00101828&',
+    glowAss: '&H88000000&',
+    inactiveGlowPrimaryAss: '&HAA000000&',
+    inactiveGlowBorderAss: '&HAA000000&',
+    outlineAss: '&H00000000&',
+    hasRedGlow: false,
   },
 } as const;
 
