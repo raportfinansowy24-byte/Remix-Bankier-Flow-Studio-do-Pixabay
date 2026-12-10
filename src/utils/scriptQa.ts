@@ -40,6 +40,18 @@ function normalizeSentenceForDedup(raw: string): string {
     .trim();
 }
 
+function hasConcreteHookSignal(raw: string): boolean {
+  return /\d|%|zł|procent|tysiąc|milion|mld|mln|kara|stracisz|zyskasz|podwyż|spad|rośnie|maleje|koszt/i.test(raw);
+}
+
+function normalizeCaptionText(raw: string): string {
+  return String(raw || '')
+    .toLocaleLowerCase('pl-PL')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function splitIntoSentences(text: string): string[] {
   return String(text || '')
     .replace(/\s+/g, ' ')
@@ -150,6 +162,14 @@ export function evaluatePreRenderQa(params: {
     errors.push('Brak scen do złożenia filmu.');
   }
 
+  const firstClip = params.clips[0];
+  if (firstClip) {
+    const hookText = `${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`;
+    if (!hasConcreteHookSignal(hookText)) {
+      errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
+    }
+  }
+
   const duplicates = findDuplicateVoiceoverSentences(params.clips);
   const noDuplicateSentences = duplicates.length === 0;
   if (!noDuplicateSentences) {
@@ -169,6 +189,30 @@ export function evaluatePreRenderQa(params: {
   if (params.clips.length >= 6 && proofClips.length < 2) {
     errors.push(`Short ma ${params.clips.length} scen, ale tylko ${proofClips.length} sceny typu „proof”. Wymagane są co najmniej 2.`);
   }
+  const seenOnScreen = new Map<string, number>();
+  params.clips.forEach((clip) => {
+    const normalized = normalizeCaptionText(clip.onScreenText || '');
+    if (!normalized) return;
+    const previous = seenOnScreen.get(normalized);
+    if (previous !== undefined) {
+      errors.push(`Scena ${clip.index} powtarza napisy ze Sceny ${previous}. Każda scena musi wnosić nowy komunikat.`);
+    } else {
+      seenOnScreen.set(normalized, clip.index);
+    }
+  });
+  const ctaPattern = /raport[- ]finansowy24|raport\s+finansowy\s+dwadzieścia\s+cztery|link\s+w\s+bio|sprawdź\s+ofert/i;
+  params.clips.slice(0, -1).forEach((clip) => {
+    if (ctaPattern.test(`${clip.voiceoverPl || ''} ${clip.onScreenText || ''}`)) {
+      errors.push(`Scena ${clip.index} zawiera CTA przed ostatnią sceną. Najpierw musi pojawić się wartość merytoryczna.`);
+    }
+  });
+  params.clips.forEach((clip) => {
+    const voice = normalizeCaptionText(clip.voiceoverPl || '');
+    const caption = normalizeCaptionText(clip.onScreenText || '');
+    if (voice && caption && voice === caption) {
+      warnings.push(`Napisy Sceny ${clip.index} są kopią lektora. Lepiej użyć krótkiego komunikatu wzmacniającego sens sceny.`);
+    }
+  });
   for (const clip of params.clips) {
     const voice = String(clip.voiceoverPl || '').trim();
     const onScreen = String(clip.onScreenText || '').trim();

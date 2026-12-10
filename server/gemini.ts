@@ -1957,20 +1957,28 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
   });
 
   if (finalClips.length >= 6) {
+    const sourceFactText = `${req.articleTitle} ${req.articleText} ${(req.articleFacts ?? []).join(' ')}`;
+    const sourceNumberTokens = [...sourceFactText.matchAll(/\d[\d\s.,]*/g)]
+      .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
+      .filter((token) => token.length >= 1);
+    const hasGroundedNumber = (clip: (typeof finalClips)[number]): boolean => {
+      const clipText = `${clip.voiceoverPl} ${clip.onScreenText}`;
+      const clipNumbers = [...clipText.matchAll(/\d[\d\s.,]*/g)]
+        .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
+        .filter((token) => token.length >= 1);
+      return clipNumbers.some((number) => sourceNumberTokens.some((source) => source === number));
+    };
     const middleIndices = finalClips
       .map((clip, idx) => ({ clip, idx }))
       .filter(({ idx }) => idx > 0 && idx < finalClips.length - 1);
     let proofCount = middleIndices.filter(({ clip }) => clip.role === 'proof').length;
     if (proofCount < 2) {
       const candidates = middleIndices
-        .filter(({ clip }) => clip.role !== 'proof')
+        .filter(({ clip }) => clip.role !== 'proof' && hasGroundedNumber(clip))
         .sort((a, b) => {
           const scoreClip = (c: typeof a.clip, i: number) => {
             const text = `${c.voiceoverPl} ${c.onScreenText}`;
-            const hasDigitOrUnit =
-              /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text)
-                ? 10
-                : 0;
+            const hasDigitOrUnit = /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text) ? 10 : 0;
             const roleScore = c.role === 'fact' ? 3 : 1;
             return hasDigitOrUnit + roleScore - i * 0.01;
           };
@@ -2000,13 +2008,20 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       `${last.voiceoverPl} ${last.onScreenText}`,
     );
     if (!bridgeAlreadyPresent) {
-      const currentWords = String(last.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length;
+      const currentVoice = String(last.voiceoverPl || '').trim();
+      const currentWords = currentVoice.split(/\s+/).filter(Boolean);
+      const bridgeWords = compactBridge.split(/\s+/).filter(Boolean);
+      const safeMaxWords = Math.max(
+        bridgeWords.length + 2,
+        Math.round((Number(last.targetDurationSec) || 3.4) * 3.2),
+      );
+      const availableWords = Math.max(2, safeMaxWords - bridgeWords.length);
+      const preservedVoice = currentWords.length + bridgeWords.length <= safeMaxWords
+        ? currentVoice
+        : currentWords.slice(0, availableWords).join(' ');
       finalClips[finalClips.length - 1] = {
         ...last,
-        voiceoverPl:
-          currentWords <= 5
-            ? `${last.voiceoverPl.trim()} ${compactBridge}`.trim()
-            : compactBridge,
+        voiceoverPl: `${preservedVoice} ${compactBridge}`.trim(),
         onScreenText: `${last.onScreenText || 'SPRAWDŹ WARUNKI'} · RAPORT-FINANSOWY24.PL`,
       };
     }
