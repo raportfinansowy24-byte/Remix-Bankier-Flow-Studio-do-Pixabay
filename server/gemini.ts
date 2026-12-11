@@ -1117,10 +1117,10 @@ function strengthenGeneratedHookText(raw: string, maxChars = 180): string {
   const clean = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const words = clean.split(/\s+/).filter(Boolean).length;
-  if (STRONG_HOOK_PREFIX_RE.test(clean) || words >= 12) {
+  if (STRONG_HOOK_PREFIX_RE.test(clean) || words >= 12 || clean.length + 6 > maxChars) {
     return clean.slice(0, maxChars);
   }
-  return `STOP! ${clean}`.slice(0, maxChars);
+  return `STOP! ${clean}`;
 }
 
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem retencji wideo dla raport-finansowy24.pl.
@@ -1969,7 +1969,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       const isLast = idx === arr.length - 1;
       const role = isFirst ? 'hook' : isLast ? 'payoff_cta' : c.role || 'fact';
       const hookVoiceover = isFirst ? strengthenGeneratedHookText(c.voiceoverPl) : c.voiceoverPl;
-      const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 72) : c.onScreenText;
+      const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 110) : c.onScreenText;
       const sceneSourceLabel =
         role === 'fact' || role === 'proof' || role === 'context'
           ? String(c.sourceLabel || '').trim() || defaultSourceLabel
@@ -2041,7 +2041,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     if (matchedOffer && req.offerMode === 'bridge_and_comment' && mapped.length > 0) {
       const last = mapped[mapped.length - 1];
       const compactBridge =
-        'Porównaj realny zysk po opłatach na raport finansowy dwadzieścia cztery kropka pl.';
+        'Policz zysk na raport finansowy dwadzieścia cztery kropka pl.';
       const bridgeAlreadyPresent = /raport[- ]finansowy24|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery/i.test(
         `${last.voiceoverPl} ${last.onScreenText}`,
       );
@@ -2106,9 +2106,9 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     requireStrategyTags: true,
   });
 
-  if (!retentionQa.passed) {
+  const runRetentionQaRepairPass = async (passLabel: string) => {
     console.warn(
-      `[Retention QA] Pierwsza wersja skryptu ma usterki (${retentionQa.errors.join(' | ')}) — uruchamiam jedną semantyczną auto-naprawę AI.`,
+      `[Retention QA] Skrypt ma usterki (${retentionQa.errors.join(' | ')}) — uruchamiam auto-naprawę AI [${passLabel}].`,
     );
     const repairSchema = {
       type: Type.OBJECT,
@@ -2129,22 +2129,26 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       required: ['clips'],
     };
 
-    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach oraz łączny budżet <= ${RETENTION_QA_TARGET_WORDS} słów w voiceoverPl:
+    const currentTotalWords = retentionQa.totalVoiceoverWords;
+    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
+OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: 54 słowa łącznie, max 5–7 słów na scenę!).
 
 WYKRYTE BŁĘDY DO NAPRAWY:
 ${retentionQa.errors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 
 ZASADY NAPRAWY:
-- Scena 1 ("hook"): max ${RETENTION_QA_MAX_HOOK_WORDS} słów (najlepiej 5–8 słów), OBOWIĄZKOWO konkretna liczba z jednostką (%, zł, PLN) z faktów newsa. ZERO powtórzeń tezy między 1. a 2. zdaniem (np. zamiast pisać dwa razy o braku podatku, drugie zdanie otwiera haczyk lub lukę ciekawości).
-- Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk — np. „opłata 1,8% rocznie — tyle kosztuje zarządzanie”).
-- Ostatnia scena ("payoff_cta"): ZERO formułek typu „dobrze sprawdź”. Daj konkretny payoff (policz w kalkulatorze / porównaj w rankingu) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).
+- Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}), OBOWIĄZKOWO konkretna liczba z jednostką (%, zł, PLN) z faktów newsa. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera haczyk lub lukę ciekawości).
+- Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
+- Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników!
+- Ostatnia scena ("payoff_cta"): max 8–9 słów, ZERO formułek typu „dobrze sprawdź”. Daj krótki payoff (policz w kalkulatorze / porównaj w rankingu) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).
 - Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}
 
-OBECNE SCENY:
+OBECNE SCENY (z liczbą słów):
 ${JSON.stringify(
   finalClips.map((c) => ({
     index: c.index,
     role: c.role,
+    words: String(c.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length,
     voiceoverPl: c.voiceoverPl,
     onScreenText: c.onScreenText,
   })),
@@ -2152,60 +2156,75 @@ ${JSON.stringify(
   2,
 )}`;
 
+    const repairResult = await runWithGeminiFailover(
+      `${scriptWorkContext} [${passLabel}]`,
+      (ai) =>
+        ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: repairPrompt,
+          config: {
+            systemInstruction:
+              'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA: skracasz łączny voiceoverPl wszystkich scen do 38–48 słów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu i tworzysz krótkie CTA z payoffem na raport-finansowy24.pl.',
+            responseMimeType: 'application/json',
+            responseSchema: repairSchema,
+          },
+        }),
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 20_000, maxTransientRetries: 0 },
+    );
+
+    if (repairResult.failoverNotice) {
+      latestFailoverNotice = repairResult.failoverNotice;
+    }
+
+    const repairedRaw = (repairResult.data.text ?? '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const repairedJson = JSON.parse(repairedRaw || '{}') as {
+      clips?: Array<{ index?: number; voiceoverPl?: string; onScreenText?: string }>;
+    };
+
+    if (Array.isArray(repairedJson.clips) && repairedJson.clips.length === finalClips.length) {
+      const mergedForRecalc = finalClips.map((orig, idx) => {
+        const match =
+          repairedJson.clips!.find((c) => c.index === orig.index) ?? repairedJson.clips![idx];
+        return {
+          ...orig,
+          voiceoverPl: String(match?.voiceoverPl || orig.voiceoverPl || '').trim(),
+          onScreenText: String(match?.onScreenText || orig.onScreenText || '').trim(),
+        };
+      });
+      const recomputed = normalizeClipsTimeline(mergedForRecalc);
+      finalClips = recomputed.clips;
+      computedDurationSec = recomputed.totalDurationSec;
+      retentionQa = evaluateRetentionQa({
+        clips: finalClips,
+        hookFormula: canonicalHookFormula,
+        videoFormat: canonicalVideoFormat,
+        triggersUsed: normalizedTriggers,
+        requireStrategyTags: true,
+      });
+    }
+  };
+
+  if (!retentionQa.passed) {
     try {
-      const repairResult = await runWithGeminiFailover(
-        `${scriptWorkContext} [retention-qa-repair]`,
-        (ai) =>
-          ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: repairPrompt,
-            config: {
-              systemInstruction:
-                'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA: usuwasz gołe liczby bez jednostek, duplikację w otwarciu, skracasz hook <= 14 słów z liczbą i tworzysz konwertujące CTA z payoffem na raport-finansowy24.pl (całość <= 49 słów).',
-              responseMimeType: 'application/json',
-              responseSchema: repairSchema,
-            },
-          }),
-        { model: 'gemini-3.1-flash-lite', timeoutMs: 20_000, maxTransientRetries: 0 },
-      );
-
-      if (repairResult.failoverNotice) {
-        latestFailoverNotice = repairResult.failoverNotice;
-      }
-
-      const repairedRaw = (repairResult.data.text ?? '')
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-      const repairedJson = JSON.parse(repairedRaw || '{}') as {
-        clips?: Array<{ index?: number; voiceoverPl?: string; onScreenText?: string }>;
-      };
-
-      if (Array.isArray(repairedJson.clips) && repairedJson.clips.length === finalClips.length) {
-        const mergedForRecalc = finalClips.map((orig, idx) => {
-          const match =
-            repairedJson.clips!.find((c) => c.index === orig.index) ?? repairedJson.clips![idx];
-          return {
-            ...orig,
-            voiceoverPl: String(match?.voiceoverPl || orig.voiceoverPl || '').trim(),
-            onScreenText: String(match?.onScreenText || orig.onScreenText || '').trim(),
-          };
-        });
-        const recomputed = normalizeClipsTimeline(mergedForRecalc);
-        finalClips = recomputed.clips;
-        computedDurationSec = recomputed.totalDurationSec;
-        retentionQa = evaluateRetentionQa({
-          clips: finalClips,
-          hookFormula: canonicalHookFormula,
-          videoFormat: canonicalVideoFormat,
-          triggersUsed: normalizedTriggers,
-          requireStrategyTags: true,
-        });
-      }
+      await runRetentionQaRepairPass('retention-qa-repair-1');
     } catch (repairErr) {
       console.warn(
-        '[Retention QA] Auto-naprawa AI nie powiodła się:',
+        '[Retention QA] Auto-naprawa AI #1 nie powiodła się:',
+        repairErr instanceof Error ? repairErr.message : String(repairErr),
+      );
+    }
+  }
+
+  if (!retentionQa.passed) {
+    try {
+      await runRetentionQaRepairPass('retention-qa-repair-2');
+    } catch (repairErr) {
+      console.warn(
+        '[Retention QA] Auto-naprawa AI #2 nie powiodła się:',
         repairErr instanceof Error ? repairErr.message : String(repairErr),
       );
     }

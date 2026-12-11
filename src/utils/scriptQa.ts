@@ -178,7 +178,7 @@ export function detectOpeningRedundancy(
 }
 
 const VALID_UNIT_AFTER_RE =
-  /^\s*(?:[-–]\s*\d+(?:[.,]\d+)?\s*)?(?:%|proc\.?|procent(?:a|ów|y)?|pp\b|pkt\.?|punkt(?:y|ów|a)?|p\.?p\.?\b|zł\b|zl\b|pln\b|eur\b|euro\b|usd\b|dolar(?:ów|y|a)?|chf\b|gbp\b|tys\.?|tysiąc(?:e|y|a)?|mln\b|milion(?:y|ów|a)?|mld\b|miliard(?:y|ów|a)?|lat(?:a|ach)?|rok(?:u|iem)?|r\.|mies(?:\.|iąc|iące|ięcy)?|msc\b|dni\b|dzień\b|tyg(?:odn|\.)?|godz\.?|sek(?:und)?|s\b|osób|osoby|osoba|krok(?:i|ów)?|błęd(?:y|ów)?|zasad(?:y)?|bank(?:i|ów)?|ofert(?:y)?|lokat(?:y)?|razy\b|krotnie\b|x\b|szt\.?|kg\b|g\b|m2\b|m²)/i;
+  /^\s*(?:[-–]\s*\d+(?:[.,]\d+)?\s*)?(?:%|proc\.?|procent(?:a|ów|y|ach)?|pp(?![\p{L}\p{N}])|pkt\.?|punkt(?:y|ów|a)?|p\.?p\.?(?![\p{L}\p{N}])|złot(?:y|ych|e|ego|ym|ymi)?|zlot(?:y|ych|e|ego|ym|ymi)?|zł(?![\p{L}\p{N}])|zl(?![\p{L}\p{N}])|pln(?![\p{L}\p{N}])|grosz(?:y|e|a)?|gr(?![\p{L}\p{N}])|eur(?![\p{L}\p{N}])|euro(?![\p{L}\p{N}])|usd(?![\p{L}\p{N}])|dolar(?:ów|y|a)?|chf(?![\p{L}\p{N}])|gbp(?![\p{L}\p{N}])|tys\.?|tyś\.?|tysiąc(?:e|y|a|u|em|ach)?|mln(?![\p{L}\p{N}])|milion(?:y|ów|a|ach)?|mld(?![\p{L}\p{N}])|miliard(?:y|ów|a)?|lat(?:a|ach)?|rok(?:u|iem)?|r\.|mies(?:\.|iąc|iące|ięcy|iącach)?|msc(?![\p{L}\p{N}])|dni(?![\p{L}\p{N}])|dzień(?![\p{L}\p{N}])|tyg(?:odn|\.)?|godz\.?|sek(?:und)?|s(?![\p{L}\p{N}])|osób|osoby|osoba|krok(?:i|ów)?|błęd(?:y|ów)?|zasad(?:y)?|bank(?:i|ów)?|ofert(?:y)?|lokat(?:y)?|razy(?![\p{L}\p{N}])|krotnie(?![\p{L}\p{N}])|x(?![\p{L}\p{N}])|szt\.?|kg(?![\p{L}\p{N}])|g(?![\p{L}\p{N}])|m2(?![\p{L}\p{N}])|m²)/iu;
 
 const VALID_PREFIX_BEFORE_RE =
   /(?:#|nr\.?\s*|top\s*|scena\s*|punkt\s*|kroku?\s*|w\s+roku\s*|od\s+roku\s*|do\s+roku\s*|w\s+|od\s+|do\s+)$/i;
@@ -1272,13 +1272,34 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
       }
     }
 
+    // Handle digit + multiplier word like "50 tysięcy" / "5 milionów" so multiplier isn't parsed standalone as "1000"
+    if (/^\d+(?:[.,]\d+)?$/.test(first.word) && !first.trail && i + 1 < rawTokens.length) {
+      const next = cleanWord(i + 1);
+      if (POLISH_THOUSAND_WORDS.has(next.word)) {
+        out.push(`${rawTokens[i]}\u00A0tys.${next.trail}`);
+        i += 2;
+        continue;
+      }
+      if (POLISH_MILLION_WORDS.has(next.word)) {
+        out.push(`${rawTokens[i]}\u00A0mln${next.trail}`);
+        i += 2;
+        continue;
+      }
+    }
+
     const firstVal = getPolishNumberWordValue(first.word);
-    const startsWithMultiplier =
-      POLISH_THOUSAND_WORDS.has(first.word) ||
-      POLISH_MILLION_WORDS.has(first.word) ||
+    // Only treat singular "tysiąc"/"milion" (or 2000 ordinals) as standalone multiplier starts;
+    // plural "tysiące"/"tysięcy"/"miliony"/"milionów" without preceding numeral are qualitative nouns ("tracisz tysiące!").
+    const isSingularStandaloneMultiplier =
+      first.word === 'tysiąc' ||
+      first.word === 'tysiac' ||
+      first.word === 'tysiąca' ||
+      first.word === 'tysiaca' ||
+      first.word === 'milion' ||
+      first.word === 'miliona' ||
       POLISH_TWO_THOUSAND_ORDINAL_WORDS.has(first.word);
 
-    if (firstVal === null && !startsWithMultiplier) {
+    if (firstVal === null && !isSingularStandaloneMultiplier) {
       out.push(rawTokens[i]);
       i += 1;
       continue;
