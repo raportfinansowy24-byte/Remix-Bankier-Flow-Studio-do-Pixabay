@@ -431,20 +431,11 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'koran',
   'mosque',
   'masjid',
-  'hijab',
-  'islam',
-  'muslim',
   'prayer',
   'praying',
   'church',
   'bible',
   'temple',
-  'buddha',
-  'hindu',
-  'mosque',
-  'quran',
-  'koran',
-  'church',
   'wedding',
   'bride',
   'pinterest',
@@ -513,7 +504,8 @@ function isCandidateVisuallyBlocked(
   const haystack = `${candidate.tags} ${candidate.pageUrl} ${candidate.queryUsed}`.toLowerCase();
   const contextLower = `${scriptTitle} ${sceneContext}`.toLowerCase();
   for (const term of HARD_BLOCKED_VISUAL_TERMS) {
-    // Only allow if the news topic itself explicitly discusses it (never true for pinterest/school bus/flags in PL finance)
+    // Block off-topic settings and symbols, never people based on race, skin colour,
+    // ethnicity, religion, age, gender, or appearance.
     if (haystack.includes(term) && !contextLower.includes(term)) {
       return true;
     }
@@ -651,7 +643,7 @@ async function gatherSceneCandidates(
     }
   }
 
-  // 2. Fallback: Pexels Videos API (strictly Full HD size=medium, orientation=portrait, locale=en-US + pl-PL)
+  // 2. Fallback: Pexels Videos API (strictly Full HD portrait; prefer Polish locale for regional relevance)
   const currentFullHdCount = [...byKey.values()].filter(
     (c) => c.width >= 1080 && c.height >= 1920,
   ).length;
@@ -660,7 +652,7 @@ async function gatherSceneCandidates(
       try {
         const list = await searchPexelsVideos({
           query: item.q,
-          locale: 'en-US',
+          locale: 'pl-PL',
           apiKey: keys.pexelsKey,
           queryTierScore: item.tier,
         });
@@ -892,7 +884,8 @@ Tytuł filmu: "${params.script.scriptTitle}"${reservedNote}
 
 ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
 1. ZERO POWTÓRZEŃ: Każda scena MUSI otrzymać INNY "candidateKey"! Nigdy nie przypisuj tego samego klipu do dwóch różnych scen.
-2. TWARDE ODRZUCENIE OFF-TOPIC (ustaw "rejectAllInScene": true oraz "relevanceScore" <= 4, jeśli WSZYSCY kandydaci danej sceny mają którąkolwiek z tych wad):
+2. ZASADA REPREZENTACJI: Nie odrzucaj i nie preferuj kandydatów na podstawie rasy, koloru skóry, pochodzenia, religii, wieku, płci ani wyglądu osób. Oceniaj wyłącznie miejsce, symbole, walutę, język widocznego interfejsu, adekwatność finansową i jakość kadru. Gdy dostępne są równorzędne ujęcia, preferuj neutralne lub polsko-europejskie realia.
+3. TWARDE ODRZUCENIE OFF-TOPIC (ustaw "rejectAllInScene": true oraz "relevanceScore" <= 4, jeśli WSZYSCY kandydaci danej sceny mają którąkolwiek z tych wad):
    - Sceny religijne lub kulturowo niepowiązane z finansami (np. modlitwa, czytanie Koranu/Biblii, meczet, kościół) przy temacie gospodarki/banków/stóp %.
    - Ekrany smartfonów/tabletów z wyraźnym obcym interfejsem aplikacji lub angielskim tekstem niezwiązanym z finansami (np. Pinterest, sklepy, zagraniczne social media).
    - Wyraźne flagi USA, żółte amerykańskie autobusy szkolne, nowojorskie taksówki, reklamy Times Square albo symbole typowo amerykańskie w kadrze lub w tle (chyba że temat dotyczy bezpośrednio USA/USD).

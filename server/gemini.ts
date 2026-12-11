@@ -1167,9 +1167,10 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
 WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativeExclusions):
 - Każda scena 1..N otrzymuje precyzyjne kryteria do wyszukiwania pionowego wideo 9:16 (Pixabay + Pexels Full HD 1080×1920):
   * KOTWICA FINANSOWA: Każde zapytanie dotyczy finansów, bankowości, oszczędności lub biznesu (np. "counting euro banknotes hands", "calculator financial bills desk", "coins stack saving money", "business analytics chart laptop").
+  * ADEKWATNOŚĆ POLSKO-EUROPEJSKA: Gdy scena pokazuje miejsce, walutę, dokument lub interfejs, preferuj neutralne realia Polski/Europy (PLN/EUR, europejskie biuro, neutralny miejski kadr, język polski lub brak czytelnego tekstu). Nie odrzucaj ani nie preferuj osób na podstawie rasy, koloru skóry, pochodzenia, religii, wieku, płci lub wyglądu — oceniaj wyłącznie kontekst sceny.
   * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych słów bez kontekstu finansowego ("reading", "council", "meeting", "book", "prayer", "american flag", "wall street", "school bus").
   * RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć inne zapytania i plany zdjęciowe.
-  * "negativeExclusions": 3–4 wykluczenia pod temat sceny + blokady ekranów z angielskim tekstem, flag USA i znaków wodnych.`;
+  * "negativeExclusions": 3–4 wykluczenia pod temat sceny + blokady obcych walut/symboli, ekranów z angielskim tekstem, flag USA i znaków wodnych; nie wpisuj cech osób jako wykluczeń.`;
 
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
