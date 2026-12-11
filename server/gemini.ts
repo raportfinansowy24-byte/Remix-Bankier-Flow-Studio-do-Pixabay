@@ -1198,7 +1198,7 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
             contents: factPrompt,
             config: {
               tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
           }),
         {
@@ -1672,7 +1672,7 @@ Zasada dopasowania oferty i ruchu:
           contents: userPrompt,
           config: {
             systemInstruction: effectiveSystemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: scriptResponseSchema,
           },
