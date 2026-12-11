@@ -26,7 +26,11 @@ import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
-import { evaluateRetentionQa, hasConcreteNumericToken } from './utils/scriptQa.ts';
+import {
+  evaluatePreRenderQa,
+  evaluateRetentionQa,
+  hasConcreteNumericToken,
+} from './utils/scriptQa.ts';
 
 const OfferCatalogModal = lazy(() =>
   import('./components/OfferCatalogModal.tsx').then(({ OfferCatalogModal: Modal }) => ({
@@ -316,12 +320,31 @@ function StudioApp() {
         if (!res.ok || cancelled) return;
         const data = (await parseJsonResponse(res)) as {
           exists?: boolean;
+          hasStockScenes?: boolean;
           assembledVideo?: AssembledVideoResult | null;
           ttsFullAudioUrl?: string | null;
           ttsDurationSec?: number;
           ttsResult?: GeneratedTtsResult | null;
         };
         if (cancelled) return;
+
+        if (!data.exists || !data.hasStockScenes) {
+          setStockStateByEntry((prev) => {
+            if (!(entryId in prev) || prev[entryId]?.status === 'matching') return prev;
+            const next = { ...prev };
+            delete next[entryId];
+            return next;
+          });
+          if (activeEntry.matchedStockClips?.length || activeEntry.stockBundleDownloadUrl) {
+            setScriptHistory((prev) =>
+              prev.map((item) =>
+                item.id === entryId && (item.matchedStockClips?.length || item.stockBundleDownloadUrl)
+                  ? { ...item, matchedStockClips: undefined, stockBundleDownloadUrl: undefined }
+                  : item,
+              ),
+            );
+          }
+        }
 
         if (data.assembledVideo) {
           const recoveredVideo = data.assembledVideo;
@@ -802,11 +825,53 @@ function StudioApp() {
     }
   };
 
+  const validateScriptForPaidTts = (targetScript: GeneratedScript) => {
+    const orderedScenes = [...targetScript.clips].sort((a, b) => a.index - b.index);
+    const normalizedClips = orderedScenes.map((c) => {
+      const resolvedSourceLabel =
+        c.role === 'fact' || c.role === 'proof' || c.role === 'context'
+          ? c.sourceLabel || targetScript.sourceLabel || 'Źródło: Bankier.pl'
+          : undefined;
+      return {
+        index: c.index,
+        targetDurationSec: c.targetDurationSec,
+        voiceoverPl: c.voiceoverPl,
+        onScreenText: c.onScreenText,
+        role: c.role,
+        sourceLabel: resolvedSourceLabel,
+      };
+    });
+
+    const retentionQa = evaluateRetentionQa({
+      clips: normalizedClips,
+      hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
+      videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
+      triggersUsed: targetScript.hookAnalysis?.triggersUsed,
+      requireStrategyTags: true,
+    });
+    const preQa = evaluatePreRenderQa({
+      clips: normalizedClips,
+      hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
+      videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
+      triggersUsed: targetScript.hookAnalysis?.triggersUsed,
+    });
+
+    const errors = [...new Set([...retentionQa.errors, ...preQa.errors])];
+    if (normalizedClips.length < 4) {
+      errors.push(`Short musi mieć co najmniej 4 sceny (obecnie ${normalizedClips.length}).`);
+    }
+    return {
+      ok: retentionQa.passed && preQa.status !== 'blocked' && normalizedClips.length >= 4,
+      errors,
+      normalizedClips,
+    };
+  };
+
   const generateTtsForEntry = async (
     entryId: string,
     targetScript: GeneratedScript,
     explicitJobId?: string,
-    options?: { forceRegenerate?: boolean },
+    options?: { forceRegenerate?: boolean; stockClipsCount?: number },
   ): Promise<GeneratedTtsResult | null> => {
     const forceRegenerate = Boolean(options?.forceRegenerate);
     const existingPromise = ttsInFlightRef.current[entryId];
@@ -826,7 +891,43 @@ function StudioApp() {
       return cachedClientTts;
     }
 
-    const jobId = explicitJobId || cachedClientTts?.jobId || getJobIdForEntry(entryId);
+    const qaGate = validateScriptForPaidTts(targetScript);
+    if (!qaGate.ok) {
+      setTtsStateByEntry((prev) => ({
+        ...prev,
+        [entryId]: {
+          ...(prev[entryId] ?? {}),
+          status: prev[entryId]?.result?.fullAudioUrl ? 'ready' : 'error',
+          error: `Pominięto płatne generowanie lektora (ElevenLabs) — skrypt nie przeszedł QA: ${qaGate.errors.join(' ')}`,
+        },
+      }));
+      return null;
+    }
+
+    const knownStockCount =
+      options?.stockClipsCount ??
+      stockStateByEntry[entryId]?.clips.length ??
+      historyEntry?.matchedStockClips?.length ??
+      0;
+    if (knownStockCount < targetScript.clips.length) {
+      setTtsStateByEntry((prev) => ({
+        ...prev,
+        [entryId]: {
+          ...(prev[entryId] ?? {}),
+          status: prev[entryId]?.result?.fullAudioUrl ? 'ready' : 'error',
+          error:
+            'Pominięto płatne generowanie lektora (ElevenLabs) — najpierw dopasuj i pobierz wszystkie klipy wideo 9:16.',
+        },
+      }));
+      return null;
+    }
+
+    const jobId =
+      explicitJobId ||
+      stockStateByEntry[entryId]?.jobId ||
+      historyEntry?.stockJobId ||
+      cachedClientTts?.jobId ||
+      getJobIdForEntry(entryId);
 
     setTtsStateByEntry((prev) => ({
       ...prev,
@@ -849,11 +950,13 @@ function StudioApp() {
             hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
             triggersUsed: targetScript.hookAnalysis?.triggersUsed,
             forceRegenerate,
-            clips: targetScript.clips.map((c) => ({
+            clips: qaGate.normalizedClips.map((c) => ({
               clipIndex: c.index,
               text: c.voiceoverPl,
               role: c.role,
               onScreenText: c.onScreenText,
+              targetDurationSec: c.targetDurationSec,
+              sourceLabel: c.sourceLabel,
             })),
           }),
         });
@@ -1133,9 +1236,48 @@ function StudioApp() {
 
   const handleAssembleActiveEntry = async () => {
     if (!activeEntry) return;
+    const qaGate = validateScriptForPaidTts(activeEntry.script);
+    if (!qaGate.ok) {
+      const msg = `Montaż i lektor zablokowane przez QA: ${qaGate.errors.join(' ')}`;
+      setAssemblingByEntry((prev) => ({
+        ...prev,
+        [activeEntry.id]: { loading: false, error: msg },
+      }));
+      setTtsStateByEntry((prev) => ({
+        ...prev,
+        [activeEntry.id]: {
+          ...(prev[activeEntry.id] ?? {}),
+          status: prev[activeEntry.id]?.result?.fullAudioUrl ? 'ready' : 'error',
+          error: msg,
+        },
+      }));
+      return;
+    }
+
+    // 1. Always verify / fetch all 1080p vertical stock clips FIRST before paying for ElevenLabs TTS
+    let stockClips =
+      activeStockState.status === 'ready' &&
+      activeStockState.clips.length >= activeEntry.script.clips.length
+        ? activeStockState.clips
+        : (await matchStockForEntry(activeEntry.id, activeEntry.script)) ?? [];
+
+    if (stockClips.length < activeEntry.script.clips.length) {
+      setTtsStateByEntry((prev) => ({
+        ...prev,
+        [activeEntry.id]: {
+          ...(prev[activeEntry.id] ?? {}),
+          status: prev[activeEntry.id]?.result?.fullAudioUrl ? 'ready' : 'error',
+          error:
+            'Pominięto płatne generowanie lektora (ElevenLabs), ponieważ nie udało się pobrać kompletu klipów 9:16.',
+        },
+      }));
+      return;
+    }
+
     const jobId =
-      activeTtsState.result?.jobId ||
+      activeStockState.jobId ||
       activeEntry.stockJobId ||
+      activeTtsState.result?.jobId ||
       getJobIdForEntry(activeEntry.id);
 
     let ttsRes: GeneratedTtsResult | null =
@@ -1150,23 +1292,20 @@ function StudioApp() {
         activeEntry.id,
         activeEntry.script,
         jobId,
-        { forceRegenerate: false },
+        { forceRegenerate: false, stockClipsCount: stockClips.length },
       );
     }
 
-    const stockClips =
-      activeStockState.clips.length > 0
-        ? activeStockState.clips
-        : (await matchStockForEntry(activeEntry.id, activeEntry.script)) ?? [];
-
-    if (stockClips.length > 0) {
-      await assembleShortVideoForEntry(
-        activeEntry.id,
-        activeEntry.script,
-        ttsRes,
-        stockClips,
-      );
+    if (!ttsRes?.fullAudioUrl) {
+      return;
     }
+
+    await assembleShortVideoForEntry(
+      activeEntry.id,
+      activeEntry.script,
+      ttsRes,
+      stockClips,
+    );
   };
 
   const handleGenerateScript = async () => {
@@ -1179,6 +1318,7 @@ function StudioApp() {
       entryId: string,
       targetScript: GeneratedScript,
       ttsResult: GeneratedTtsResult | null,
+      stockClipsCount: number,
     ): Promise<GeneratedTtsResult | null> => {
       if (!ttsResult) return null;
 
@@ -1201,7 +1341,9 @@ function StudioApp() {
           .join(' ') || targetScript.fullVoiceoverPl;
       if (!fullVoiceoverText.trim()) return ttsResult;
 
-      return generateTtsForEntry(entryId, targetScript, ttsResult.jobId);
+      return generateTtsForEntry(entryId, targetScript, ttsResult.jobId, {
+        stockClipsCount,
+      });
     };
 
     try {
@@ -1253,21 +1395,59 @@ function StudioApp() {
       setActiveClipIndex(1);
 
       const sharedJobId = getJobIdForEntry(newEntry.id);
-      void Promise.all([
-        generateTtsForEntry(newEntry.id, newEntry.script, sharedJobId).then((ttsResult) =>
-          ensureOneTakeAudio(newEntry.id, newEntry.script, ttsResult),
-        ),
-        matchStockForEntry(newEntry.id, newEntry.script),
-      ]).then(([oneTakeResult, stockClips]) => {
-        if (stockClips && stockClips.length > 0) {
-          void assembleShortVideoForEntry(
-            newEntry.id,
-            newEntry.script,
-            oneTakeResult,
-            stockClips,
-          );
+      void (async () => {
+        const qaGate = validateScriptForPaidTts(newEntry.script);
+        if (!qaGate.ok) {
+          const qaMsg = `Pominięto płatne generowanie lektora (ElevenLabs) — skrypt nie przeszedł QA: ${qaGate.errors.join(' ')}`;
+          setTtsStateByEntry((prev) => ({
+            ...prev,
+            [newEntry.id]: { status: 'error', error: qaMsg },
+          }));
+          setAssemblingByEntry((prev) => ({
+            ...prev,
+            [newEntry.id]: { loading: false, error: qaMsg },
+          }));
+          return;
         }
-      });
+
+        // Strict sequence: match & download ALL 1080p vertical stock clips FIRST; NEVER call ElevenLabs if stock fails.
+        const stockClips = await matchStockForEntry(newEntry.id, newEntry.script);
+        if (!stockClips || stockClips.length < newEntry.script.clips.length) {
+          setTtsStateByEntry((prev) => ({
+            ...prev,
+            [newEntry.id]: {
+              ...(prev[newEntry.id] ?? {}),
+              status: prev[newEntry.id]?.result?.fullAudioUrl ? 'ready' : 'error',
+              error:
+                'Pominięto płatne generowanie lektora (ElevenLabs), ponieważ dobór klipów wideo 9:16 nie powiódł się.',
+            },
+          }));
+          return;
+        }
+
+        const initialTts = await generateTtsForEntry(
+          newEntry.id,
+          newEntry.script,
+          sharedJobId,
+          { stockClipsCount: stockClips.length },
+        );
+        const oneTakeResult = await ensureOneTakeAudio(
+          newEntry.id,
+          newEntry.script,
+          initialTts,
+          stockClips.length,
+        );
+        if (!oneTakeResult?.fullAudioUrl) {
+          return;
+        }
+
+        await assembleShortVideoForEntry(
+          newEntry.id,
+          newEntry.script,
+          oneTakeResult,
+          stockClips,
+        );
+      })();
 
       if (generated.matchedOffer) {
         void loadOffers();
@@ -1939,8 +2119,14 @@ function StudioApp() {
               void generateTtsForEntry(
                 activeEntry.id,
                 activeEntry.script,
-                activeTtsState.result?.jobId || getJobIdForEntry(activeEntry.id),
-                { forceRegenerate: Boolean(activeTtsState.result?.fullAudioUrl) },
+                activeStockState.jobId ||
+                  activeEntry.stockJobId ||
+                  activeTtsState.result?.jobId ||
+                  getJobIdForEntry(activeEntry.id),
+                {
+                  forceRegenerate: Boolean(activeTtsState.result?.fullAudioUrl),
+                  stockClipsCount: activeStockState.clips.length,
+                },
               );
             }}
             onAssembleVideo={() => {

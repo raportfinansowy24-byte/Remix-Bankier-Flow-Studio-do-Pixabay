@@ -372,15 +372,36 @@ interface StoredTtsMeta {
   result: GeneratedTtsResult;
 }
 
+interface NormalizedTtsClipInput {
+  clipIndex: number;
+  text: string;
+  role?: StockSceneRole;
+  onScreenText?: string;
+  targetDurationSec?: number;
+  sourceLabel?: string;
+}
+
 function normalizeTtsClipsInput(
-  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }>,
-): Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }> {
+  clips: Array<{
+    clipIndex: number;
+    text: string;
+    role?: StockSceneRole;
+    onScreenText?: string;
+    targetDurationSec?: number;
+    sourceLabel?: string;
+  }>,
+): NormalizedTtsClipInput[] {
   return [...clips]
     .sort((a, b) => a.clipIndex - b.clipIndex)
     .map((c) => ({
       clipIndex: c.clipIndex,
       role: c.role,
       onScreenText: typeof c.onScreenText === 'string' ? c.onScreenText.trim() : undefined,
+      targetDurationSec:
+        typeof c.targetDurationSec === 'number' && Number.isFinite(c.targetDurationSec)
+          ? c.targetDurationSec
+          : undefined,
+      sourceLabel: typeof c.sourceLabel === 'string' && c.sourceLabel.trim() ? c.sourceLabel.trim() : undefined,
       text: ensureSentenceEnd(String(c.text || '')),
     }))
     .filter((c) => c.text.length > 0);
@@ -495,7 +516,15 @@ export async function generatePolishTtsForScript(params: {
   hookFormula?: HookFormula | CanonicalHookFormula;
   triggersUsed?: string[];
   forceRegenerate?: boolean;
-  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }>;
+  requireStockReady?: boolean;
+  clips: Array<{
+    clipIndex: number;
+    text: string;
+    role?: StockSceneRole;
+    onScreenText?: string;
+    targetDurationSec?: number;
+    sourceLabel?: string;
+  }>;
 }): Promise<GeneratedTtsResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
@@ -534,6 +563,7 @@ export async function generatePolishTtsForScript(params: {
       videoFormat: params.videoFormat,
       hookFormula: params.hookFormula,
       triggersUsed: params.triggersUsed,
+      requireStockReady: params.requireStockReady,
       nonEmptyClips,
     }).finally(() => {
       ttsGenerationInFlight.delete(inFlightKey);
@@ -550,8 +580,45 @@ export async function generatePolishTtsForScript(params: {
     videoFormat: params.videoFormat,
     hookFormula: params.hookFormula,
     triggersUsed: params.triggersUsed,
+    requireStockReady: params.requireStockReady,
     nonEmptyClips,
   });
+}
+
+function hasVerifiedStockClipsForTts(
+  jobDir: string,
+  clips: NormalizedTtsClipInput[],
+): boolean {
+  if (!fs.existsSync(jobDir)) return false;
+  let filesInJob: string[] = [];
+  try {
+    filesInJob = fs.readdirSync(jobDir);
+  } catch {
+    return false;
+  }
+
+  const everySceneHasFileOnDisk = clips.every((clip) => {
+    const padded = String(clip.clipIndex).padStart(2, '0');
+    const re = new RegExp(`^stock-scene-(?:${padded}|${clip.clipIndex})-[^/]+\\.mp4$`, 'i');
+    const match = filesInJob.find((name) => re.test(name));
+    return Boolean(match && isNonEmptyJobFile(jobDir, match));
+  });
+  if (everySceneHasFileOnDisk) return true;
+
+  const manifestPath = path.join(jobDir, 'stock-manifest.json');
+  if (!fs.existsSync(manifestPath)) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
+      clips?: Array<{ clipIndex?: number; localFilename?: string }>;
+    };
+    const manifestClips = Array.isArray(parsed.clips) ? parsed.clips : [];
+    return clips.every((clip) => {
+      const entry = manifestClips.find((m) => m.clipIndex === clip.clipIndex);
+      return Boolean(entry?.localFilename && isNonEmptyJobFile(jobDir, entry.localFilename));
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function runGeneratePolishTtsForScriptInternal(params: {
@@ -562,9 +629,16 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   videoFormat?: VideoFormat | CanonicalVideoFormat;
   hookFormula?: HookFormula | CanonicalHookFormula;
   triggersUsed?: string[];
-  nonEmptyClips: Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }>;
+  requireStockReady?: boolean;
+  nonEmptyClips: NormalizedTtsClipInput[];
 }): Promise<GeneratedTtsResult> {
   const { jobId, jobDir, voice, signature, nonEmptyClips } = params;
+
+  if (nonEmptyClips.length < 4) {
+    throw new Error(
+      `QA_BLOCKED: Płatny lektor PL jest generowany wyłącznie dla kompletnego Shorta (min. 4 sceny; przekazano ${nonEmptyClips.length}).`,
+    );
+  }
 
   const resolvedHookFormula: HookFormula | undefined =
     params.hookFormula === 'warning'
@@ -583,35 +657,51 @@ async function runGeneratePolishTtsForScriptInternal(params: {
       hookFormula: resolvedHookFormula,
     });
     const textWithBreak = idx < nonEmptyClips.length - 1 ? `${c.text}\n` : c.text;
+    const resolvedSourceLabel =
+      c.sourceLabel ||
+      (resolvedRole === 'fact' || resolvedRole === 'proof' || resolvedRole === 'context'
+        ? 'Źródło: Bankier.pl'
+        : undefined);
     return {
       ...c,
       resolvedRole,
+      resolvedSourceLabel,
       style,
       textWithBreak,
     };
   });
 
-  if (sceneArcEntries.length >= 2) {
-    const hasExplicitTags = Boolean(
-      (params.hookFormula && params.hookFormula !== 'auto') ||
-        (params.videoFormat && params.videoFormat !== 'auto') ||
-        (Array.isArray(params.triggersUsed) && params.triggersUsed.length > 0),
-    );
-    const preTtsQa = evaluateRetentionQa({
-      clips: sceneArcEntries.map((c) => ({
-        index: c.clipIndex,
-        voiceoverPl: c.text,
-        onScreenText: c.onScreenText,
-        role: c.resolvedRole,
-      })),
-      hookFormula: params.hookFormula,
-      videoFormat: params.videoFormat,
-      triggersUsed: params.triggersUsed,
-      requireStrategyTags: hasExplicitTags,
-    });
-    if (!preTtsQa.passed) {
-      throw new Error(`QA_BLOCKED: ${preTtsQa.errors.join(' ')}`);
-    }
+  const hasExplicitTags = Boolean(
+    (params.hookFormula && params.hookFormula !== 'auto') ||
+      (params.videoFormat && params.videoFormat !== 'auto') ||
+      (Array.isArray(params.triggersUsed) && params.triggersUsed.length > 0),
+  );
+  const qaClipsInput = sceneArcEntries.map((c) => ({
+    index: c.clipIndex,
+    targetDurationSec: c.targetDurationSec,
+    voiceoverPl: c.text,
+    onScreenText: c.onScreenText,
+    role: c.resolvedRole,
+    sourceLabel: c.resolvedSourceLabel,
+  }));
+
+  const preTtsQa = evaluateRetentionQa({
+    clips: qaClipsInput,
+    hookFormula: params.hookFormula,
+    videoFormat: params.videoFormat,
+    triggersUsed: params.triggersUsed,
+    requireStrategyTags: hasExplicitTags,
+  });
+  const preRenderQa = evaluatePreRenderQa({
+    clips: qaClipsInput,
+    hookFormula: params.hookFormula,
+    videoFormat: params.videoFormat,
+    triggersUsed: params.triggersUsed,
+  });
+
+  if (!preTtsQa.passed || preRenderQa.status === 'blocked') {
+    const combinedErrors = [...new Set([...preTtsQa.errors, ...preRenderQa.errors])];
+    throw new Error(`QA_BLOCKED: ${combinedErrors.join(' ')}`);
   }
 
   const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
@@ -620,6 +710,12 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   if (voiceoverWordCount > maxVoiceoverWords) {
     throw new Error(
       `QA_BLOCKED: Tekst lektora ma ${voiceoverWordCount} słów, a limit dla shorta wynosi ${maxVoiceoverWords}. Wygeneruj krótszy scenariusz zamiast przyspieszać lektora.`,
+    );
+  }
+
+  if (params.requireStockReady !== false && !hasVerifiedStockClipsForTts(jobDir, nonEmptyClips)) {
+    throw new Error(
+      'QA_BLOCKED: Pominięto płatne generowanie lektora (ElevenLabs), ponieważ nie wszystkie klipy wideo 9:16 dla tego Shorta zostały pobrane i zweryfikowane.',
     );
   }
   const combinedArcStyle = `${VOICE_STYLE_HINTS[voice]} ${

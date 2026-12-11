@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ThinkingLevel, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import JSZip from 'jszip';
 import {
   type FailoverNotice,
@@ -8,11 +8,7 @@ import {
   type MatchedStockVideoClip,
   type StockSceneClip,
 } from '../src/types.ts';
-import {
-  formatReadableGeminiError,
-  runWithGeminiFailover,
-  shouldFallbackToLiteModel,
-} from './gemini.ts';
+import { runWithGeminiFailover } from './gemini.ts';
 import {
   cleanupExpiredAssemblyJobs,
   getJobDir,
@@ -961,46 +957,19 @@ Poniżej znajdują się miniatury JPEG kandydatów oznaczone ich dokładnym "can
   };
 
   const rerankContext = `Reranking i weryfikacja wizualna ${params.scenesToEvaluate.length} scen stockowych (Pixabay/Pexels)`;
-  let res;
-  try {
-    res = await runWithGeminiFailover(
-      rerankContext,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: parts,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: rerankSchema,
-          },
-        }),
-      { model: 'gemini-4-hydrogen', timeoutMs: 40_000 },
-    );
-  } catch (primaryErr) {
-    if (!shouldFallbackToLiteModel(primaryErr)) {
-      throw primaryErr;
-    }
-    console.info(
-      '[Stock Rerank Fallback] gemini-4-hydrogen niedostępny — przełączam na gemini-3.1-flash-lite:',
-      formatReadableGeminiError(
-        primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
-      ),
-    );
-    res = await runWithGeminiFailover(
-      `${rerankContext} [fallback gemini-3.1-flash-lite]`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
-          contents: parts,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: rerankSchema,
-          },
-        }),
-      { model: 'gemini-3.1-flash-lite', timeoutMs: 40_000 },
-    );
-  }
+  const res = await runWithGeminiFailover(
+    rerankContext,
+    (ai) =>
+      ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: parts,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: rerankSchema,
+        },
+      }),
+    { model: 'gemini-3.1-flash-lite', timeoutMs: 16_000, maxTransientRetries: 1 },
+  );
 
   const raw = (res.data.text ?? '').trim()
     .replace(/^```(?:json)?\s*/i, '')

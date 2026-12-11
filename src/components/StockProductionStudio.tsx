@@ -22,6 +22,7 @@ import {
 } from '../types.ts';
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
 import { CAPTION_STYLE_OPTIONS } from '../utils/captionStyle.ts';
+import { evaluatePreRenderQa, evaluateRetentionQa } from '../utils/scriptQa.ts';
 
 interface StockProductionStudioProps {
   script: GeneratedScript;
@@ -80,7 +81,37 @@ export function StockProductionStudio({
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const slug = sanitizeSlug(script.scriptTitle);
-  const canAssemble = stockState.clips.length > 0 && !assembling;
+  const qaClipsForCheck = script.clips.map((c) => ({
+    index: c.index,
+    targetDurationSec: c.targetDurationSec,
+    voiceoverPl: c.voiceoverPl,
+    onScreenText: c.onScreenText,
+    role: c.role,
+    sourceLabel:
+      c.role === 'fact' || c.role === 'proof' || c.role === 'context'
+        ? c.sourceLabel || script.sourceLabel || 'Źródło: Bankier.pl'
+        : undefined,
+  }));
+  const liveRetentionQa = evaluateRetentionQa({
+    clips: qaClipsForCheck,
+    hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
+    videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
+    triggersUsed: script.hookAnalysis?.triggersUsed,
+    requireStrategyTags: true,
+  });
+  const livePreQa = evaluatePreRenderQa({
+    clips: qaClipsForCheck,
+    hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
+    videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
+    triggersUsed: script.hookAnalysis?.triggersUsed,
+  });
+  const ttsBlockedByQa =
+    !liveRetentionQa.passed || livePreQa.status === 'blocked' || script.clips.length < 4;
+  const hasCompleteStockClips =
+    stockState.status === 'ready' && stockState.clips.length >= script.clips.length;
+  const canGenerateTts =
+    !ttsBlockedByQa && hasCompleteStockClips && ttsState.status !== 'loading';
+  const canAssemble = !ttsBlockedByQa && hasCompleteStockClips && !assembling;
 
   const triggerDownload = async (key: string, url: string, filename: string) => {
     setDownloadError(null);
@@ -300,7 +331,8 @@ export function StockProductionStudio({
               <button
                 type="button"
                 onClick={onRegenerateTts}
-                className="font-semibold underline whitespace-nowrap"
+                disabled={!canGenerateTts}
+                className="font-semibold underline whitespace-nowrap disabled:opacity-40 disabled:no-underline"
               >
                 Ponów lektora
               </button>
@@ -370,7 +402,14 @@ export function StockProductionStudio({
             <button
               type="button"
               onClick={onRegenerateTts}
-              disabled={ttsState.status === 'loading'}
+              disabled={!canGenerateTts}
+              title={
+                ttsBlockedByQa
+                  ? 'Popraw błędy QA skryptu przed wygenerowaniem płatnego lektora'
+                  : !hasCompleteStockClips
+                  ? 'Najpierw muszą być gotowe wszystkie klipy wideo 9:16'
+                  : undefined
+              }
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className="w-3 h-3" />

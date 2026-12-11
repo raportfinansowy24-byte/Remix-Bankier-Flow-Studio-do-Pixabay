@@ -527,6 +527,8 @@ async function bootstrap() {
           text: string;
           role?: StockSceneRole;
           onScreenText?: string;
+          targetDurationSec?: number;
+          sourceLabel?: string;
         }>;
       };
 
@@ -546,6 +548,8 @@ async function bootstrap() {
                 text: string;
                 role?: StockSceneRole;
                 onScreenText?: string;
+                targetDurationSec?: number;
+                sourceLabel?: string;
               } =>
                 Number.isInteger(c?.clipIndex) &&
                 c.clipIndex >= 1 &&
@@ -558,6 +562,12 @@ async function bootstrap() {
               ...(c.role && validRoles.has(c.role) ? { role: c.role } : {}),
               ...(typeof c.onScreenText === 'string' && c.onScreenText.trim()
                 ? { onScreenText: c.onScreenText.trim() }
+                : {}),
+              ...(typeof c.targetDurationSec === 'number' && Number.isFinite(c.targetDurationSec)
+                ? { targetDurationSec: c.targetDurationSec }
+                : {}),
+              ...(typeof c.sourceLabel === 'string' && c.sourceLabel.trim()
+                ? { sourceLabel: c.sourceLabel.trim() }
                 : {}),
             }))
         : [];
@@ -576,6 +586,7 @@ async function bootstrap() {
           ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
           : undefined,
         forceRegenerate: Boolean(body.forceRegenerate),
+        requireStockReady: true,
         clips,
       });
       res.json(result);

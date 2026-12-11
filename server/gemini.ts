@@ -12,7 +12,9 @@ import {
   type ScriptGenerationRequest,
 } from '../src/types.ts';
 import {
+  evaluatePreRenderQa,
   evaluateRetentionQa,
+  hasConcreteNumericToken,
   normalizeCanonicalHookFormula,
   normalizeCanonicalVideoFormat,
   RETENTION_QA_MAX_HOOK_WORDS,
@@ -2003,12 +2005,12 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     if (mapped.length >= 6) {
       const sourceFactText = `${req.articleTitle} ${req.articleText} ${(req.articleFacts ?? []).join(' ')}`;
       const sourceNumberTokens = [...sourceFactText.matchAll(/\d[\d\s.,]*/g)]
-        .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
+        .map((match) => match[0].replace(/\s/g, '').replace(',', '.').replace(/[,\.]$/, ''))
         .filter((token) => token.length >= 1);
       const hasGroundedNumber = (clip: (typeof mapped)[number]): boolean => {
         const clipText = `${clip.voiceoverPl} ${clip.onScreenText}`;
         const clipNumbers = [...clipText.matchAll(/\d[\d\s.,]*/g)]
-          .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
+          .map((match) => match[0].replace(/\s/g, '').replace(',', '.').replace(/[,\.]$/, ''))
           .filter((token) => token.length >= 1);
         return clipNumbers.some((number) => sourceNumberTokens.some((source) => source === number));
       };
@@ -2018,13 +2020,19 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       let proofCount = middleIndices.filter(({ clip }) => clip.role === 'proof').length;
       if (proofCount < 2) {
         const candidates = middleIndices
-          .filter(({ clip }) => clip.role !== 'proof' && hasGroundedNumber(clip))
+          .filter(
+            ({ clip }) =>
+              clip.role !== 'proof' &&
+              (hasGroundedNumber(clip) ||
+                hasConcreteNumericToken(`${clip.voiceoverPl} ${clip.onScreenText}`)),
+          )
           .sort((a, b) => {
             const scoreClip = (c: typeof a.clip, i: number) => {
+              const groundedBonus = hasGroundedNumber(c) ? 20 : 0;
               const text = `${c.voiceoverPl} ${c.onScreenText}`;
               const hasDigitOrUnit = /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text) ? 10 : 0;
               const roleScore = c.role === 'fact' ? 3 : 1;
-              return hasDigitOrUnit + roleScore - i * 0.01;
+              return groundedBonus + hasDigitOrUnit + roleScore - i * 0.01;
             };
             return scoreClip(b.clip, b.idx) - scoreClip(a.clip, a.idx);
           });
@@ -2105,17 +2113,38 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     }
   }
 
-  let retentionQa = evaluateRetentionQa({
-    clips: finalClips,
-    hookFormula: canonicalHookFormula,
-    videoFormat: canonicalVideoFormat,
-    triggersUsed: normalizedTriggers,
-    requireStrategyTags: true,
-  });
+  const evaluateFullScriptQa = (clipsToCheck: typeof finalClips) => {
+    const rQa = evaluateRetentionQa({
+      clips: clipsToCheck,
+      hookFormula: canonicalHookFormula,
+      videoFormat: canonicalVideoFormat,
+      triggersUsed: normalizedTriggers,
+      requireStrategyTags: true,
+    });
+    const pQa = evaluatePreRenderQa({
+      clips: clipsToCheck,
+      hookFormula: canonicalHookFormula,
+      videoFormat: canonicalVideoFormat,
+      triggersUsed: normalizedTriggers,
+    });
+    const combinedErrors = [...new Set([...rQa.errors, ...pQa.errors])];
+    const minClips = requestedSceneCount ?? 4;
+    if (clipsToCheck.length < minClips) {
+      combinedErrors.push(
+        `Short musi mieć co najmniej ${minClips} scen (otrzymano ${clipsToCheck.length}).`,
+      );
+    }
+    const passed =
+      rQa.passed && pQa.status !== 'blocked' && clipsToCheck.length >= minClips;
+    return { retentionQa: rQa, preQa: pQa, combinedErrors, passed };
+  };
+
+  let fullQa = evaluateFullScriptQa(finalClips);
+  let retentionQa = fullQa.retentionQa;
 
   const runRetentionQaRepairPass = async (passLabel: string) => {
     console.warn(
-      `[Retention QA] Skrypt ma usterki (${retentionQa.errors.join(' | ')}) — uruchamiam auto-naprawę AI [${passLabel}].`,
+      `[Retention QA] Skrypt ma usterki (${fullQa.combinedErrors.join(' | ')}) — uruchamiam auto-naprawę AI [${passLabel}].`,
     );
     const repairSchema = {
       type: Type.OBJECT,
@@ -2137,16 +2166,17 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     };
 
     const currentTotalWords = retentionQa.totalVoiceoverWords;
-    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
+    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA i Pre-Render QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
 OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: 54 słowa łącznie, max 5–7 słów na scenę!).
 
 WYKRYTE BŁĘDY DO NAPRAWY:
-${retentionQa.errors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
+${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 
 ZASADY NAPRAWY:
 - Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}), OBOWIĄZKOWO konkretna liczba z jednostką (%, zł, PLN) z faktów newsa. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera haczyk lub lukę ciekawości).
 - Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
-- Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników!
+- ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
+- Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników i ZERO CTA / nazwy raport-finansowy24.pl przed ostatnią sceną!
 - Ostatnia scena ("payoff_cta"): max 8–9 słów, ZERO formułek typu „dobrze sprawdź”. Daj krótki payoff (policz w kalkulatorze / porównaj w rankingu) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).
 - Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}
 
@@ -2171,7 +2201,7 @@ ${JSON.stringify(
           contents: repairPrompt,
           config: {
             systemInstruction:
-              'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA: skracasz łączny voiceoverPl wszystkich scen do 38–48 słów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu i tworzysz krótkie CTA z payoffem na raport-finansowy24.pl.',
+              'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA i Pre-Render QA: skracasz łączny voiceoverPl wszystkich scen do 38–48 słów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.',
             responseMimeType: 'application/json',
             responseSchema: repairSchema,
           },
@@ -2205,17 +2235,12 @@ ${JSON.stringify(
       const recomputed = normalizeClipsTimeline(mergedForRecalc);
       finalClips = recomputed.clips;
       computedDurationSec = recomputed.totalDurationSec;
-      retentionQa = evaluateRetentionQa({
-        clips: finalClips,
-        hookFormula: canonicalHookFormula,
-        videoFormat: canonicalVideoFormat,
-        triggersUsed: normalizedTriggers,
-        requireStrategyTags: true,
-      });
+      fullQa = evaluateFullScriptQa(finalClips);
+      retentionQa = fullQa.retentionQa;
     }
   };
 
-  if (!retentionQa.passed && Date.now() - generationStartedAt < 40_000) {
+  if (!fullQa.passed && Date.now() - generationStartedAt < 40_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-1');
     } catch (repairErr) {
@@ -2226,7 +2251,7 @@ ${JSON.stringify(
     }
   }
 
-  if (!retentionQa.passed && Date.now() - generationStartedAt < 42_000) {
+  if (!fullQa.passed && Date.now() - generationStartedAt < 42_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-2');
     } catch (repairErr) {
@@ -2237,8 +2262,8 @@ ${JSON.stringify(
     }
   }
 
-  if (!retentionQa.passed) {
-    throw new Error(`QA_BLOCKED: ${retentionQa.errors.join(' ')}`);
+  if (!fullQa.passed) {
+    throw new Error(`QA_BLOCKED: ${fullQa.combinedErrors.join(' ')}`);
   }
 
   const finalFullVoiceover =
