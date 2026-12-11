@@ -1227,7 +1227,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
       }
 
       warnings.push(
-        `AI odrzuciło nietrafione ujęcia w scenach: ${rejectedScenes.map((s) => s.index).join(', ')} i automatycznie dopytało bezpieczne frazy finansowe z Pexels/Pixabay.`,
+        `AI odrzuciło nietrafione ujęcia w scenach: ${rejectedScenes.map((s) => s.index).join(', ')} i automatycznie ponownie wyszukało bezpieczne frazy finansowe w Pexels/Pixabay.`,
       );
     }
   }
