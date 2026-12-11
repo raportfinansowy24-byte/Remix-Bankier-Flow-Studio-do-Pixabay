@@ -77,6 +77,8 @@ import {
   persistShortJob,
 } from './server/supabase.ts';
 import type {
+  CanonicalHookFormula,
+  CanonicalVideoFormat,
   GeminiTtsVoice,
   GeneratedScript,
   HookFormula,
@@ -516,10 +518,16 @@ async function bootstrap() {
       const body = (req.body ?? {}) as {
         jobId?: string;
         voice?: GeminiTtsVoice;
-        videoFormat?: VideoFormat;
-        hookFormula?: HookFormula;
+        videoFormat?: VideoFormat | CanonicalVideoFormat;
+        hookFormula?: HookFormula | CanonicalHookFormula;
+        triggersUsed?: string[];
         forceRegenerate?: boolean;
-        clips?: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
+        clips?: Array<{
+          clipIndex: number;
+          text: string;
+          role?: StockSceneRole;
+          onScreenText?: string;
+        }>;
       };
 
       const validRoles = new Set<StockSceneRole>([
@@ -533,7 +541,12 @@ async function bootstrap() {
       const clips = Array.isArray(body.clips)
         ? body.clips
             .filter(
-              (c): c is { clipIndex: number; text: string; role?: StockSceneRole } =>
+              (c): c is {
+                clipIndex: number;
+                text: string;
+                role?: StockSceneRole;
+                onScreenText?: string;
+              } =>
                 Number.isInteger(c?.clipIndex) &&
                 c.clipIndex >= 1 &&
                 c.clipIndex <= 8 &&
@@ -543,6 +556,9 @@ async function bootstrap() {
               clipIndex: c.clipIndex,
               text: c.text,
               ...(c.role && validRoles.has(c.role) ? { role: c.role } : {}),
+              ...(typeof c.onScreenText === 'string' && c.onScreenText.trim()
+                ? { onScreenText: c.onScreenText.trim() }
+                : {}),
             }))
         : [];
 
@@ -556,11 +572,22 @@ async function bootstrap() {
         voice: body.voice ?? 'Charon',
         videoFormat: body.videoFormat,
         hookFormula: body.hookFormula,
+        triggersUsed: Array.isArray(body.triggersUsed)
+          ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
+          : undefined,
         forceRegenerate: Boolean(body.forceRegenerate),
         clips,
       });
       res.json(result);
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (rawMsg.startsWith('QA_BLOCKED:')) {
+        res.status(422).json({
+          error: rawMsg.replace(/^QA_BLOCKED:\s*/, ''),
+          qaStatus: 'blocked',
+        });
+        return;
+      }
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({
         error: formatted.message,
@@ -657,6 +684,9 @@ async function bootstrap() {
         requireVoiceover?: boolean;
         allowSilentVideo?: boolean;
         editingProfile?: 'dynamic_finance_short' | 'standard';
+        hookFormula?: HookFormula | CanonicalHookFormula;
+        videoFormat?: VideoFormat | CanonicalVideoFormat;
+        triggersUsed?: string[];
       };
 
       if (!body.jobId) {
@@ -707,6 +737,11 @@ async function bootstrap() {
             requireVoiceover: body.requireVoiceover,
             allowSilentVideo: Boolean(body.allowSilentVideo),
             editingProfile: body.editingProfile ?? 'dynamic_finance_short',
+            hookFormula: body.hookFormula,
+            videoFormat: body.videoFormat,
+            triggersUsed: Array.isArray(body.triggersUsed)
+              ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
+              : undefined,
           });
           writeRenderJobStatus(body.jobId!, {
             status: 'completed',

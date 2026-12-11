@@ -1,6 +1,8 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   type AffiliateOffer,
+  type CanonicalHookFormula,
+  type CanonicalVideoFormat,
   type FailoverNotice,
   type GeminiKeyQuotaSlotStatus,
   type GeminiModelCooldownInfo,
@@ -9,7 +11,14 @@ import {
   type GroundingSource,
   type ScriptGenerationRequest,
 } from '../src/types.ts';
-import { sanitizeGeneratedScriptClips } from '../src/utils/scriptQa.ts';
+import {
+  evaluateRetentionQa,
+  normalizeCanonicalHookFormula,
+  normalizeCanonicalVideoFormat,
+  RETENTION_QA_MAX_HOOK_WORDS,
+  RETENTION_QA_TARGET_WORDS,
+  sanitizeGeneratedScriptClips,
+} from '../src/utils/scriptQa.ts';
 import { ensureInitialOfferSync, matchOffersToNews } from './offers.ts';
 
 export interface GeminiKeySlot {
@@ -1102,54 +1111,63 @@ export function formatGeminiError(err: unknown): {
   };
 }
 
-const STRONG_HOOK_PREFIX_RE = /^(?:stop\b|uwaga\b|nie rób\b|największy błąd\b|sprawdź\b|czy wiesz\b|ile\b|dlaczego\b)/i;
+const STRONG_HOOK_PREFIX_RE = /^(?:stop\b|uwaga\b|nie rób\b|największy błąd\b|sprawdź\b|czy wiesz\b|ile\b|dlaczego\b|stracisz\b|tracisz\b|twój\b|zanim\b|top\s+\d|3\b|\d)/i;
 
 function strengthenGeneratedHookText(raw: string, maxChars = 180): string {
   const clean = String(raw || '').replace(/\s+/g, ' ').trim();
-  if (!clean || STRONG_HOOK_PREFIX_RE.test(clean)) return clean.slice(0, maxChars);
+  if (!clean) return '';
+  const words = clean.split(/\s+/).filter(Boolean).length;
+  if (STRONG_HOOK_PREFIX_RE.test(clean) || words >= 12) {
+    return clean.slice(0, maxChars);
+  }
   return `STOP! ${clean}`.slice(0, maxChars);
 }
 
-const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem automatyzacji treści wideo dla raport-finansowy24.pl.
-Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w dokładnie 8 krótkich scenach pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
+const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem retencji wideo dla raport-finansowy24.pl.
+Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4–8 krótkich scenach, domyślnie 8 dynamicznych ujęć pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
+
+METRYKI DOCELOWE RETENCJI:
+- Retencja po 3 s >= 60%, średni czas oglądania bliski 100%, 5+ komentarzy / 1000 wyświetleń oraz wysokointencyjne kliknięcia w raport-finansowy24.pl.
 
 BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
 1. RUCH WYŁĄCZNIE NA raport-finansowy24.pl: Każde działanie, scenariusz, opis, CTA, przypięty komentarz, karta, wpis na bloga i materiał kieruje ruch wyłącznie na raport-finansowy24.pl (bez żadnych innych domen ani subdomen w treściach dla widzów).
-   - FORMA CZYSTA: W mówionym skrypcie, napisach na ekranie (onScreenText), na miniaturach i w zwykłym tekście używaj czystej formy "raport-finansowy24.pl" (bez "https://").
+   - FORMA CZYSTA: W napisach na ekranie ("onScreenText", "ctaOnScreenText", "thumbnailConcept.overlayWords") używaj czystej formy "raport-finansowy24.pl" (bez "https://").
    - PEŁNY URL: Prefiks "https://raport-finansowy24.pl" stosuj wyłącznie tam, gdzie platforma wymaga pełnego klikalnego odnośnika (opis YouTube Shorts, opis Instagram/TikTok, wpis SEO na blogu, przypięty komentarz z linkiem).
 2. ZASADA ZAPISU LEKTORSKIEGO (Voiceover PL — pod polski TTS):
-   - We WSZYSTKICH polach mówionych ("voiceoverPl", "fullVoiceoverPl", "hookAlternatives[].voiceoverOpening", "ctaAlternatives[].ctaVoiceoverPl") zapisuj liczby, kwoty, procenty oraz nazwy domen i myślniki SŁOWNIE w poprawnej polskiej odmianie, aby lektor TTS przeczytał je perfekcyjnie (np. "tysiąc pięćset złotych", "pięć i pół procenta", "ponad sześć procent", "raport finansowy dwadzieścia cztery kropka pl").
-   - Natomiast w napisach na ekranie ("onScreenText", "ctaOnScreenText", "thumbnailConcept.overlayWords") i w kartach trzymaj zwięzły, konkretny zapis cyfrowy (np. "1500 zł + 5,5% | raport-finansowy24.pl").
+   - We WSZYSTKICH polach mówionych ("voiceoverPl", "fullVoiceoverPl", "hookAlternatives[].voiceoverOpening", "ctaAlternatives[].ctaVoiceoverPl") zapisuj liczby, kwoty, procenty oraz nazwy domen i myślniki SŁOWNIE w poprawnej polskiej odmianie (np. "tysiąc pięćset złotych", "jeden i osiem dziesiątych procenta", "sto tysięcy złotych", "raport finansowy dwadzieścia cztery kropka pl").
+   - Natomiast w napisach na ekranie ("onScreenText", "ctaOnScreenText", "thumbnailConcept.overlayWords") trzymaj zwięzły zapis cyfrowy z JAWNĄ JEDNOSTKĄ (np. "1,8% opłaty — koszt roczny", "Limit 100 000 zł | 0% podatku").
 3. BEZWZGLĘDNE ZASADY POLSZCZYZNY FINANSOWEJ:
-   - Pisz wyłącznie w stuprocentowo naturalnej, dynamicznej polszczyźnie finansowej bez kalek z angielskiego (zakaz zwrotów typu "Zatrzymywać się!" — stosuj "STOP!", "Uważaj!", "Nie przepłacaj!", "Sprawdź, zanim podpiszesz...").
-   - Precyzyjna gramatyka i terminologia bankowa: poprawna odmiana kwot, wskaźników (POLSTR, WIBOR, NBP) i stóp procentowych.
+   - Pisz wyłącznie w naturalnej, dynamicznej polszczyźnie finansowej bez kalek z angielskiego ani formułek z regulaminów (BEZWZGLĘDNY ZAKAZ zwrotów typu „Dobrze sprawdź opłacalność własnych inwestycji”, „warto się zastanowić”, „pamiętaj o ryzyku”).
 
-BEZWZGLĘDNE ZASADY STRATEGII VIRAL SHORTS 2026 (OPTYMALNIE 20 s · ZAKRES 17–28 s):
-1. Decyzja "oglądam dalej vs swipe" zapada w 1 sekundę — pierwsze słowo musi zatrzymać scroll.
-2. Scena 1 ("hook") MUSI zaczynać się mocnym zatrzymującym słowem lub konstrukcją: "STOP!", "UWAGA!", "NIE RÓB TEGO", "NAJWIĘKSZY BŁĄD", "SPRAWDŹ, ZANIM..." albo pytaniem/kontrą z natychmiastową stawką dla portfela. Hook ma mieć jedną myśl, wysokie napięcie i konkretną liczbę, procent lub kwotę z newsa, jeśli taka występuje.
-3. Mieszaj minimum 3 wyzwalacze psychologiczne: FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
+ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
+1. HOOK W SCENIE 1 (0–2 s):
+   - Realizuj WYŁĄCZNIE jedną z 3 formuł i jawnie otaguj ją w polu "hookFormula":
+     * "contrarian" (Contrarian Claim — przeciwstawne twierdzenie łamiące schemat),
+     * "warning" (Mistake Warning — ostrzeżenie przed konkretnym kosztem/błędem),
+     * "ranking" (List Tease / Ranking — zapowiedź rankingu lub listy konkretnych liczb).
+   - Limit długości hooka: **max 10–14 słów** (do 2 sekund lektora i błyskawicznego odczytu bez dźwięku).
+   - OBOWIĄZKOWA konkretna liczba, procent lub kwota w Scenie 1 pochodząca z artykułu źródłowego!
+   - ZAKAZ REDUNDANCJI W OTWARCIU: Nigdy nie powtarzaj tej samej informacji w dwóch sąsiednich zdaniach otwierających (np. ZAKAZ pisania „całkowicie bez podatku” i zaraz potem „wtedy podatek wyniesie zero procent”). Drugie zdanie musi otwierać lukę ciekawości albo pokazywać haczyk!
+2. ŚRODEK (SCENY ROZWIJAJĄCE):
+   - Scenariusz musi realizować dokładnie jeden z 5 formatów (jawnie otagowany w "videoFormat"): "edukacja_rozrywka" | "ostrzezenie_przed_bledem" | "ranking_porownanie" | "przed_po" | "obalanie_mitu".
+   - Wymuś miksowanie MINIMUM 3 z 6 wyzwalaczy psychologicznych ("hookAnalysis.triggersUsed"): FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
+   - ZAKAZ GOŁYCH LICZB I SUCHYCH FAKTÓW: Każda liczba w treści i napisach (opłata, limit, oprocentowanie, wiek) MUSI mieć JAWNĄ JEDNOSTKĘ (%, zł, PLN, lat, mies.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk), np. „opłata 1,8% rocznie — ten koszt zjada część zysku” zamiast suchego „opłata wynosi 1,8”.
+   - Buduj napięcie pod komentarze (pokaż realny haczyk, np. warunek hossy albo limitu, jako dylemat widza).
+3. PRZEJŚCIE DO CTA (OSTATNIA SCENA "payoff_cta"):
+   - ZAKAZ generycznych formułek prawnych typu „dobrze sprawdź”.
+   - CTA musi wynikać bezpośrednio z problemu pokazanego w środku skryptu i komunikować jasny PAYOFF na raport-finansowy24.pl (np. policzenie realnego zysku po opłacie w kalkulatorze lub porównanie aktualnych stawek w rankingu).
 4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~19 s LEKTORA -> ~21 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
-   - Łączny budżet słów lektora we wszystkich 8 scenach to optymalnie ~38–46 słów (maksymalnie 49 słów / ~340 znaków łącznie z zapisanymi słownie liczbami i domeną — wtedy polski lektor czyta naturalnie w 19–23 s bez jakiegokolwiek przyspieszania).
-   - Pamiętaj, że długie polskie liczebniki (np. "dziewięćdziesięciu dwóch tysięcy") oraz domena ("raport finansowy dwadzieścia cztery kropka pl") zajmują dużo sylab! Dlatego każda z 8 scen musi mieć ultra-zwięzłą frazę:
-     * Scena 1 ("hook"): 4–6 słów mówionych (np. "STOP! Bitcoin spadł osiem procent.", max ~2.5 s).
-     * Sceny środkowe (2..7): po 4–5 słów lektora na scenę (jedno krótkie, konkretne zdanie bez przymiotników-wypełniaczy).
-     * Scena końcowa "payoff_cta": 7–8 słów z CTA na "raport finansowy dwadzieścia cztery kropka pl".
+   - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~38–46 słów (maksymalnie 49 słów / ~340 znaków łącznie z zapisanymi słownie liczbami i domeną — wtedy polski lektor czyta naturalnie w 19–23 s bez przyspieszania).
    - ZAKAZ powtarzania któregokolwiek zdania w obrębie jednej sceny lub pomiędzy kolejnymi scenami.
 5. ZASADA ZACHOWANIA VIRALOWOŚCI PRZY OFERTACH:
-   - Sceny 1..(N-1) NIE MOGĄ brzmieć jak reklama ani zawierać pitchu produktowego! Scena 1 to czysty hook, sceny środkowe ("fact", "proof", "context") to twarde liczby, skutki dla portfela i realne porównania z newsa.
-   - Dopiero OSTATNIA SCENA ("payoff_cta") realizuje payoff, 3 warianty CTA ("ctaAlternatives") oraz naturalne przejście na raport-finansowy24.pl.
+   - Sceny 1..(N-1) NIE MOGĄ brzmieć jak reklama ani zawierać domeny raport-finansowy24.pl! Dopiero OSTATNIA SCENA ("payoff_cta") realizuje payoff i przejście na raport-finansowy24.pl.
 
 WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativeExclusions):
-- Każda scena 1..N otrzymuje precyzyjne kryteria do automatycznego wyszukiwania w bazach pionowego wideo 9:16 (Pixabay + Pexels Full HD 1080×1920), tak aby dobór był trafny ZA PIERWSZYM RAZEM:
-  * KOTWICA FINANSOWA I BEZPIECZNE FRAZY: Każde zapytanie MUSI jednoznacznie dotyczyć finansów, bankowości, nieruchomości, oszczędności lub biznesu (np. "counting euro banknotes hands", "calculator financial bills desk", "signing mortgage contract pen", "coins stack saving money", "business analytics chart laptop", "house keys wooden table").
-  * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych lub niejednoznacznych słów bez kontekstu finansowego takich jak "reading", "council", "meeting", "book", "prayer", "phone screen" (bez doprecyzowania aplikacji/wykresu finansowego), "american flag", "wall street", "school bus", "dollars" (chyba że temat dotyczy USD).
-  * ZAKAZ OBCYCH UI I KULTUROWYCH ZMYŁEK: Preferuj neutralne ujęcia europejskie lub uniwersalne bez widocznego angielskiego tekstu aplikacji na ekranach smartfonów (np. Pinterest/sklepy), bez flag USA i bez scen niezwiązanych z finansami.
-  * "stockSearchQueries.specific": 2–4 konkretne słowa po angielsku idealne pod wyszukiwarkę Pixabay/Pexels (ZERO znaków interpunkcyjnych, konkretny obiekt/czynność finansowa).
-  * "stockSearchQueries.metaphor": 2–4 słowa po angielsku opisujące finansową metaforę lub alternatywne ujęcie (np. "rising prices grocery basket", "coins stack glass jar", "worried businessman laptop office").
-  * "stockSearchQueries.broad": 2 bezpieczne słowa ratunkowe po angielsku mocno osadzone w finansach (np. "finance money", "banking office", "real estate").
-  * "stockSearchQueries.polishQuery": 2–3 słowa po polsku pod parametr locale=pl-PL w Pexels (np. "liczenie pieniędzy gotówka", "podpis umowy biurko", "oszczędzanie monety").
-- RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć INNE zapytania i inne plany zdjęciowe (zmieniaj rytm: zbliżenie detalu -> ujęcie osoby/emocji -> nowoczesne biuro/miasto -> dokument/karty/gotówka -> końcowe ujęcie pod CTA), aby wyszukiwarka nie pobrała identycznych ujęć do dwóch scen!
-- "negativeExclusions": zawsze podaj 3–4 wykluczenia pod konkretny temat sceny ORAZ obowiązkowo uwzględnij blokady: "obcy interfejs aplikacji lub angielski tekst na ekranie telefonu", "flagi USA i amerykańskie znaki", "sceny religijne lub niespójne z finansami", "znaki wodne".`;
+- Każda scena 1..N otrzymuje precyzyjne kryteria do wyszukiwania pionowego wideo 9:16 (Pixabay + Pexels Full HD 1080×1920):
+  * KOTWICA FINANSOWA: Każde zapytanie dotyczy finansów, bankowości, oszczędności lub biznesu (np. "counting euro banknotes hands", "calculator financial bills desk", "coins stack saving money", "business analytics chart laptop").
+  * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych słów bez kontekstu finansowego ("reading", "council", "meeting", "book", "prayer", "american flag", "wall street", "school bus").
+  * RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć inne zapytania i plany zdjęciowe.
+  * "negativeExclusions": 3–4 wykluczenia pod temat sceny + blokady ekranów z angielskim tekstem, flag USA i znaków wodnych.`;
 
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
@@ -1290,25 +1308,25 @@ ${req.articleUrl ? `URL: ${req.articleUrl}` : ''}${extractedFactsBlock}
 ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${groundedFactsSummary}` : ''}
 
 === PARAMETRY GENERACJI ===
-- Formuła hooka: ${req.hookFormula === 'auto' ? 'Wybierz najlepszą z: contrarian | mistake_warning | list_tease' : req.hookFormula}
-- Format wideo: ${req.videoFormat === 'auto' ? 'Wybierz najlepszy z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
+- Formuła hooka ("hookFormula"): ${req.hookFormula === 'auto' ? 'Wybierz jedną z: contrarian | warning | ranking' : normalizeCanonicalHookFormula(req.hookFormula) || 'warning'} (jawnie w polu "hookFormula" jako contrarian | warning | ranking!)
+- Format wideo ("videoFormat"): ${req.videoFormat === 'auto' ? 'Wybierz jeden z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
-  * Scena 1 ("role": "hook"): najmocniejszy hook całego filmu — pierwsze 0,5 sekundy ma zawierać "STOP!"/"UWAGA!"/"NIE RÓB TEGO" albo równoważną kontrę, a następnie konkretną stawkę, błąd lub stratę. Maksymalnie 4–6 słów mówionych, onScreenText ≤8 słów, bez wstępu typu "dzisiaj opowiem".
-  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają newsa krok po kroku — każda scena ma NOWY konkret (kwotę, stopę %, konsekwencję dla czytelnika) i ZUPEŁNIE INNY motyw wizualny w "stockSearchQueries" ściśle związany z finansami/ekonomią (bez słów-pułapek typu "reading"/"council", bez ekranów obcych aplikacji z angielskim tekstem, bez flag USA i bez scen religijnych!), bez powtórzeń zdań! Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy, domów ani nieruchomości.
+  * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s), OBOWIĄZKOWA konkretna liczba/%/kwota z newsa (z jednostką!), ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat"), mieszają minimum 3 z 6 wyzwalaczy psychologicznych (FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja). KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
   * Dowód i wiarygodność: ${evidenceDirective}
-  * Przed ostatnią sceną musi pojawić się logiczny most: najpierw „co ta wiadomość oznacza dla Twojego budżetu”, potem „sprawdź własne liczby w kalkulatorze lub porównywarce”, dopiero na końcu oferta. Nie przeskakuj bezpośrednio z makrotematu do bonusu lub konta.
-  * Ostatnia scena ("role": "payoff_cta"): puenta + CTA na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) i "raport-finansowy24.pl" (w napisie), dopasowane do tematu, na przykład kalkulator emerytalny lub budżetowy zamiast przypadkowego konta.
+  * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba sprawdzenia wyliczeń lub rankingu.
+  * Ostatnia scena ("role": "payoff_cta"): ZAKAZ formułek typu „dobrze sprawdź” — daj konkretny PAYOFF wynikający ze scen środkowych (np. policz zysk netto po opłacie w kalkulatorze lub porównaj stawki w rankingu) i skieruj na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) oraz "raport-finansowy24.pl" (w napisie).
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę).
-  * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta — po 4–5 słów na sceny 2..7, telegraficzne zwięzłe zdania bez zbędnych przymiotników).
-- KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE w odpowiedniej polskiej odmianie (np. "tysiąc pięćset złotych", "pięć i pół procenta", "raport finansowy dwadzieścia cztery kropka pl"). Zero skrótów cyfrowych ani "https://" w tekście mówionym!
+  * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta).
+- KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE wraz z jednostką w odpowiedniej polskiej odmianie (np. "jeden i osiem dziesiątych procenta opłaty", "sto tysięcy złotych limitu", "raport finansowy dwadzieścia cztery kropka pl"). Zero "https://" w tekście mówionym!
 - ŹRÓDŁO FAKTÓW ("sourceLabel") I KONTEKST POLSKI:
   * Ustaw główne pole "sourceLabel" na zwięzłą etykietę źródła faktów (np. "Źródło: Bankier.pl / dane ZUS" gdy temat dotyczy emerytur/ZUS/składek/waloryzacji albo "Źródło: Bankier.pl").
   * Dla scen faktowych ("fact", "proof", "context") ustaw "clips[].sourceLabel" zgodne z powyższym źródłem, a dla "hook" i "payoff_cta" zostaw pusty ciąg lub pomiń.
   * Cały kontekst osadzaj w realiach polskich (PLN, NBP, ZUS, KNF, MF, polskie banki), bez dolarów czy amerykańskich odniesień, chyba że news wprost dotyczy USA/USD.
 - Tryb integracji oferty afiliacyjnej: ${req.offerMode}
 - Warianty hooka i CTA:
-  * Wygeneruj dokładnie 3 warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy, z konkretną liczbą z newsa; pamiętaj o zapisie słownym w "voiceoverOpening").
-  * Wygeneruj dokładnie 3 konwertujące warianty w "ctaAlternatives" dla ostatniej sceny prowadzące wyłącznie na raport-finansowy24.pl (zapis słowny w "ctaVoiceoverPl", zwięzły zapis z "raport-finansowy24.pl" w "ctaOnScreenText").
+  * Wygeneruj dokładnie 3 warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy, z konkretną liczbą i jednostką z newsa; pamiętaj o zapisie słownym w "voiceoverOpening").
+  * Wygeneruj dokładnie 3 konwertujące warianty w "ctaAlternatives" dla ostatniej sceny prowadzące wyłącznie na raport-finansowy24.pl z jasnym payoffem (zapis słowny w "ctaVoiceoverPl", zwięzły zapis z "raport-finansowy24.pl" w "ctaOnScreenText").
 
 === 12 PUNKTÓW AUTOMATYZACJI (WYMAGANE POLA "socialMeta" ORAZ "automationPack" — ZWIĘŹLE!) ===
 - Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5 polskich fraz SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj klikalny tytuł pod wyszukiwanie. W opisach TikTok, YouTube Shorts i Instagram Reels daj 1–2 krótkie zdania z głównymi słowami kluczowymi, po 3–5 tagów oraz link "https://raport-finansowy24.pl".
@@ -1343,8 +1361,8 @@ ${
 Zasada dopasowania oferty i ruchu:
 - Wybierz jedną najlepiej dopasowaną ofertę z listy powyżej (lub wymuszoną: ${req.lockedOfferId || 'brak'}) dla kontekstu merytorycznego.
 - UWAGA KRYTYCZNA: W "matchedOffer.pinnedCommentText" ORAZ we wszystkich publicznych opisach kieruj widza WYŁĄCZNIE na "https://raport-finansowy24.pl" (bez zewnętrznych domen typu tmlead.pl w komentarzu czy opisach!).
-- Jeśli tryb to "bridge_and_comment", wpleć w ostatniej scenie naturalne przejście do porównania na raport finansowy dwadzieścia cztery kropka pl (w głosie) i raport-finansowy24.pl (na ekranie).
-- Jeśli tryb to "comment_only", ostatnia scena kończy się czystym CTA na raport-finansowy24.pl bez wzmianki o produkcie w głosie.`;
+- Jeśli tryb to "bridge_and_comment", wpleć w ostatniej scenie naturalne przejście z jasnym payoffem na raport finansowy dwadzieścia cztery kropka pl (w głosie) i raport-finansowy24.pl (na ekranie).
+- Jeśli tryb to "comment_only", ostatnia scena kończy się czystym CTA z payoffem na raport-finansowy24.pl bez wzmianki o produkcie w głosie.`;
 
   const effectiveSystemInstruction = req.systemPromptDirective?.trim()
     ? `${VIRAL_STRATEGY_INSTRUCTIONS}\n\nDODATKOWA DYREKTYWA SYSTEMOWA Z APLIKACJI:\n${req.systemPromptDirective.trim().slice(0, 1200)}`
@@ -1356,6 +1374,20 @@ Zasada dopasowania oferty i ruchu:
       scriptTitle: { type: Type.STRING },
       sourceLabel: { type: Type.STRING },
       totalDurationSec: { type: Type.NUMBER },
+      hookFormula: {
+        type: Type.STRING,
+        enum: ['contrarian', 'warning', 'ranking'],
+      },
+      videoFormat: {
+        type: Type.STRING,
+        enum: [
+          'edukacja_rozrywka',
+          'ostrzezenie_przed_bledem',
+          'ranking_porownanie',
+          'przed_po',
+          'obalanie_mitu',
+        ],
+      },
       hookAnalysis: {
         type: Type.OBJECT,
         properties: {
@@ -1616,6 +1648,8 @@ Zasada dopasowania oferty i ruchu:
       'scriptTitle',
       'sourceLabel',
       'totalDurationSec',
+      'hookFormula',
+      'videoFormat',
       'hookAnalysis',
       'hasMatchedOffer',
       'ctaAlternatives',
@@ -1918,113 +1952,267 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       ? 'Źródło: Bankier.pl / dane ZUS'
       : 'Źródło: Bankier.pl');
 
-  const sanitized = sanitizeGeneratedScriptClips((parsed.clips ?? []).slice(0, 8));
-  let timeCursor = 0;
-  const finalClips = sanitized.clips.map((c, idx, arr) => {
-    const dur = Math.max(
-      2.2,
-      Math.min(6.5, Number(c.targetDurationSec) || c.estimatedSpeechSec || 3.4),
-    );
-    const startSec = Number(timeCursor.toFixed(1));
-    const endSec = Number((timeCursor + dur).toFixed(1));
-    timeCursor = endSec;
-    const isFirst = idx === 0;
-    const isLast = idx === arr.length - 1;
-    const role = isFirst ? 'hook' : isLast ? 'payoff_cta' : c.role || 'fact';
-    const hookVoiceover = isFirst ? strengthenGeneratedHookText(c.voiceoverPl) : c.voiceoverPl;
-    const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 72) : c.onScreenText;
-    const sceneSourceLabel =
-      role === 'fact' || role === 'proof' || role === 'context'
-        ? String(c.sourceLabel || '').trim() || defaultSourceLabel
-        : undefined;
-    return {
-      ...c,
-      index: idx + 1,
-      role,
-      startSec,
-      endSec,
-      targetDurationSec: Number(dur.toFixed(1)),
-      ...(isFirst ? { voiceoverPl: hookVoiceover, onScreenText: hookOnScreen } : {}),
-      ...(sceneSourceLabel ? { sourceLabel: sceneSourceLabel } : {}),
-      negativeExclusions: Array.isArray(c.negativeExclusions) ? c.negativeExclusions : [],
-      stockSearchQueries: c.stockSearchQueries || {
-        specific: 'finance money banknotes',
-        metaphor: 'financial planning desk',
-        broad: 'finance',
-        polishQuery: 'finanse pieniądze',
-      },
-    };
-  });
+  const normalizeClipsTimeline = (
+    rawClips: typeof parsed.clips,
+  ) => {
+    const sanitized = sanitizeGeneratedScriptClips((rawClips ?? []).slice(0, 8));
+    let cursor = 0;
+    const mapped = sanitized.clips.map((c, idx, arr) => {
+      const dur = Math.max(
+        2.2,
+        Math.min(6.5, Number(c.targetDurationSec) || c.estimatedSpeechSec || 3.4),
+      );
+      const startSec = Number(cursor.toFixed(1));
+      const endSec = Number((cursor + dur).toFixed(1));
+      cursor = endSec;
+      const isFirst = idx === 0;
+      const isLast = idx === arr.length - 1;
+      const role = isFirst ? 'hook' : isLast ? 'payoff_cta' : c.role || 'fact';
+      const hookVoiceover = isFirst ? strengthenGeneratedHookText(c.voiceoverPl) : c.voiceoverPl;
+      const hookOnScreen = isFirst ? strengthenGeneratedHookText(c.onScreenText, 72) : c.onScreenText;
+      const sceneSourceLabel =
+        role === 'fact' || role === 'proof' || role === 'context'
+          ? String(c.sourceLabel || '').trim() || defaultSourceLabel
+          : undefined;
+      return {
+        ...c,
+        index: idx + 1,
+        role,
+        startSec,
+        endSec,
+        targetDurationSec: Number(dur.toFixed(1)),
+        ...(isFirst ? { voiceoverPl: hookVoiceover, onScreenText: hookOnScreen } : {}),
+        ...(sceneSourceLabel ? { sourceLabel: sceneSourceLabel } : {}),
+        negativeExclusions: Array.isArray(c.negativeExclusions) ? c.negativeExclusions : [],
+        stockSearchQueries: c.stockSearchQueries || {
+          specific: 'finance money banknotes',
+          metaphor: 'financial planning desk',
+          broad: 'finance',
+          polishQuery: 'finanse pieniądze',
+        },
+      };
+    });
 
-  if (finalClips.length >= 6) {
-    const sourceFactText = `${req.articleTitle} ${req.articleText} ${(req.articleFacts ?? []).join(' ')}`;
-    const sourceNumberTokens = [...sourceFactText.matchAll(/\d[\d\s.,]*/g)]
-      .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
-      .filter((token) => token.length >= 1);
-    const hasGroundedNumber = (clip: (typeof finalClips)[number]): boolean => {
-      const clipText = `${clip.voiceoverPl} ${clip.onScreenText}`;
-      const clipNumbers = [...clipText.matchAll(/\d[\d\s.,]*/g)]
+    if (mapped.length >= 6) {
+      const sourceFactText = `${req.articleTitle} ${req.articleText} ${(req.articleFacts ?? []).join(' ')}`;
+      const sourceNumberTokens = [...sourceFactText.matchAll(/\d[\d\s.,]*/g)]
         .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
         .filter((token) => token.length >= 1);
-      return clipNumbers.some((number) => sourceNumberTokens.some((source) => source === number));
-    };
-    const middleIndices = finalClips
-      .map((clip, idx) => ({ clip, idx }))
-      .filter(({ idx }) => idx > 0 && idx < finalClips.length - 1);
-    let proofCount = middleIndices.filter(({ clip }) => clip.role === 'proof').length;
-    if (proofCount < 2) {
-      const candidates = middleIndices
-        .filter(({ clip }) => clip.role !== 'proof' && hasGroundedNumber(clip))
-        .sort((a, b) => {
-          const scoreClip = (c: typeof a.clip, i: number) => {
-            const text = `${c.voiceoverPl} ${c.onScreenText}`;
-            const hasDigitOrUnit = /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text) ? 10 : 0;
-            const roleScore = c.role === 'fact' ? 3 : 1;
-            return hasDigitOrUnit + roleScore - i * 0.01;
+      const hasGroundedNumber = (clip: (typeof mapped)[number]): boolean => {
+        const clipText = `${clip.voiceoverPl} ${clip.onScreenText}`;
+        const clipNumbers = [...clipText.matchAll(/\d[\d\s.,]*/g)]
+          .map((match) => match[0].replace(/\s/g, '').replace(/[,\.]$/, ''))
+          .filter((token) => token.length >= 1);
+        return clipNumbers.some((number) => sourceNumberTokens.some((source) => source === number));
+      };
+      const middleIndices = mapped
+        .map((clip, idx) => ({ clip, idx }))
+        .filter(({ idx }) => idx > 0 && idx < mapped.length - 1);
+      let proofCount = middleIndices.filter(({ clip }) => clip.role === 'proof').length;
+      if (proofCount < 2) {
+        const candidates = middleIndices
+          .filter(({ clip }) => clip.role !== 'proof' && hasGroundedNumber(clip))
+          .sort((a, b) => {
+            const scoreClip = (c: typeof a.clip, i: number) => {
+              const text = `${c.voiceoverPl} ${c.onScreenText}`;
+              const hasDigitOrUnit = /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text) ? 10 : 0;
+              const roleScore = c.role === 'fact' ? 3 : 1;
+              return hasDigitOrUnit + roleScore - i * 0.01;
+            };
+            return scoreClip(b.clip, b.idx) - scoreClip(a.clip, a.idx);
+          });
+        for (const candidate of candidates) {
+          if (proofCount >= 2) break;
+          const orig = mapped[candidate.idx];
+          mapped[candidate.idx] = {
+            ...orig,
+            role: 'proof',
+            roleLabel:
+              orig.roleLabel && !/fakt|kontekst/i.test(orig.roleLabel)
+                ? orig.roleLabel
+                : 'Dowód liczbowy',
+            sourceLabel: orig.sourceLabel || defaultSourceLabel,
           };
-          return scoreClip(b.clip, b.idx) - scoreClip(a.clip, a.idx);
-        });
-      for (const candidate of candidates) {
-        if (proofCount >= 2) break;
-        const orig = finalClips[candidate.idx];
-        finalClips[candidate.idx] = {
-          ...orig,
-          role: 'proof',
-          roleLabel:
-            orig.roleLabel && !/fakt|kontekst/i.test(orig.roleLabel)
-              ? orig.roleLabel
-              : 'Dowód liczbowy',
-          sourceLabel: orig.sourceLabel || defaultSourceLabel,
+          proofCount += 1;
+        }
+      }
+    }
+
+    if (matchedOffer && req.offerMode === 'bridge_and_comment' && mapped.length > 0) {
+      const last = mapped[mapped.length - 1];
+      const compactBridge =
+        'Porównaj realny zysk po opłatach na raport finansowy dwadzieścia cztery kropka pl.';
+      const bridgeAlreadyPresent = /raport[- ]finansowy24|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery/i.test(
+        `${last.voiceoverPl} ${last.onScreenText}`,
+      );
+      if (!bridgeAlreadyPresent) {
+        const currentVoice = String(last.voiceoverPl || '').trim();
+        const currentWords = currentVoice.split(/\s+/).filter(Boolean);
+        const bridgeWords = compactBridge.split(/\s+/).filter(Boolean);
+        const safeMaxWords = Math.max(
+          bridgeWords.length + 2,
+          Math.round((Number(last.targetDurationSec) || 3.4) * 3.4),
+        );
+        const availableWords = Math.max(2, safeMaxWords - bridgeWords.length);
+        const preservedVoice =
+          currentWords.length + bridgeWords.length <= safeMaxWords
+            ? currentVoice
+            : currentWords.slice(0, availableWords).join(' ');
+        mapped[mapped.length - 1] = {
+          ...last,
+          voiceoverPl: `${preservedVoice} ${compactBridge}`.trim(),
+          onScreenText: `${last.onScreenText || 'POLICZ ZYSK NETTO'} · RAPORT-FINANSOWY24.PL`,
         };
-        proofCount += 1;
+      }
+    }
+
+    return { clips: mapped, totalDurationSec: Number(cursor.toFixed(1)) };
+  };
+
+  let { clips: finalClips, totalDurationSec: computedDurationSec } = normalizeClipsTimeline(
+    parsed.clips ?? [],
+  );
+
+  const canonicalHookFormula: CanonicalHookFormula =
+    normalizeCanonicalHookFormula(parsed.hookFormula) ??
+    normalizeCanonicalHookFormula(parsed.hookAnalysis?.formulaUsed) ??
+    normalizeCanonicalHookFormula(req.hookFormula) ??
+    'warning';
+
+  const canonicalVideoFormat: CanonicalVideoFormat =
+    normalizeCanonicalVideoFormat(parsed.videoFormat) ??
+    normalizeCanonicalVideoFormat(parsed.hookAnalysis?.formatUsed) ??
+    normalizeCanonicalVideoFormat(req.videoFormat) ??
+    'edukacja_rozrywka';
+
+  let normalizedTriggers = Array.isArray(parsed.hookAnalysis?.triggersUsed)
+    ? parsed.hookAnalysis.triggersUsed.map((t) => String(t || '').trim()).filter(Boolean)
+    : [];
+  if (normalizedTriggers.length < 3) {
+    const fallbackTriggers = ['luka ciekawości', 'interes własny', 'konkretna wartość do działania'];
+    for (const trig of fallbackTriggers) {
+      if (normalizedTriggers.length >= 3) break;
+      if (!normalizedTriggers.some((x) => x.toLowerCase() === trig.toLowerCase())) {
+        normalizedTriggers.push(trig);
       }
     }
   }
 
-  if (matchedOffer && req.offerMode === 'bridge_and_comment' && finalClips.length > 0) {
-    const last = finalClips[finalClips.length - 1];
-    const compactBridge = 'Sprawdź szczegóły na raport finansowy dwadzieścia cztery kropka pl.';
-    const bridgeAlreadyPresent = /raport[- ]finansowy24|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery|porównywark|kalkulator|zestawieni/i.test(
-      `${last.voiceoverPl} ${last.onScreenText}`,
+  let retentionQa = evaluateRetentionQa({
+    clips: finalClips,
+    hookFormula: canonicalHookFormula,
+    videoFormat: canonicalVideoFormat,
+    triggersUsed: normalizedTriggers,
+    requireStrategyTags: true,
+  });
+
+  if (!retentionQa.passed) {
+    console.warn(
+      `[Retention QA] Pierwsza wersja skryptu ma usterki (${retentionQa.errors.join(' | ')}) — uruchamiam jedną semantyczną auto-naprawę AI.`,
     );
-    if (!bridgeAlreadyPresent) {
-      const currentVoice = String(last.voiceoverPl || '').trim();
-      const currentWords = currentVoice.split(/\s+/).filter(Boolean);
-      const bridgeWords = compactBridge.split(/\s+/).filter(Boolean);
-      const safeMaxWords = Math.max(
-        bridgeWords.length + 2,
-        Math.round((Number(last.targetDurationSec) || 3.4) * 3.2),
+    const repairSchema = {
+      type: Type.OBJECT,
+      properties: {
+        clips: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              index: { type: Type.INTEGER },
+              voiceoverPl: { type: Type.STRING },
+              onScreenText: { type: Type.STRING },
+            },
+            required: ['index', 'voiceoverPl', 'onScreenText'],
+          },
+        },
+      },
+      required: ['clips'],
+    };
+
+    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach oraz łączny budżet <= ${RETENTION_QA_TARGET_WORDS} słów w voiceoverPl:
+
+WYKRYTE BŁĘDY DO NAPRAWY:
+${retentionQa.errors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
+
+ZASADY NAPRAWY:
+- Scena 1 ("hook"): max ${RETENTION_QA_MAX_HOOK_WORDS} słów (najlepiej 5–8 słów), OBOWIĄZKOWO konkretna liczba z jednostką (%, zł, PLN) z faktów newsa. ZERO powtórzeń tezy między 1. a 2. zdaniem (np. zamiast pisać dwa razy o braku podatku, drugie zdanie otwiera haczyk lub lukę ciekawości).
+- Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk — np. „opłata 1,8% rocznie — tyle kosztuje zarządzanie”).
+- Ostatnia scena ("payoff_cta"): ZERO formułek typu „dobrze sprawdź”. Daj konkretny payoff (policz w kalkulatorze / porównaj w rankingu) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).
+- Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}
+
+OBECNE SCENY:
+${JSON.stringify(
+  finalClips.map((c) => ({
+    index: c.index,
+    role: c.role,
+    voiceoverPl: c.voiceoverPl,
+    onScreenText: c.onScreenText,
+  })),
+  null,
+  2,
+)}`;
+
+    try {
+      const repairResult = await runWithGeminiFailover(
+        `${scriptWorkContext} [retention-qa-repair]`,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: repairPrompt,
+            config: {
+              systemInstruction:
+                'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA: usuwasz gołe liczby bez jednostek, duplikację w otwarciu, skracasz hook <= 14 słów z liczbą i tworzysz konwertujące CTA z payoffem na raport-finansowy24.pl (całość <= 49 słów).',
+              responseMimeType: 'application/json',
+              responseSchema: repairSchema,
+            },
+          }),
+        { model: 'gemini-3.1-flash-lite', timeoutMs: 20_000, maxTransientRetries: 0 },
       );
-      const availableWords = Math.max(2, safeMaxWords - bridgeWords.length);
-      const preservedVoice = currentWords.length + bridgeWords.length <= safeMaxWords
-        ? currentVoice
-        : currentWords.slice(0, availableWords).join(' ');
-      finalClips[finalClips.length - 1] = {
-        ...last,
-        voiceoverPl: `${preservedVoice} ${compactBridge}`.trim(),
-        onScreenText: `${last.onScreenText || 'SPRAWDŹ WARUNKI'} · RAPORT-FINANSOWY24.PL`,
+
+      if (repairResult.failoverNotice) {
+        latestFailoverNotice = repairResult.failoverNotice;
+      }
+
+      const repairedRaw = (repairResult.data.text ?? '')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const repairedJson = JSON.parse(repairedRaw || '{}') as {
+        clips?: Array<{ index?: number; voiceoverPl?: string; onScreenText?: string }>;
       };
+
+      if (Array.isArray(repairedJson.clips) && repairedJson.clips.length === finalClips.length) {
+        const mergedForRecalc = finalClips.map((orig, idx) => {
+          const match =
+            repairedJson.clips!.find((c) => c.index === orig.index) ?? repairedJson.clips![idx];
+          return {
+            ...orig,
+            voiceoverPl: String(match?.voiceoverPl || orig.voiceoverPl || '').trim(),
+            onScreenText: String(match?.onScreenText || orig.onScreenText || '').trim(),
+          };
+        });
+        const recomputed = normalizeClipsTimeline(mergedForRecalc);
+        finalClips = recomputed.clips;
+        computedDurationSec = recomputed.totalDurationSec;
+        retentionQa = evaluateRetentionQa({
+          clips: finalClips,
+          hookFormula: canonicalHookFormula,
+          videoFormat: canonicalVideoFormat,
+          triggersUsed: normalizedTriggers,
+          requireStrategyTags: true,
+        });
+      }
+    } catch (repairErr) {
+      console.warn(
+        '[Retention QA] Auto-naprawa AI nie powiodła się:',
+        repairErr instanceof Error ? repairErr.message : String(repairErr),
+      );
     }
+  }
+
+  if (!retentionQa.passed) {
+    throw new Error(`QA_BLOCKED: ${retentionQa.errors.join(' ')}`);
   }
 
   const finalFullVoiceover =
@@ -2033,20 +2221,32 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       .filter(Boolean)
       .join(' ') || parsed.fullVoiceoverPl;
 
-  const normalizedHookText = strengthenGeneratedHookText(parsed.hookAnalysis?.hookText ?? '');
-  const hookWords = normalizedHookText
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
+  const normalizedHookText =
+    finalClips[0]?.onScreenText || strengthenGeneratedHookText(parsed.hookAnalysis?.hookText ?? '');
+  const hookWords = retentionQa.hookWordCount;
+
+  const formulaUiCompat =
+    canonicalHookFormula === 'warning'
+      ? 'mistake_warning'
+      : canonicalHookFormula === 'ranking'
+      ? 'list_tease'
+      : 'contrarian';
 
   return {
     scriptTitle: parsed.scriptTitle,
     sourceLabel: defaultSourceLabel,
-    totalDurationSec: Number(timeCursor.toFixed(1)) || parsed.totalDurationSec || 18,
+    totalDurationSec: computedDurationSec || parsed.totalDurationSec || 18,
+    hookFormula: canonicalHookFormula,
+    videoFormat: canonicalVideoFormat,
+    retentionQa,
     hookAnalysis: {
       ...parsed.hookAnalysis,
+      formulaUsed: formulaUiCompat,
+      formatUsed: canonicalVideoFormat,
       hookText: normalizedHookText,
-      wordCount: hookWords || parsed.hookAnalysis.wordCount,
+      wordCount: hookWords,
+      hasConcreteNumber: retentionQa.hookHasNumericToken,
+      triggersUsed: normalizedTriggers,
     },
     matchedOffer,
     ctaAlternatives: Array.isArray(parsed.ctaAlternatives) ? parsed.ctaAlternatives : [],

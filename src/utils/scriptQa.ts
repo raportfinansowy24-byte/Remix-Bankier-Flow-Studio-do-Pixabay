@@ -1,4 +1,15 @@
-import { type StockSceneClip, type VideoAssemblyQaReport } from '../types.ts';
+import {
+  type CanonicalHookFormula,
+  type CanonicalVideoFormat,
+  type RetentionQaBareNumber,
+  type RetentionQaReport,
+  type StockSceneClip,
+  type VideoAssemblyQaReport,
+} from '../types.ts';
+
+export const RETENTION_QA_MAX_HOOK_WORDS = 14;
+export const RETENTION_QA_TARGET_WORDS = 49;
+export const RETENTION_QA_HARD_MAX_WORDS = 64;
 
 export interface SceneWordLimit {
   idealMaxWords: number;
@@ -40,8 +51,369 @@ function normalizeSentenceForDedup(raw: string): string {
     .trim();
 }
 
+const VALID_VIDEO_FORMATS: ReadonlySet<CanonicalVideoFormat> = new Set([
+  'edukacja_rozrywka',
+  'ostrzezenie_przed_bledem',
+  'ranking_porownanie',
+  'przed_po',
+  'obalanie_mitu',
+]);
+
+export function normalizeCanonicalHookFormula(raw?: string | null): CanonicalHookFormula | null {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'contrarian') return 'contrarian';
+  if (val === 'warning' || val === 'mistake_warning') return 'warning';
+  if (val === 'ranking' || val === 'list_tease') return 'ranking';
+  return null;
+}
+
+export function normalizeCanonicalVideoFormat(raw?: string | null): CanonicalVideoFormat | null {
+  const val = String(raw || '').trim().toLowerCase();
+  if (VALID_VIDEO_FORMATS.has(val as CanonicalVideoFormat)) {
+    return val as CanonicalVideoFormat;
+  }
+  const normalized = val
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (normalized === 'edukacja_rozrywka' || normalized === 'edukacja_i_rozrywka') {
+    return 'edukacja_rozrywka';
+  }
+  if (normalized === 'ostrzezenie_przed_bledem') {
+    return 'ostrzezenie_przed_bledem';
+  }
+  if (normalized === 'ranking_porownanie' || normalized === 'ranking_i_porownanie') {
+    return 'ranking_porownanie';
+  }
+  if (normalized === 'przed_po' || normalized === 'przed_po_transformacja') {
+    return 'przed_po';
+  }
+  if (normalized === 'obalanie_mitu') {
+    return 'obalanie_mitu';
+  }
+  return null;
+}
+
+export function hasConcreteNumericToken(raw: string): boolean {
+  const normalizedDisplay = normalizeVoiceoverForKaraokeDisplay(String(raw || ''));
+  const combined = `${raw || ''} ${normalizedDisplay}`;
+  if (/\d/.test(combined)) return true;
+  return /(?<![\p{L}\p{N}])(zero|jeden|jedna|jedno|dwa|dwie|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|dziewięć|dziewiec|dziesięć|dziesiec|jedenaście|dwanaście|piętnaście|dwadzieścia|trzydzieści|czterdzieści|pięćdziesiąt|sto|dwieście|pięćset|tysiąc|tysiące|tysięcy|milion|miliony|milionów|miliard|procent|procenta)(?![\p{L}\p{N}])/iu.test(
+    combined,
+  );
+}
+
+const POLISH_OPENING_STOPWORDS = new Set([
+  'oraz', 'albo', 'lub', 'ale', 'wiec', 'więc', 'wtedy', 'teraz', 'dzis', 'dziś',
+  'tyle', 'taki', 'taka', 'takie', 'tego', 'ktory', 'która', 'ktore', 'który',
+  'ktora', 'które', 'jest', 'sa', 'są', 'bedzie', 'będzie', 'moze', 'może',
+  'mozesz', 'możesz', 'masz', 'mam', 'mamy', 'tylko', 'przez', 'przy', 'przed',
+  'poza', 'ponad', 'jako', 'juz', 'już', 'jeszcze', 'nawet', 'calkowicie',
+  'całkowicie', 'zobacz', 'uwaga', 'stop', 'sprawdz', 'sprawdź', 'twoj', 'twój',
+  'twoje', 'twoja', 'swoich', 'swoje', 'wlasnych', 'własnych', 'caly', 'cały',
+]);
+
+function extractConceptRoots(sentence: string): Set<string> {
+  const display = normalizeVoiceoverForKaraokeDisplay(sentence);
+  const words = normalizeSentenceForDedup(display)
+    .split(' ')
+    .filter((w) => w.length >= 4 && !POLISH_OPENING_STOPWORDS.has(w));
+  const roots = new Set<string>();
+  for (const w of words) {
+    if (/^\d+$/.test(w)) {
+      roots.add(w);
+    } else {
+      roots.add(w.slice(0, Math.min(w.length, 5)));
+    }
+  }
+  return roots;
+}
+
+function isZeroTaxConcept(sentence: string): boolean {
+  const s = `${sentence} ${normalizeVoiceoverForKaraokeDisplay(sentence)}`.toLocaleLowerCase('pl-PL');
+  return (
+    /\bbez\s+podatku\b|\bzero\s+podatku\b|\bbrak\s+podatku\b|\bzwolnion\w*\s+z\s+podatku\b|\bpodat(?:ek|ku)\b.{0,20}\b0\s*(?:%|proc)/.test(
+      s,
+    )
+  );
+}
+
+export function detectOpeningRedundancy(
+  clips: Array<{ index: number; voiceoverPl?: string; onScreenText?: string }>,
+): boolean {
+  const ordered = [...clips].sort((a, b) => a.index - b.index);
+  const openingText = ordered
+    .slice(0, 2)
+    .map((c) => String(c.voiceoverPl || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  const sentences = splitIntoSentences(openingText);
+  if (sentences.length < 2) return false;
+
+  for (let i = 0; i < Math.min(sentences.length - 1, 3); i++) {
+    const a = sentences[i];
+    const b = sentences[i + 1];
+    if (normalizeSentenceForDedup(a) === normalizeSentenceForDedup(b)) {
+      return true;
+    }
+    if (isZeroTaxConcept(a) && isZeroTaxConcept(b)) {
+      return true;
+    }
+    const rootsA = extractConceptRoots(a);
+    const rootsB = extractConceptRoots(b);
+    if (rootsA.size >= 2 && rootsB.size >= 2) {
+      let shared = 0;
+      for (const r of rootsA) {
+        if (rootsB.has(r)) shared += 1;
+      }
+      const minSize = Math.min(rootsA.size, rootsB.size);
+      if (shared >= 2 && shared / minSize >= 0.65) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const VALID_UNIT_AFTER_RE =
+  /^\s*(?:[-–]\s*\d+(?:[.,]\d+)?\s*)?(?:%|proc\.?|procent(?:a|ów|y)?|pp\b|pkt\.?|punkt(?:y|ów|a)?|p\.?p\.?\b|zł\b|zl\b|pln\b|eur\b|euro\b|usd\b|dolar(?:ów|y|a)?|chf\b|gbp\b|tys\.?|tysiąc(?:e|y|a)?|mln\b|milion(?:y|ów|a)?|mld\b|miliard(?:y|ów|a)?|lat(?:a|ach)?|rok(?:u|iem)?|r\.|mies(?:\.|iąc|iące|ięcy)?|msc\b|dni\b|dzień\b|tyg(?:odn|\.)?|godz\.?|sek(?:und)?|s\b|osób|osoby|osoba|krok(?:i|ów)?|błęd(?:y|ów)?|zasad(?:y)?|bank(?:i|ów)?|ofert(?:y)?|lokat(?:y)?|razy\b|krotnie\b|x\b|szt\.?|kg\b|g\b|m2\b|m²)/i;
+
+const VALID_PREFIX_BEFORE_RE =
+  /(?:#|nr\.?\s*|top\s*|scena\s*|punkt\s*|kroku?\s*|w\s+roku\s*|od\s+roku\s*|do\s+roku\s*|w\s+|od\s+|do\s+)$/i;
+
+function maskSafeNonMetricTokens(raw: string): string {
+  return String(raw || '')
+    .replace(/https?:\/\/\S+/gi, (m) => ' '.repeat(m.length))
+    .replace(/\braport[- ]finansowy24\.pl\b/gi, (m) => ' '.repeat(m.length))
+    .replace(/\bbankier\.pl\b/gi, (m) => ' '.repeat(m.length))
+    .replace(/\b[a-z0-9-]*24\.(?:pl|com|eu)\b/gi, (m) => ' '.repeat(m.length))
+    .replace(/\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b/g, (m) => ' '.repeat(m.length))
+    .replace(/\b(?:199\d|20[0-3]\d)\b/g, (m) => ' '.repeat(m.length));
+}
+
+export function findBareNumbersWithoutUnits(
+  clips: Array<{ index: number; voiceoverPl?: string; onScreenText?: string }>,
+): RetentionQaBareNumber[] {
+  const bare: RetentionQaBareNumber[] = [];
+  const seenKeys = new Set<string>();
+  const numRe = /(?<![\p{L}\p{N}._-])(\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?)(?![\p{L}\p{N}_-])/gu;
+
+  for (const clip of [...clips].sort((a, b) => a.index - b.index)) {
+    const candidates = [
+      String(clip.onScreenText || ''),
+      normalizeVoiceoverForKaraokeDisplay(String(clip.voiceoverPl || '')),
+    ];
+
+    for (const source of candidates) {
+      if (!source.trim()) continue;
+      const masked = maskSafeNonMetricTokens(source);
+      numRe.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = numRe.exec(masked)) !== null) {
+        const token = match[1].replace(/\u00A0/g, ' ').trim();
+        const startIdx = match.index;
+        const endIdx = startIdx + match[0].length;
+        const before = masked.slice(Math.max(0, startIdx - 18), startIdx);
+        const after = masked.slice(endIdx, Math.min(masked.length, endIdx + 28));
+
+        if (VALID_UNIT_AFTER_RE.test(after)) continue;
+        // Allow compact integer ordinals/counts preceded by top/nr/#/scena/w/od/do when integer <= 31
+        if (!/[.,]/.test(token) && Number(token.replace(/\s+/g, '')) <= 31 && VALID_PREFIX_BEFORE_RE.test(before)) {
+          continue;
+        }
+        // Allow currency before number like "PLN 1000" or "USD 500"
+        if (/(?:pln|zł|eur|usd|chf)\s*$/i.test(before)) continue;
+
+        const key = `${clip.index}:${token}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          bare.push({
+            clipIndex: clip.index,
+            token,
+            context: source.trim().slice(0, 120),
+          });
+        }
+      }
+    }
+  }
+
+  return bare;
+}
+
+const GENERIC_CTA_FILLER_RE =
+  /(?<![\p{L}\p{N}])(?:dobrze\s+sprawd[źz]|warto\s+si[ęe]\s+zastanowi[ćc]|pami[ęe]taj\s+o\s+ryzyku|ka[żz]da\s+inwestycja\s+wi[ąa][żz]e\s+si[ęe]|przed\s+podj[ęe]ciem\s+decyzji\s+sprawd[źz])(?![\p{L}\p{N}])/iu;
+
+const CTA_PAYOFF_SIGNAL_RE =
+  /kalkulator|porówn|ranking|zestawieni|policz|wylicz|symulacj|sprawd[źz]\s+(?:ile|warunk|opłat|rat|zysk|ofert|lokat|koszt|w\s+kalkulator|w\s+ranking|list|tabel|swoją|swój)|oszczędz|stracisz|zyskasz|przelicz|bez\s+ukrytych|tabela|aktualne\s+warunki|pełne\s+zestawienie/i;
+
+export function evaluateCtaQuality(
+  clips: Array<{ index: number; voiceoverPl?: string; onScreenText?: string; role?: string }>,
+): {
+  hasGenericCtaFiller: boolean;
+  ctaHasDomain: boolean;
+  ctaHasPayoff: boolean;
+} {
+  const ordered = [...clips].sort((a, b) => a.index - b.index);
+  const fullText = ordered.map((c) => `${c.voiceoverPl || ''} ${c.onScreenText || ''}`).join(' ');
+  const hasGenericCtaFiller = GENERIC_CTA_FILLER_RE.test(fullText);
+
+  const lastClip = ordered[ordered.length - 1];
+  if (!lastClip) {
+    return { hasGenericCtaFiller, ctaHasDomain: false, ctaHasPayoff: false };
+  }
+  const lastVoiceNormalized = normalizeVoiceoverForKaraokeDisplay(lastClip.voiceoverPl || '');
+  const lastCombined = `${lastClip.voiceoverPl || ''} ${lastVoiceNormalized} ${lastClip.onScreenText || ''}`;
+
+  const ctaHasDomain =
+    /raport[- ]finansowy24\.pl|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery/i.test(lastCombined);
+  const ctaHasPayoff = CTA_PAYOFF_SIGNAL_RE.test(lastCombined);
+
+  return {
+    hasGenericCtaFiller,
+    ctaHasDomain,
+    ctaHasPayoff,
+  };
+}
+
+export function evaluateRetentionQa(params: {
+  clips: Array<{
+    index: number;
+    targetDurationSec?: number;
+    onScreenText?: string;
+    voiceoverPl?: string;
+    role?: string;
+    sourceLabel?: string;
+  }>;
+  hookFormula?: string | null;
+  videoFormat?: string | null;
+  triggersUsed?: string[] | null;
+  requireStrategyTags?: boolean;
+}): RetentionQaReport {
+  const ordered = [...params.clips].sort((a, b) => a.index - b.index);
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const firstClip = ordered[0];
+  const onScreenHookWords = countSpokenWords(firstClip?.onScreenText || '');
+  const normalizedVoHookWords = countSpokenWords(
+    normalizeVoiceoverForKaraokeDisplay(firstClip?.voiceoverPl || ''),
+  );
+  const hookWordCount = Math.max(onScreenHookWords, normalizedVoHookWords);
+  const hookHasNumericToken = firstClip
+    ? hasConcreteNumericToken(`${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`)
+    : false;
+
+  if (!firstClip) {
+    errors.push('Brak sceny 1 (hooka) w skrypcie.');
+  } else {
+    if (hookWordCount > RETENTION_QA_MAX_HOOK_WORDS) {
+      errors.push(
+        `Hook w Scenie 1 ma ${hookWordCount} słów (twardy limit to ${RETENTION_QA_MAX_HOOK_WORDS} słów dla 0–2s).`,
+      );
+    }
+    if (!hookHasNumericToken) {
+      errors.push(
+        'Hook w Scenie 1 nie zawiera konkretnej liczby, kwoty ani procentu (%) z artykułu.',
+      );
+    }
+  }
+
+  const hookFormula = normalizeCanonicalHookFormula(params.hookFormula);
+  const videoFormat = normalizeCanonicalVideoFormat(params.videoFormat);
+  const triggersCount = Array.isArray(params.triggersUsed)
+    ? params.triggersUsed.map((t) => String(t || '').trim()).filter(Boolean).length
+    : 0;
+
+  if (params.requireStrategyTags !== false) {
+    if (!hookFormula) {
+      errors.push('Brak poprawnego tagu hookFormula (contrarian | warning | ranking).');
+    }
+    if (!videoFormat) {
+      errors.push('Brak poprawnego tagu videoFormat (jeden z 5 dozwolonych formatów).');
+    }
+    if (triggersCount < 3) {
+      errors.push(`Skrypt musi używać minimum 3 z 6 wyzwalaczy psychologicznych (obecnie: ${triggersCount}).`);
+    }
+  }
+
+  const totalVoiceoverWords = ordered.reduce(
+    (sum, clip) => sum + countSpokenWords(clip.voiceoverPl || ''),
+    0,
+  );
+  if (totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS) {
+    errors.push(
+      `Łączna liczba słów lektora (${totalVoiceoverWords}) przekracza twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów dla Shorta 17–28s.`,
+    );
+  } else if (totalVoiceoverWords > RETENTION_QA_TARGET_WORDS) {
+    warnings.push(
+      `Łączna liczba słów lektora (${totalVoiceoverWords}) przekracza zalecany cel ${RETENTION_QA_TARGET_WORDS} słów (optymalnie 38–46 słów).`,
+    );
+  }
+
+  const hasOpeningRedundancy = detectOpeningRedundancy(ordered);
+  if (hasOpeningRedundancy) {
+    errors.push(
+      'Dwa sąsiednie zdania otwierające powtarzają tę samą informację zamiast budować lukę ciekawości.',
+    );
+  }
+
+  const bareNumbers = findBareNumbersWithoutUnits(ordered);
+  if (bareNumbers.length > 0) {
+    const sample = bareNumbers
+      .slice(0, 2)
+      .map((b) => `„${b.token}” w Scenie ${b.clipIndex}`)
+      .join(', ');
+    errors.push(
+      `Wykryto gołe liczby bez jednostki (np. ${sample}). Każda liczba musi mieć jednostkę (%, zł, PLN, lat itp.) i kontekst wartościujący.`,
+    );
+  }
+
+  const ctaCheck = evaluateCtaQuality(ordered);
+  if (ctaCheck.hasGenericCtaFiller) {
+    errors.push(
+      'Wykryto zakazany ogólnik regulaminowy typu „dobrze sprawdź”. Zastąp go konkretnym powodem kliknięcia.',
+    );
+  }
+  if (!ctaCheck.ctaHasDomain) {
+    errors.push('Ostatnia scena CTA musi kierować widza na domenę raport-finansowy24.pl.');
+  }
+  if (!ctaCheck.ctaHasPayoff) {
+    errors.push(
+      'Ostatnia scena CTA nie komunikuje jasnego payoffu (powodu kliknięcia: kalkulator, porównanie, ranking lub wyliczenie).',
+    );
+  }
+
+  const status: RetentionQaReport['status'] =
+    errors.length > 0 ? 'blocked' : warnings.length > 0 ? 'review' : 'pass';
+
+  return {
+    passed: errors.length === 0,
+    status,
+    hookWordCount,
+    hookHasNumericToken,
+    hookFormula,
+    videoFormat,
+    triggersCount,
+    totalVoiceoverWords,
+    wordBudgetLimit: RETENTION_QA_TARGET_WORDS,
+    hardWordBlockLimit: RETENTION_QA_HARD_MAX_WORDS,
+    hasOpeningRedundancy,
+    bareNumbers,
+    hasGenericCtaFiller: ctaCheck.hasGenericCtaFiller,
+    ctaHasDomain: ctaCheck.ctaHasDomain,
+    ctaHasPayoff: ctaCheck.ctaHasPayoff,
+    errors,
+    warnings,
+  };
+}
+
 function hasConcreteHookSignal(raw: string): boolean {
-  return /\d|%|zł|procent|tysiąc|milion|mld|mln|kara|stracisz|zyskasz|podwyż|spad|rośnie|maleje|koszt/i.test(raw);
+  return (
+    hasConcreteNumericToken(raw) ||
+    /\b(kara|stracisz|zyskasz|podwyż|spad|rośnie|maleje|koszt)\b/i.test(raw)
+  );
 }
 
 function normalizeCaptionText(raw: string): string {
@@ -114,9 +486,12 @@ export function sanitizeGeneratedScriptClips(clips: StockSceneClip[]): {
       cleanedVoice = rawSentences[0];
     }
 
+    const isCtaScene =
+      idx === sorted.length - 1 || String(clip.role || '').toLowerCase() === 'payoff_cta';
     const limit = getSceneWordLimits(clip.targetDurationSec);
     const words = cleanedVoice.split(/\s+/).filter(Boolean);
-    if (words.length > limit.hardWarnWords + 5) {
+    // Never mechanically clip the CTA scene — preserving raport-finansowy24.pl & payoff
+    if (!isCtaScene && words.length > limit.hardWarnWords + 5) {
       trimmedWordAlerts.push(
         `Scena ${idx + 1} miała ${words.length} słów (skrócono nadmiar ponad limit ${limit.hardWarnWords + 5}).`,
       );
@@ -151,9 +526,13 @@ export function evaluatePreRenderQa(params: {
     role?: string;
     sourceLabel?: string;
   }>;
+  hookFormula?: string | null;
+  videoFormat?: string | null;
+  triggersUsed?: string[] | null;
 }): Pick<VideoAssemblyQaReport, 'status' | 'warnings' | 'errors'> & {
   noDuplicateSentences: boolean;
   wordBudgetOk: boolean;
+  retentionQa: RetentionQaReport;
 } {
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -162,12 +541,50 @@ export function evaluatePreRenderQa(params: {
     errors.push('Brak scen do złożenia filmu.');
   }
 
+  const requireTags =
+    params.hookFormula !== undefined ||
+    params.videoFormat !== undefined ||
+    params.triggersUsed !== undefined;
+
+  const retentionQa = evaluateRetentionQa({
+    clips: params.clips,
+    hookFormula: params.hookFormula,
+    videoFormat: params.videoFormat,
+    triggersUsed: params.triggersUsed,
+    requireStrategyTags: requireTags,
+  });
+
   const firstClip = params.clips[0];
-  if (firstClip) {
+  if (firstClip && !retentionQa.hookHasNumericToken) {
     const hookText = `${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`;
     if (!hasConcreteHookSignal(hookText)) {
       errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
+    } else {
+      errors.push('Hook Sceny 1 musi zawierać konkretną liczbę, kwotę lub procent (%).');
     }
+  }
+  if (firstClip && retentionQa.hookWordCount > RETENTION_QA_MAX_HOOK_WORDS) {
+    errors.push(
+      `Hook Sceny 1 ma ${retentionQa.hookWordCount} słów (max ${RETENTION_QA_MAX_HOOK_WORDS} słów dla 0–2s).`,
+    );
+  }
+  if (retentionQa.hasOpeningRedundancy) {
+    errors.push('Powtórzenie tej samej informacji w sąsiednich zdaniach otwierających zamiast luki ciekawości.');
+  }
+  if (retentionQa.bareNumbers.length > 0) {
+    const firstBare = retentionQa.bareNumbers[0];
+    errors.push(
+      `Liczba „${firstBare.token}” w Scenie ${firstBare.clipIndex} nie ma jednostki (%, zł, PLN, lat itp.).`,
+    );
+  }
+  if (retentionQa.hasGenericCtaFiller) {
+    errors.push('Wykryto zakazany ogólnik regulaminowy typu „dobrze sprawdź”.');
+  }
+  if (params.clips.length > 0 && !retentionQa.ctaHasDomain) {
+    errors.push('Ostatnia scena CTA musi kierować na domenę raport-finansowy24.pl.');
+  }
+  if (params.clips.length > 0 && !retentionQa.ctaHasPayoff) {
+    errors.push('Ostatnia scena CTA nie zawiera konkretnego payoffu / powodu kliknięcia.');
   }
 
   const duplicates = findDuplicateVoiceoverSentences(params.clips);
@@ -178,7 +595,17 @@ export function evaluatePreRenderQa(params: {
     );
   }
 
-  let wordBudgetOk = true;
+  let wordBudgetOk = retentionQa.totalVoiceoverWords <= RETENTION_QA_HARD_MAX_WORDS;
+  if (retentionQa.totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS) {
+    errors.push(
+      `Łączna liczba słów lektora (${retentionQa.totalVoiceoverWords}) przekracza limit ${RETENTION_QA_HARD_MAX_WORDS} słów.`,
+    );
+  } else if (retentionQa.totalVoiceoverWords > RETENTION_QA_TARGET_WORDS) {
+    warnings.push(
+      `Łączna liczba słów lektora (${retentionQa.totalVoiceoverWords}) przekracza zalecane ${RETENTION_QA_TARGET_WORDS} słów.`,
+    );
+  }
+
   const factualClips = params.clips.filter((clip) =>
     ['fact', 'proof', 'context'].includes(String(clip.role || '').toLowerCase()),
   );
@@ -247,6 +674,7 @@ export function evaluatePreRenderQa(params: {
     errors,
     noDuplicateSentences,
     wordBudgetOk,
+    retentionQa,
   };
 }
 

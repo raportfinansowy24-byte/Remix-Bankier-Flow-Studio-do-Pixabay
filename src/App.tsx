@@ -26,6 +26,7 @@ import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
+import { evaluateRetentionQa, hasConcreteNumericToken } from './utils/scriptQa.ts';
 
 const OfferCatalogModal = lazy(() =>
   import('./components/OfferCatalogModal.tsx').then(({ OfferCatalogModal: Modal }) => ({
@@ -47,11 +48,7 @@ const ScriptWorkbench = lazy(() =>
     default: Workbench,
   })),
 );
-import {
-  getCachedDriveToken,
-  initGoogleAuth,
-  signInWithGoogleDrive,
-} from './utils/auth.ts';
+const loadAuthModule = () => import('./utils/auth.ts');
 import {
   buildDriveAssetFilename,
   saveGoogleDocForNotebookLmFallback,
@@ -414,11 +411,19 @@ function StudioApp() {
   }, [activeEntry?.id]);
 
   useEffect(() => {
-    const unsubscribe = initGoogleAuth(
-      (user) => setDriveUserEmail(user.email ?? 'Połączono'),
-      (user) => setDriveUserEmail(user ? user.email ?? null : null),
-    );
-    return () => unsubscribe();
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void loadAuthModule().then(({ initGoogleAuth }) => {
+      if (!active) return;
+      unsubscribe = initGoogleAuth(
+        (user) => setDriveUserEmail(user.email ?? 'Połączono'),
+        (user) => setDriveUserEmail(user ? user.email ?? null : null),
+      );
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, []);
 
   const loadNews = async (forceRefresh = false) => {
@@ -840,13 +845,15 @@ function StudioApp() {
           body: JSON.stringify({
             jobId,
             voice: 'Charon',
-            videoFormat: targetScript.hookAnalysis?.formatUsed,
-            hookFormula: targetScript.hookAnalysis?.formulaUsed,
+            videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
+            hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
+            triggersUsed: targetScript.hookAnalysis?.triggersUsed,
             forceRegenerate,
             clips: targetScript.clips.map((c) => ({
               clipIndex: c.index,
               text: c.voiceoverPl,
               role: c.role,
+              onScreenText: c.onScreenText,
             })),
           }),
         });
@@ -1057,6 +1064,9 @@ function StudioApp() {
           captionStyle,
           showCtaBannerOnClip3: true,
           ctaDomainText: 'raport-finansowy24.pl',
+          hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
+          videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
+          triggersUsed: targetScript.hookAnalysis?.triggersUsed,
         }),
       });
       const data = await parseJsonResponse(res);
@@ -1263,6 +1273,7 @@ function StudioApp() {
         void loadOffers();
       }
 
+      const { getCachedDriveToken } = await loadAuthModule();
       const cachedToken = getCachedDriveToken();
       if (cachedToken) {
         void syncEntryToNotebookLm(newEntry, cachedToken);
@@ -1288,7 +1299,8 @@ function StudioApp() {
     entry: SavedScriptEntry,
     explicitToken?: string,
   ): Promise<boolean> => {
-    const token = explicitToken ?? getCachedDriveToken();
+    const token =
+      explicitToken ?? (await loadAuthModule()).getCachedDriveToken();
     if (!token) {
       setNotebookNeedsAuthId(entry.id);
       return false;
@@ -1386,6 +1398,8 @@ function StudioApp() {
     setNotebookWarning(null);
     let activeToken: string | null = null;
     try {
+      const { getCachedDriveToken, signInWithGoogleDrive } =
+        await loadAuthModule();
       let token = getCachedDriveToken();
       if (!token) {
         const authRes = await signInWithGoogleDrive();
@@ -1493,6 +1507,8 @@ function StudioApp() {
   const handleSaveNotebookFallbackDoc = async (entry: SavedScriptEntry) => {
     setNotebookFallbackSavingId(entry.id);
     try {
+      const { getCachedDriveToken, signInWithGoogleDrive } =
+        await loadAuthModule();
       let token = getCachedDriveToken();
       if (!token) {
         const authRes = await signInWithGoogleDrive();
@@ -1555,10 +1571,11 @@ function StudioApp() {
     }
   };
 
-  const handleDriveAuthChange = (email: string | null) => {
+  const handleDriveAuthChange = async (email: string | null) => {
     setDriveUserEmail(email);
     if (email && notebookNeedsAuthId) {
       const pending = scriptHistory.find((item) => item.id === notebookNeedsAuthId);
+      const { getCachedDriveToken } = await loadAuthModule();
       const token = getCachedDriveToken();
       if (pending && token && !pending.notebookUrl) {
         void syncEntryToNotebookLm(pending, token);
@@ -1574,25 +1591,33 @@ function StudioApp() {
         const updatedClips = entry.script.clips.map((c) =>
           c.index === index ? { ...c, ...patch } : c,
         );
+        const firstClip = updatedClips.find((c) => c.index === 1) ?? updatedClips[0];
         const updatedHookText =
           index === 1 && patch.onScreenText !== undefined
             ? patch.onScreenText
             : entry.script.hookAnalysis.hookText;
-        const updatedWordCount = updatedHookText
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean).length;
+        const nextRetentionQa = evaluateRetentionQa({
+          clips: updatedClips,
+          hookFormula: entry.script.hookFormula ?? entry.script.hookAnalysis.formulaUsed,
+          videoFormat: entry.script.videoFormat ?? entry.script.hookAnalysis.formatUsed,
+          triggersUsed: entry.script.hookAnalysis.triggersUsed,
+          requireStrategyTags: true,
+        });
 
         return {
           ...entry,
           script: {
             ...entry.script,
+            retentionQa: nextRetentionQa,
             hookAnalysis:
-              index === 1 && patch.onScreenText !== undefined
+              index === 1
                 ? {
                     ...entry.script.hookAnalysis,
                     hookText: updatedHookText,
-                    wordCount: updatedWordCount,
+                    wordCount: nextRetentionQa.hookWordCount,
+                    hasConcreteNumber: hasConcreteNumericToken(
+                      `${firstClip?.voiceoverPl || ''} ${firstClip?.onScreenText || ''}`,
+                    ),
                   }
                 : entry.script.hookAnalysis,
             clips: updatedClips,
@@ -1630,10 +1655,18 @@ function StudioApp() {
               }
             : c,
         );
+        const nextRetentionQa = evaluateRetentionQa({
+          clips: updatedClips,
+          hookFormula: entry.script.hookFormula ?? entry.script.hookAnalysis.formulaUsed,
+          videoFormat: entry.script.videoFormat ?? entry.script.hookAnalysis.formatUsed,
+          triggersUsed: entry.script.hookAnalysis.triggersUsed,
+          requireStrategyTags: true,
+        });
         return {
           ...entry,
           script: {
             ...entry.script,
+            retentionQa: nextRetentionQa,
             clips: updatedClips,
             fullVoiceoverPl: updatedClips.map((c) => c.voiceoverPl).join(' '),
             matchedOffer: entry.script.matchedOffer

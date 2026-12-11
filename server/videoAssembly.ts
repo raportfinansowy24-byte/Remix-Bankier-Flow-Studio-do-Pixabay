@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import {
   type AssembledVideoResult,
+  type CanonicalHookFormula,
+  type CanonicalVideoFormat,
   type CaptionRenderMode,
   type CaptionStyle,
   type FailoverNotice,
@@ -20,7 +22,9 @@ import {
 } from '../src/types.ts';
 import {
   evaluatePreRenderQa,
+  evaluateRetentionQa,
   normalizeVoiceoverForKaraokeDisplay,
+  RETENTION_QA_HARD_MAX_WORDS,
 } from '../src/utils/scriptQa.ts';
 import { getCaptionColors } from '../src/utils/captionStyle.ts';
 import { formatReadableGeminiError, runWithGeminiFailover } from './gemini.ts';
@@ -369,13 +373,14 @@ interface StoredTtsMeta {
 }
 
 function normalizeTtsClipsInput(
-  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>,
-): Array<{ clipIndex: number; text: string; role?: StockSceneRole }> {
+  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }>,
+): Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }> {
   return [...clips]
     .sort((a, b) => a.clipIndex - b.clipIndex)
     .map((c) => ({
       clipIndex: c.clipIndex,
       role: c.role,
+      onScreenText: typeof c.onScreenText === 'string' ? c.onScreenText.trim() : undefined,
       text: ensureSentenceEnd(String(c.text || '')),
     }))
     .filter((c) => c.text.length > 0);
@@ -486,10 +491,11 @@ function resolveFallbackTtsClipFilename(jobId: string, clipIndex: number): strin
 export async function generatePolishTtsForScript(params: {
   jobId?: string;
   voice?: GeminiTtsVoice;
-  videoFormat?: VideoFormat;
-  hookFormula?: HookFormula;
+  videoFormat?: VideoFormat | CanonicalVideoFormat;
+  hookFormula?: HookFormula | CanonicalHookFormula;
+  triggersUsed?: string[];
   forceRegenerate?: boolean;
-  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
+  clips: Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }>;
 }): Promise<GeneratedTtsResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
@@ -527,6 +533,7 @@ export async function generatePolishTtsForScript(params: {
       signature,
       videoFormat: params.videoFormat,
       hookFormula: params.hookFormula,
+      triggersUsed: params.triggersUsed,
       nonEmptyClips,
     }).finally(() => {
       ttsGenerationInFlight.delete(inFlightKey);
@@ -542,6 +549,7 @@ export async function generatePolishTtsForScript(params: {
     signature,
     videoFormat: params.videoFormat,
     hookFormula: params.hookFormula,
+    triggersUsed: params.triggersUsed,
     nonEmptyClips,
   });
 }
@@ -551,11 +559,19 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   jobDir: string;
   voice: GeminiTtsVoice;
   signature: string;
-  videoFormat?: VideoFormat;
-  hookFormula?: HookFormula;
-  nonEmptyClips: Array<{ clipIndex: number; text: string; role?: StockSceneRole }>;
+  videoFormat?: VideoFormat | CanonicalVideoFormat;
+  hookFormula?: HookFormula | CanonicalHookFormula;
+  triggersUsed?: string[];
+  nonEmptyClips: Array<{ clipIndex: number; text: string; role?: StockSceneRole; onScreenText?: string }>;
 }): Promise<GeneratedTtsResult> {
   const { jobId, jobDir, voice, signature, nonEmptyClips } = params;
+
+  const resolvedHookFormula: HookFormula | undefined =
+    params.hookFormula === 'warning'
+      ? 'mistake_warning'
+      : params.hookFormula === 'ranking'
+      ? 'list_tease'
+      : params.hookFormula;
 
   // Single-pass One-Take prompt with per-scene emotional arc (hook -> warm expert facts -> inviting CTA)
   const sceneArcEntries = nonEmptyClips.map((c, idx) => {
@@ -564,7 +580,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
       voice,
       role: resolvedRole,
       videoFormat: params.videoFormat,
-      hookFormula: params.hookFormula,
+      hookFormula: resolvedHookFormula,
     });
     const textWithBreak = idx < nonEmptyClips.length - 1 ? `${c.text}\n` : c.text;
     return {
@@ -575,9 +591,32 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     };
   });
 
+  if (sceneArcEntries.length >= 2) {
+    const hasExplicitTags = Boolean(
+      (params.hookFormula && params.hookFormula !== 'auto') ||
+        (params.videoFormat && params.videoFormat !== 'auto') ||
+        (Array.isArray(params.triggersUsed) && params.triggersUsed.length > 0),
+    );
+    const preTtsQa = evaluateRetentionQa({
+      clips: sceneArcEntries.map((c) => ({
+        index: c.clipIndex,
+        voiceoverPl: c.text,
+        onScreenText: c.onScreenText,
+        role: c.resolvedRole,
+      })),
+      hookFormula: params.hookFormula,
+      videoFormat: params.videoFormat,
+      triggersUsed: params.triggersUsed,
+      requireStrategyTags: hasExplicitTags,
+    });
+    if (!preTtsQa.passed) {
+      throw new Error(`QA_BLOCKED: ${preTtsQa.errors.join(' ')}`);
+    }
+  }
+
   const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
   const voiceoverWordCount = combinedScriptText.trim().split(/\s+/).filter(Boolean).length;
-  const maxVoiceoverWords = 64;
+  const maxVoiceoverWords = RETENTION_QA_HARD_MAX_WORDS;
   if (voiceoverWordCount > maxVoiceoverWords) {
     throw new Error(
       `QA_BLOCKED: Tekst lektora ma ${voiceoverWordCount} słów, a limit dla shorta wynosi ${maxVoiceoverWords}. Wygeneruj krótszy scenariusz zamiast przyspieszać lektora.`,
@@ -1137,6 +1176,7 @@ function buildAssSubtitlesContent(params: {
     karaokeText: string;
     headlineText?: string;
     sourceLabel?: string;
+    isCtaScene?: boolean;
   }>;
   burnCaptions: boolean;
   captionStyle?: CaptionStyle;
@@ -1149,29 +1189,55 @@ function buildAssSubtitlesContent(params: {
   const events: string[] = [];
   const captionColors = getCaptionColors(params.captionStyle);
 
+  // Span scene-level headline & sourceLabel across all beats of the same clipIndex so beat cuts never flicker
+  const clipSpanEndByIndex = new Map<number, number>();
+  const ctaSpanByIndex = new Map<number, { startSec: number; endSec: number }>();
+  for (const item of params.timings) {
+    const capEnd = params.endCard
+      ? Math.min(item.endSec, params.endCard.startSec - 0.03)
+      : item.endSec;
+    const prevEnd = clipSpanEndByIndex.get(item.clipIndex) ?? 0;
+    if (capEnd > prevEnd) {
+      clipSpanEndByIndex.set(item.clipIndex, capEnd);
+    }
+    if (item.isCtaScene && item.startSec < capEnd) {
+      const existing = ctaSpanByIndex.get(item.clipIndex);
+      ctaSpanByIndex.set(item.clipIndex, {
+        startSec: existing ? Math.min(existing.startSec, item.startSec) : item.startSec,
+        endSec: existing ? Math.max(existing.endSec, capEnd) : capEnd,
+      });
+    }
+  }
+
   if (params.burnCaptions) {
     for (const item of params.timings) {
       const hardCapEnd = params.endCard
         ? Math.min(item.endSec, params.endCard.startSec - 0.03)
         : item.endSec;
+      const sceneGroupEnd = Math.max(
+        hardCapEnd,
+        clipSpanEndByIndex.get(item.clipIndex) ?? hardCapEnd,
+      );
 
-      if (item.headlineText && item.startSec < hardCapEnd) {
-        const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 24);
+      if (item.headlineText && item.startSec < sceneGroupEnd) {
+        // Keep headline wrapped inside 9:16 safe area (72..924px)
+        const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 21);
         if (wrappedHeadline) {
           const lineCount = wrappedHeadline.split('\\N').length;
-          const fontSize = lineCount >= 3 ? 56 : wrappedHeadline.length > 34 ? 60 : 66;
-          const hStart = formatAssTime(item.startSec);
-          const hEnd = formatAssTime(hardCapEnd);
+          const fontSize = lineCount >= 3 ? 52 : wrappedHeadline.length > 32 ? 56 : 62;
+          const hStart = formatAssTime(item.clipIndex === 1 ? 0 : item.startSec);
+          const hEnd = formatAssTime(sceneGroupEnd);
+          const fadeTag = item.clipIndex === 1 ? '\\fad(0,70)' : '\\fad(80,70)';
           events.push(
-            `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(540,315)\\fs${fontSize}\\fad(90,70)}${wrappedHeadline}`,
+            `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(498,325)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
           );
         }
       }
 
-      if (item.sourceLabel && item.startSec < hardCapEnd) {
+      if (item.sourceLabel && item.startSec < sceneGroupEnd) {
         const sourceText = escapeAssText(item.sourceLabel.toLocaleUpperCase('pl-PL'));
         events.push(
-          `Dialogue: 2,${formatAssTime(item.startSec)},${formatAssTime(hardCapEnd)},SourceLabel,,0,0,0,,{\\an5\\pos(540,145)\\fad(120,90)}${sourceText}`,
+          `Dialogue: 2,${formatAssTime(item.startSec)},${formatAssTime(sceneGroupEnd)},SourceLabel,,0,0,0,,{\\an5\\pos(498,165)\\fad(100,80)}${sourceText}`,
         );
       }
 
@@ -1241,6 +1307,23 @@ function buildAssSubtitlesContent(params: {
         }
       }
     }
+
+    // Animated CTA button + pulsing vector arrow on final spoken CTA scene (inside 9:16 safe area)
+    for (const ctaSpan of ctaSpanByIndex.values()) {
+      const cStart = formatAssTime(ctaSpan.startSec);
+      const cEnd = formatAssTime(ctaSpan.endSec);
+      const pillPath = 'm -310 -34 l 310 -34 b 332 -34 332 -34 332 0 b 332 34 332 34 310 34 l -310 34 b -332 34 -332 34 -332 0 b -332 -34 -332 -34 -310 -34';
+      const arrowPath = 'm -14 -14 l 18 0 l -14 14 l -6 -6 l 7 -8 l -7 -8 z';
+      events.push(
+        `Dialogue: 2,${cStart},${cEnd},CtaPillShape,,0,0,0,,{\\an5\\pos(498,1035)\\1c&H0078A812&\\3c&H00D0F3A7&\\bord3\\1a&H1A&\\fad(120,80)\\p1}${pillPath}{\\p0}`,
+      );
+      events.push(
+        `Dialogue: 3,${cStart},${cEnd},CtaPillText,,0,0,0,,{\\an5\\pos(474,1035)\\fad(120,80)\\t(120,420,\\fscx105\\fscy105)\\t(420,760,\\fscx100\\fscy100)}SPRAWDŹ RAPORT-FINANSOWY24.PL`,
+      );
+      events.push(
+        `Dialogue: 4,${cStart},${cEnd},CtaArrowShape,,0,0,0,,{\\an5\\pos(786,1035)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(120,80)\\t(100,450,\\fscx125\\fscy125)\\t(450,820,\\fscx96\\fscy96)\\t(820,1180,\\fscx125\\fscy125)\\p1}${arrowPath}{\\p0}`,
+      );
+    }
   }
 
   if (params.endCard && params.endCard.ctaDomainText) {
@@ -1249,19 +1332,26 @@ function buildAssSubtitlesContent(params: {
     const domainUpper = escapeAssText(
       params.endCard.ctaDomainText.toLocaleUpperCase('pl-PL'),
     );
-    const domainFontSize = domainUpper.length > 26 ? 74 : 90;
+    const domainFontSize = domainUpper.length > 26 ? 68 : 82;
+    const arrowPath = 'm -16 -16 l 22 0 l -16 16 l -7 -7 l 9 -9 l -9 -9 z';
 
     events.push(
-      `Dialogue: 1,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(540,710)\\fad(160,100)}PEŁNE ZESTAWIENIE I WARUNKI`,
+      `Dialogue: 1,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(498,700)\\fad(140,90)}PEŁNE ZESTAWIENIE I KALKULATOR`,
     );
     events.push(
-      `Dialogue: 0,${start},${end},EndCardGlow,,0,0,0,,{\\an5\\pos(540,920)\\fs${domainFontSize}\\blur7\\fad(160,100)}${domainUpper}`,
+      `Dialogue: 0,${start},${end},EndCardGlow,,0,0,0,,{\\an5\\pos(498,875)\\fs${domainFontSize}\\blur7\\fad(140,90)}${domainUpper}`,
     );
     events.push(
-      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(540,920)\\fs${domainFontSize}\\fad(160,100)}${domainUpper}`,
+      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(498,875)\\fs${domainFontSize}\\fad(140,90)}${domainUpper}`,
     );
     events.push(
-      `Dialogue: 1,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(540,1165)\\fad(200,100)}LINK W PRZYPIĘTYM KOMENTARZU`,
+      `Dialogue: 2,${start},${end},EndCardCtaBtn,,0,0,0,,{\\an5\\pos(464,1152)\\fad(160,90)\\fscx90\\fscy90\\t(80,320,\\fscx106\\fscy106)\\t(320,560,\\fscx100\\fscy100)}KLIKNIJ LINK W KOMENTARZU`,
+    );
+    events.push(
+      `Dialogue: 3,${start},${end},EndCardArrow,,0,0,0,,{\\an5\\pos(770,1152)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(160,90)\\t(120,460,\\fscx128\\fscy128)\\t(460,820,\\fscx96\\fscy96)\\t(820,1180,\\fscx128\\fscy128)\\p1}${arrowPath}{\\p0}`,
+    );
+    events.push(
+      `Dialogue: 1,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(498,1268)\\fad(180,90)}SPRAWDŹ AKTUALNE WARUNKI TERAZ`,
     );
   }
 
@@ -1274,14 +1364,19 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: SceneHeadline,Anton,60,${captionColors.headlineAss},${captionColors.headlineAss},${captionColors.outlineAss},&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,72,72,0,1
-Style: SourceLabel,Anton,34,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,48,48,0,1
-Style: KaraokeGlow,Anton,94,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,64,64,560,1
-Style: KaraokeMain,Anton,94,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6,2,2,64,64,560,1
-Style: EndCardKicker,Anton,62,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,2,0,1,5.5,2,5,64,64,0,1
-Style: EndCardGlow,Anton,90,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,64,64,0,1
-Style: EndCardDomain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,64,64,0,1
-Style: EndCardSub,Anton,56,&H0047E0FD,&H0047E0FD,&H00051410,&H80000000,0,0,0,0,100,100,1.5,0,1,5.5,2,5,64,64,0,1
+Style: SceneHeadline,Anton,58,${captionColors.headlineAss},${captionColors.headlineAss},${captionColors.outlineAss},&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,76,156,0,1
+Style: SourceLabel,Anton,32,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,76,156,0,1
+Style: KaraokeGlow,Anton,90,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,156,560,1
+Style: KaraokeMain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6,2,2,72,156,560,1
+Style: CtaPillShape,Anton,36,&H0078A812,&H0078A812,&H00D0F3A7,&H00000000,0,0,0,0,100,100,0,0,1,3,0,5,72,156,0,1
+Style: CtaPillText,Anton,36,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,1.2,0,1,3.5,1,5,72,156,0,1
+Style: CtaArrowShape,Anton,36,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,156,0,1
+Style: EndCardKicker,Anton,58,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,1.8,0,1,5.5,2,5,72,156,0,1
+Style: EndCardGlow,Anton,82,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,72,156,0,1
+Style: EndCardDomain,Anton,82,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,72,156,0,1
+Style: EndCardCtaBtn,Anton,44,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,1.5,0,1,4.5,1.5,5,72,156,0,1
+Style: EndCardArrow,Anton,44,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,156,0,1
+Style: EndCardSub,Anton,48,&H0047E0FD,&H0047E0FD,&H00051410,&H80000000,0,0,0,0,100,100,1.4,0,1,5,2,5,72,156,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1386,12 +1481,17 @@ async function generateBrandCtaEndCardPng(outPath: string): Promise<void> {
         <stop offset="0%" stop-color="#10b981" stop-opacity="0.34"/>
         <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
       </radialGradient>
+      <linearGradient id="ctaBtn" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#12a878"/>
+        <stop offset="100%" stop-color="#059669"/>
+      </linearGradient>
     </defs>
     <rect width="1080" height="1920" fill="url(#bg)"/>
     <rect width="1080" height="1920" fill="url(#glow)"/>
-    <rect x="48" y="575" width="984" height="745" rx="40" fill="#071a16" fill-opacity="0.96" stroke="#34d399" stroke-opacity="0.92" stroke-width="5"/>
-    <rect x="300" y="625" width="480" height="6" rx="3" fill="#34d399" fill-opacity="0.95"/>
-    <rect x="220" y="1060" width="640" height="4" rx="2" fill="#fde047" fill-opacity="0.65"/>
+    <rect x="64" y="575" width="872" height="780" rx="40" fill="#071a16" fill-opacity="0.96" stroke="#34d399" stroke-opacity="0.92" stroke-width="5"/>
+    <rect x="260" y="620" width="476" height="6" rx="3" fill="#34d399" fill-opacity="0.95"/>
+    <rect x="200" y="998" width="596" height="4" rx="2" fill="#fde047" fill-opacity="0.65"/>
+    <rect x="138" y="1098" width="720" height="108" rx="26" fill="url(#ctaBtn)" stroke="#a7f3d0" stroke-width="4"/>
   </svg>`;
 
   await sharp(Buffer.from(svg)).png().toFile(outPath);
@@ -1655,54 +1755,78 @@ async function splitNormalizedSegmentIntoBeats(params: {
   clipIndex: number;
   stamp: number;
   durationSec: number;
+  editingProfile?: 'dynamic_finance_short' | 'standard';
+  isOpeningWindow?: boolean;
 }): Promise<string[]> {
-  const { inputPath, jobDir, clipIndex, stamp, durationSec } = params;
-  if (durationSec <= 2.75) return [inputPath];
+  const { inputPath, jobDir, clipIndex, stamp, durationSec, editingProfile, isOpeningWindow } = params;
+  const isDynamic = (editingProfile ?? 'dynamic_finance_short') === 'dynamic_finance_short';
+  const minSplitDur = isDynamic && isOpeningWindow ? 2.1 : 2.65;
+  if (durationSec <= minSplitDur) return [inputPath];
 
-  const beatCount = Math.max(2, Math.round(durationSec / 2.45));
+  const beatCount =
+    isDynamic && isOpeningWindow
+      ? durationSec >= 3.85
+        ? 3
+        : 2
+      : Math.max(2, Math.round(durationSec / 2.3));
   const beatDuration = durationSec / beatCount;
-  const outputPattern = path.join(jobDir, `dynamic-beat-${clipIndex}-${stamp}-%02d.mp4`);
-  await execFileAsync(
-    'ffmpeg',
-    [
-      '-y',
-      '-i',
-      inputPath,
-      '-f',
-      'segment',
-      '-segment_time',
-      beatDuration.toFixed(3),
-      '-reset_timestamps',
-      '1',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-crf',
-      '21',
-      '-threads',
-      '1',
-      '-filter_threads',
-      '1',
-      '-filter_complex_threads',
-      '1',
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '160k',
-      outputPattern,
-    ],
-    { timeout: 120_000 },
-  );
+  const beatFiles: string[] = [];
 
-  const prefix = path.basename(outputPattern).replace('%02d.mp4', '');
-  const beatFiles = fs
-    .readdirSync(jobDir)
-    .filter((name) => name.startsWith(prefix) && name.endsWith('.mp4'))
-    .sort()
-    .map((name) => path.join(jobDir, name));
+  for (let beatIdx = 0; beatIdx < beatCount; beatIdx++) {
+    const startSec = beatIdx * beatDuration;
+    const endSec = beatIdx === beatCount - 1 ? durationSec : (beatIdx + 1) * beatDuration;
+    if (endSec - startSec < 0.45) continue;
+
+    const beatOut = path.join(
+      jobDir,
+      `dynamic-beat-${clipIndex}-${stamp}-${String(beatIdx).padStart(2, '0')}.mp4`,
+    );
+    // Odd micro-beats get a subtle 1.07x punch zoom-crop so cuts create genuine visual stimulus changes
+    const punchFilter =
+      beatIdx % 2 === 1
+        ? `trim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},setpts=PTS-STARTPTS,crop=iw/1.07:ih/1.07:(iw-iw/1.07)/2:(ih-ih/1.07)/2,scale=1080:1920:flags=lanczos,setsar=1`
+        : `trim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},setpts=PTS-STARTPTS,setsar=1`;
+
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        inputPath,
+        '-filter_complex',
+        `[0:v]${punchFilter}[vout];[0:a]atrim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},asetpts=PTS-STARTPTS[aout]`,
+        '-map',
+        '[vout]',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '20',
+        '-threads',
+        '1',
+        '-filter_threads',
+        '1',
+        '-filter_complex_threads',
+        '1',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        beatOut,
+      ],
+      { timeout: 120_000 },
+    );
+    beatFiles.push(beatOut);
+  }
+
   return beatFiles.length > 1 ? beatFiles : [inputPath];
 }
 
@@ -1718,6 +1842,9 @@ export async function renderFinalShortVideo(params: {
   requireVoiceover?: boolean;
   allowSilentVideo?: boolean;
   editingProfile?: 'dynamic_finance_short' | 'standard';
+  hookFormula?: HookFormula | CanonicalHookFormula;
+  videoFormat?: VideoFormat | CanonicalVideoFormat;
+  triggersUsed?: string[];
 }): Promise<AssembledVideoResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
@@ -1762,7 +1889,12 @@ export async function renderFinalShortVideo(params: {
 
   orderedClips.splice(0, orderedClips.length, ...normalizedClipsWithAudio);
 
-  const preQa = evaluatePreRenderQa({ clips: orderedClips });
+  const preQa = evaluatePreRenderQa({
+    clips: orderedClips,
+    hookFormula: params.hookFormula,
+    videoFormat: params.videoFormat,
+    triggersUsed: params.triggersUsed,
+  });
   if (preQa.status === 'blocked' || (params.strictQa && preQa.status !== 'pass')) {
     const reasons = [...preQa.errors, ...preQa.warnings].join(' ');
     throw new Error(`QA_BLOCKED: ${reasons || 'Skrypt nie przeszedł kontroli jakości przed montażem.'}`);
@@ -1782,6 +1914,7 @@ export async function renderFinalShortVideo(params: {
     karaokeText: string;
     headlineText?: string;
     sourceLabel?: string;
+    isCtaScene?: boolean;
   }> = [];
 
   let usedVoiceover = false;
@@ -2153,9 +2286,16 @@ export async function renderFinalShortVideo(params: {
         captionMode === 'on_screen_only'
           ? (clip.onScreenText || clip.voiceoverPl || '').trim()
           : (clip.voiceoverPl || clip.onScreenText || '').trim();
+      // Muted-start retention: Scene 1 ALWAYS shows high-contrast opening hook headline from t=0.0s (unless on_screen_only already renders onScreenText)
+      const isHookScene = idx === 0 || clip.index === 1;
+      const isLastCtaScene =
+        idx === orderedClips.length - 1 ||
+        String(clip.role || '').toLowerCase() === 'payoff_cta';
       const resolvedHeadlineText =
         captionMode === 'headline_plus_karaoke'
           ? (clip.onScreenText || '').trim()
+          : isHookScene && captionMode !== 'on_screen_only'
+          ? (clip.onScreenText || clip.voiceoverPl || '').trim()
           : '';
 
       const beatPaths =
@@ -2166,6 +2306,8 @@ export async function renderFinalShortVideo(params: {
               clipIndex: clip.index,
               stamp,
               durationSec: segDur,
+              editingProfile,
+              isOpeningWindow: isHookScene,
             })
           : [normOutPath];
       tempFilesToClean.push(...beatPaths.filter((beatPath) => beatPath !== normOutPath));
@@ -2183,6 +2325,7 @@ export async function renderFinalShortVideo(params: {
           karaokeText: beatTexts[beatIdx] || resolvedKaraokeText,
           headlineText: beatIdx === 0 ? resolvedHeadlineText || undefined : undefined,
           sourceLabel: beatIdx === 0 ? clip.sourceLabel || undefined : undefined,
+          isCtaScene: isLastCtaScene && Boolean(params.showCtaBannerOnClip3),
         });
       }
     }
@@ -2234,6 +2377,7 @@ export async function renderFinalShortVideo(params: {
       karaokeText: string;
       headlineText?: string;
       sourceLabel?: string;
+      isCtaScene?: boolean;
     }
 
     interface TreeNode {
@@ -2258,6 +2402,7 @@ export async function renderFinalShortVideo(params: {
           karaokeText: seg.karaokeText,
           headlineText: seg.headlineText,
           sourceLabel: seg.sourceLabel,
+          isCtaScene: seg.isCtaScene,
         },
       ],
     }));
@@ -2441,7 +2586,7 @@ export async function renderFinalShortVideo(params: {
       tempFilesToClean.push(vignettePath);
       await generateLowerThirdVignettePng(
         vignettePath,
-        captionMode === 'headline_plus_karaoke',
+        true,
       );
       compositeArgs.push('-i', vignettePath);
       const vignetteInputIndex = nextInputIndex++;

@@ -11,6 +11,8 @@ export type HookFormula =
   | 'mistake_warning'
   | 'list_tease';
 
+export type CanonicalHookFormula = 'contrarian' | 'warning' | 'ranking';
+
 export type VideoFormat =
   | 'auto'
   | 'edukacja_rozrywka'
@@ -18,6 +20,8 @@ export type VideoFormat =
   | 'ranking_porownanie'
   | 'przed_po'
   | 'obalanie_mitu';
+
+export type CanonicalVideoFormat = Exclude<VideoFormat, 'auto'>;
 
 export type SceneCountMode = '8' | 'auto' | '4-5' | '6-8';
 
@@ -269,10 +273,39 @@ export interface AutomationPack12 {
   };
 }
 
+export interface RetentionQaBareNumber {
+  clipIndex: number;
+  token: string;
+  context: string;
+}
+
+export interface RetentionQaReport {
+  passed: boolean;
+  status: 'pass' | 'review' | 'blocked';
+  hookWordCount: number;
+  hookHasNumericToken: boolean;
+  hookFormula: CanonicalHookFormula | null;
+  videoFormat: CanonicalVideoFormat | null;
+  triggersCount: number;
+  totalVoiceoverWords: number;
+  wordBudgetLimit: number;
+  hardWordBlockLimit: number;
+  hasOpeningRedundancy: boolean;
+  bareNumbers: RetentionQaBareNumber[];
+  hasGenericCtaFiller: boolean;
+  ctaHasDomain: boolean;
+  ctaHasPayoff: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
 export interface GeneratedScript {
   scriptTitle: string;
   sourceLabel: string;
   totalDurationSec: number;
+  hookFormula?: CanonicalHookFormula;
+  videoFormat?: CanonicalVideoFormat;
+  retentionQa?: RetentionQaReport;
   hookAnalysis: {
     formulaUsed: Exclude<HookFormula, 'auto'>;
     formulaLabel: string;

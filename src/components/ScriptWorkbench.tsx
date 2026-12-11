@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   BookOpen,
   Check,
+  CheckCircle2,
   Cloud,
   Copy,
   Download,
@@ -18,6 +19,7 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
+  ShieldAlert,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -57,8 +59,12 @@ import { StockProductionStudio } from './StockProductionStudio.tsx';
 import {
   countSpokenWords,
   estimatePolishSpeechSec,
+  evaluateRetentionQa,
   findDuplicateVoiceoverSentences,
   getSceneWordLimits,
+  RETENTION_QA_HARD_MAX_WORDS,
+  RETENTION_QA_MAX_HOOK_WORDS,
+  RETENTION_QA_TARGET_WORDS,
 } from '../utils/scriptQa.ts';
 
 interface ScriptWorkbenchProps {
@@ -235,6 +241,20 @@ export function ScriptWorkbench({
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
+
+  const liveRetentionQa = useMemo(() => {
+    if (!script) return null;
+    return (
+      script.retentionQa ??
+      evaluateRetentionQa({
+        clips: script.clips,
+        hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
+        videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
+        triggersUsed: script.hookAnalysis?.triggersUsed,
+        requireStrategyTags: true,
+      })
+    );
+  }, [script]);
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -1441,8 +1461,160 @@ export function ScriptWorkbench({
           {(() => {
             const duplicateSentences = findDuplicateVoiceoverSentences(script.clips);
             const lastSceneIndex = script.clips[script.clips.length - 1]?.index ?? script.clips.length;
+            const qa = liveRetentionQa;
             return (
               <div className="space-y-4">
+                {qa && (
+                  <div
+                    className={`bg-white dark:bg-[#0F1623] border rounded-2xl p-4 space-y-3 transition-colors ${
+                      qa.status === 'blocked'
+                        ? 'border-red-300/90 dark:border-red-900/80'
+                        : qa.status === 'review'
+                        ? 'border-amber-300/90 dark:border-amber-800/80'
+                        : 'border-emerald-300/80 dark:border-emerald-800/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {qa.status === 'blocked' ? (
+                          <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                        ) : qa.status === 'review' ? (
+                          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        )}
+                        <h3 className="text-xs font-display font-bold text-slate-900 dark:text-slate-100">
+                          Bramka Retencji 9:16 (QA przed TTS i montażem)
+                        </h3>
+                        <span
+                          className={`text-[11px] font-mono font-semibold uppercase ${
+                            qa.status === 'blocked'
+                              ? 'text-red-700 dark:text-red-400'
+                              : qa.status === 'review'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {qa.status === 'blocked'
+                            ? 'ZABLOKOWANY'
+                            : qa.status === 'review'
+                            ? 'DO PRZEGLĄDU'
+                            : 'ZALICZONY'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        Hook: {qa.hookFormula ?? 'brak'} · Format: {qa.videoFormat ?? 'brak'} · Wyzwalacze: {qa.triggersCount}/3+
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/70 dark:divide-slate-800/80 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl">
+                      <div className="px-3 py-2 space-y-0.5 tabular-nums">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                          Hook (0–2s)
+                        </div>
+                        <div
+                          className={`text-xs font-mono font-semibold ${
+                            qa.hookWordCount <= RETENTION_QA_MAX_HOOK_WORDS && qa.hookHasNumericToken
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {qa.hookWordCount}/{RETENTION_QA_MAX_HOOK_WORDS} sł. · {qa.hookHasNumericToken ? 'Liczba OK' : 'Brak liczby'}
+                        </div>
+                      </div>
+
+                      <div className="px-3 py-2 space-y-0.5 tabular-nums">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                          Budżet słów
+                        </div>
+                        <div
+                          className={`text-xs font-mono font-semibold ${
+                            qa.totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS
+                              ? 'text-red-700 dark:text-red-400'
+                              : qa.totalVoiceoverWords > RETENTION_QA_TARGET_WORDS
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {qa.totalVoiceoverWords}/{RETENTION_QA_TARGET_WORDS} sł. (max {RETENTION_QA_HARD_MAX_WORDS})
+                        </div>
+                      </div>
+
+                      <div className="px-3 py-2 space-y-0.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                          Otwarcie (1–2)
+                        </div>
+                        <div
+                          className={`text-xs font-mono font-semibold ${
+                            qa.hasOpeningRedundancy
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {qa.hasOpeningRedundancy ? 'Powtórzenie' : 'Luka ciekawości OK'}
+                        </div>
+                      </div>
+
+                      <div className="px-3 py-2 space-y-0.5 tabular-nums">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                          Jednostki liczb
+                        </div>
+                        <div
+                          className={`text-xs font-mono font-semibold ${
+                            qa.bareNumbers.length > 0
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {qa.bareNumbers.length === 0
+                            ? 'Wszystkie OK'
+                            : `${qa.bareNumbers.length} bez jednostki`}
+                        </div>
+                      </div>
+
+                      <div className="px-3 py-2 space-y-0.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                          CTA & Payoff
+                        </div>
+                        <div
+                          className={`text-xs font-mono font-semibold ${
+                            qa.ctaHasDomain && qa.ctaHasPayoff && !qa.hasGenericCtaFiller
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {qa.ctaHasDomain && qa.ctaHasPayoff && !qa.hasGenericCtaFiller
+                            ? 'Payoff + domena OK'
+                            : 'Wymaga poprawy'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {(qa.errors.length > 0 || qa.warnings.length > 0) && (
+                      <div className="space-y-1 text-xs leading-snug">
+                        {qa.errors.map((errMsg, errIdx) => (
+                          <div
+                            key={`qa-err-${errIdx}`}
+                            className="flex items-start gap-1.5 text-red-700 dark:text-red-300"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{errMsg}</span>
+                          </div>
+                        ))}
+                        {qa.warnings.map((warnMsg, warnIdx) => (
+                          <div
+                            key={`qa-warn-${warnIdx}`}
+                            className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{warnMsg}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Pozioma Oś Czasu Scen */}
                 <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-4 space-y-2.5 transition-colors">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1520,6 +1692,16 @@ export function ScriptWorkbench({
                   const voiceOverBudget = voiceWords > limit.hardWarnWords;
                   const clipDup = duplicateSentences.find((d) => d.clipIndex === clip.index);
                   const matchedStock = stockState.clips.find((m) => m.clipIndex === clip.index);
+                  const sceneBareNumbers =
+                    qa?.bareNumbers.filter((b) => b.clipIndex === clip.index) ?? [];
+                  const sceneHookMissingNumber =
+                    clip.index === 1 && qa !== null && !qa.hookHasNumericToken;
+                  const sceneOpeningRedundancy =
+                    clip.index <= 2 && qa !== null && qa.hasOpeningRedundancy;
+                  const sceneCtaBlocked =
+                    clip.index === lastSceneIndex &&
+                    qa !== null &&
+                    (!qa.ctaHasDomain || !qa.ctaHasPayoff || qa.hasGenericCtaFiller);
 
                   return (
                     <article
@@ -1733,6 +1915,30 @@ export function ScriptWorkbench({
                       {!clipDup && voiceOverBudget && (
                         <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
                           Przekroczono limit {limit.idealMaxWords} słów dla sceny {limit.maxClipSec}s — skróć zdanie, by uniknąć wydłużenia ujęcia.
+                        </p>
+                      )}
+                      {sceneBareNumbers.length > 0 && (
+                        <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
+                          Goła liczba bez jednostki ({sceneBareNumbers.map((b) => `„${b.token}”`).join(', ')}) — dopisz jednostkę (%, zł, PLN, lat) i komentarz wartościujący.
+                        </p>
+                      )}
+                      {sceneHookMissingNumber && (
+                        <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
+                          Hook w Scenie 1 musi zawierać konkretną liczbę, kwotę lub procent (%) z artykułu.
+                        </p>
+                      )}
+                      {sceneOpeningRedundancy && (
+                        <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
+                          Zdania otwierające (Scena 1–2) powtarzają tę samą informację — zbuduj lukę ciekawości zamiast dublować fakt.
+                        </p>
+                      )}
+                      {sceneCtaBlocked && qa && (
+                        <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
+                          {qa.hasGenericCtaFiller
+                            ? 'Usuń ogólnik typu „dobrze sprawdź” — podaj konkretny powód kliknięcia.'
+                            : !qa.ctaHasDomain
+                            ? 'Dodaj domenę raport-finansowy24.pl w ostatniej scenie.'
+                            : 'Dodaj jasny payoff w CTA (np. „porównaj w kalkulatorze”, „sprawdź ranking”).'}
                         </p>
                       )}
                       {ttsState.status === 'loading' && (

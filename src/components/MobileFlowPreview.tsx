@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   Download,
   Eye,
   Film,
+  LayoutGrid,
   Loader2,
   RefreshCw,
   Smartphone,
@@ -22,6 +24,7 @@ import {
 } from '../types.ts';
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
 import { DEFAULT_CAPTION_STYLE, getCaptionColors } from '../utils/captionStyle.ts';
+import { evaluateRetentionQa } from '../utils/scriptQa.ts';
 
 interface MobileFlowPreviewProps {
   script: GeneratedScript | null;
@@ -92,6 +95,7 @@ export function MobileFlowPreview({
 }: MobileFlowPreviewProps) {
   const captionColors = getCaptionColors(captionStyle);
   const [showFlowRef, setShowFlowRef] = useState(false);
+  const [showSafeZones, setShowSafeZones] = useState(false);
   const [previewMode, setPreviewMode] = useState<'simulator' | 'video'>(() =>
     assembledVideo?.videoUrl ? 'video' : 'simulator',
   );
@@ -100,6 +104,20 @@ export function MobileFlowPreview({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [videoLoadError, setVideoLoadError] = useState(false);
   const lastAutoSwitchedUrlRef = useRef<string | null>(null);
+
+  const liveRetentionQa = useMemo(() => {
+    if (!script) return null;
+    return (
+      script.retentionQa ??
+      evaluateRetentionQa({
+        clips: script.clips,
+        hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
+        videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
+        triggersUsed: script.hookAnalysis?.triggersUsed,
+        requireStrategyTags: true,
+      })
+    );
+  }, [script]);
 
   useEffect(() => {
     setVideoLoadError(false);
@@ -186,14 +204,29 @@ export function MobileFlowPreview({
               : 'Monitor 9:16'}
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowFlowRef((v) => !v)}
-          className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
-        >
-          <Eye className="w-3.5 h-3.5" />
-          {showFlowRef ? 'Ukryj' : 'Parametry'}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSafeZones((v) => !v)}
+            title="Pokaż bezpieczne strefy TikTok / Shorts / Reels (9:16)"
+            className={`text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              showSafeZones
+                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            Strefy 9:16
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowFlowRef((v) => !v)}
+            className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            {showFlowRef ? 'Ukryj' : 'Parametry'}
+          </button>
+        </div>
       </div>
 
       {showFlowRef && (
@@ -254,7 +287,7 @@ export function MobileFlowPreview({
                   )}
                 </div>
               ) : (
-                <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-[#090D16] overflow-hidden ring-1 ring-slate-900/15 dark:ring-white/10 shadow-sm">
+                <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-[#090D16] overflow-hidden ring-1 ring-slate-900/15 dark:ring-white/10 shadow-sm relative">
                   <video
                     key={assembledVideo.videoUrl}
                     src={assembledVideo.videoUrl}
@@ -264,6 +297,21 @@ export function MobileFlowPreview({
                     onError={() => setVideoLoadError(true)}
                     className="w-full h-full object-cover"
                   />
+                  {showSafeZones && (
+                    <div className="pointer-events-none absolute inset-0 z-20">
+                      <div className="absolute top-0 inset-x-0 h-[8%] bg-amber-500/20 border-b border-dashed border-amber-300/80 flex items-end justify-center pb-0.5 text-[9px] font-mono text-amber-100">
+                        Pasek górny UI
+                      </div>
+                      <div className="absolute top-[18%] bottom-[25%] right-0 w-[14.5%] bg-rose-500/20 border-l border-dashed border-rose-300/80 flex items-center justify-center">
+                        <span className="-rotate-90 text-[9px] font-mono text-rose-100 whitespace-nowrap">
+                          Ikony UI
+                        </span>
+                      </div>
+                      <div className="absolute bottom-0 inset-x-0 h-[25%] bg-rose-500/20 border-t border-dashed border-rose-300/80 flex items-start justify-center pt-1 text-[9px] font-mono text-rose-100">
+                        Opis / Pasek dolny
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -406,7 +454,7 @@ export function MobileFlowPreview({
                   </>
                 )}
 
-                <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-200 font-mono tabular-nums">
+                <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-200 font-mono tabular-nums pr-5">
                   <span>
                     9:16 · 1080p ·{' '}
                     {activeClip.targetDurationSec ??
@@ -415,25 +463,38 @@ export function MobileFlowPreview({
                   </span>
                   <span className="flex items-center gap-1 text-slate-200">
                     <VolumeX className="w-3 h-3" />
-                    Karaoke
+                    {activeClip.index === 1 ? 'Start 0.0s' : 'Karaoke'}
                   </span>
                 </div>
 
-                {captionMode === 'headline_plus_karaoke' && activeClip.onScreenText?.trim() && (
-                  <div className="relative z-10 mt-4 px-2 text-center">
-                    <div
-                      className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
-                      style={{ color: captionColors.headlineHex }}
-                    >
-                      {activeClip.onScreenText}
+                {(captionMode === 'headline_plus_karaoke' ||
+                  (activeClip.index === 1 && captionMode !== 'on_screen_only')) &&
+                  activeClip.onScreenText?.trim() && (
+                    <div className="relative z-10 mt-3 pr-7 pl-1 text-center space-y-0.5">
+                      {activeClip.index === 1 && (
+                        <div className="text-[9px] font-mono uppercase tracking-wider text-emerald-300">
+                          t = 0.0s · Baner bez dźwięku
+                        </div>
+                      )}
+                      <div
+                        className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                        style={{ color: captionColors.headlineHex }}
+                      >
+                        {activeClip.onScreenText}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                <div className="relative z-10 mt-auto mb-5 space-y-2.5 text-center px-1">
+                <div className="relative z-10 mt-auto mb-5 pr-7 space-y-2.5 text-center pl-1">
                   <div className="text-[10px] font-mono text-emerald-400">
                     {activeClip.roleLabel}
                   </div>
+                  {activeClip.index === lastClipIndex && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600/95 border border-emerald-200/80 text-[10px] font-bold tracking-wide text-white shadow-sm">
+                      <span>SPRAWDŹ RAPORT-FINANSOWY24.PL</span>
+                      <ArrowRight className="w-3 h-3 text-amber-300 animate-cta-nudge shrink-0" />
+                    </div>
+                  )}
                   {currentChunkView && (
                     <div
                       className={`space-y-0.5 text-xl leading-tight ${
@@ -463,23 +524,25 @@ export function MobileFlowPreview({
                       })()}
                     </div>
                   )}
-                  {activeClip.index === lastClipIndex && (
-                    <div
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] text-white ${
-                        captionColors.hasRedGlow ? 'caption-montserrat-glow' : 'caption-neutral-stroke'
-                      }`}
-                    >
-                      <span>raport-finansowy24.pl</span>
-                      <ArrowRight
-                        className={`w-3 h-3 ${
-                          captionColors.hasRedGlow ? 'text-[#FF1414]' : 'text-white'
-                        }`}
-                      />
-                    </div>
-                  )}
                 </div>
 
-                <div className="relative z-10 space-y-2 border-t border-slate-700/80 pt-2.5">
+                {showSafeZones && (
+                  <div className="pointer-events-none absolute inset-0 z-20">
+                    <div className="absolute top-0 inset-x-0 h-[8%] bg-amber-500/20 border-b border-dashed border-amber-300/80 flex items-end justify-center pb-0.5 text-[9px] font-mono text-amber-100">
+                      Pasek górny UI
+                    </div>
+                    <div className="absolute top-[18%] bottom-[25%] right-0 w-[14.5%] bg-rose-500/20 border-l border-dashed border-rose-300/80 flex items-center justify-center">
+                      <span className="-rotate-90 text-[9px] font-mono text-rose-100 whitespace-nowrap">
+                        Ikony UI
+                      </span>
+                    </div>
+                    <div className="absolute bottom-0 inset-x-0 h-[25%] bg-rose-500/20 border-t border-dashed border-rose-300/80 flex items-start justify-center pt-1 text-[9px] font-mono text-rose-100">
+                      Opis / Pasek dolny
+                    </div>
+                  </div>
+                )}
+
+                <div className="relative z-10 space-y-2 border-t border-slate-700/80 pt-2.5 pr-6">
                   <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
                     {activeClip.voiceoverPl}
                   </p>
@@ -494,12 +557,38 @@ export function MobileFlowPreview({
                 </div>
               </div>
 
-              <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed tabular-nums">
-                Czas całkowity: <strong className="text-slate-900 dark:text-slate-100">{script.totalDurationSec}s</strong>
-                <span aria-hidden="true"> · </span>
-                Hook: <strong className="text-slate-900 dark:text-slate-100">{script.hookAnalysis.wordCount} słów</strong>
-                <span aria-hidden="true"> · </span>
-                {script.hookAnalysis.hasConcreteNumber ? 'Zawiera konkretną liczbę' : 'Dodaj liczbę w hooku'}
+              <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed tabular-nums space-y-1">
+                <div>
+                  Czas: <strong className="text-slate-900 dark:text-slate-100">{script.totalDurationSec}s</strong>
+                  <span aria-hidden="true"> · </span>
+                  Hook: <strong className="text-slate-900 dark:text-slate-100">{liveRetentionQa?.hookWordCount ?? script.hookAnalysis.wordCount} słów</strong>
+                  <span aria-hidden="true"> · </span>
+                  {(liveRetentionQa?.hookHasNumericToken ?? script.hookAnalysis.hasConcreteNumber)
+                    ? 'Zawiera liczbę'
+                    : 'Dodaj liczbę w hooku'}
+                </div>
+                {liveRetentionQa && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                    {liveRetentionQa.passed ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                    )}
+                    <span
+                      className={
+                        liveRetentionQa.passed
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }
+                    >
+                      QA Retencji: {liveRetentionQa.passed ? 'OK' : `${liveRetentionQa.errors.length} błędy`}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {liveRetentionQa.hookFormula ?? 'brak'} / {liveRetentionQa.videoFormat ?? 'brak'}
+                    </span>
+                  </div>
+                )}
               </div>
             </>
           )}
