@@ -1095,7 +1095,7 @@ export function formatGeminiError(err: unknown): {
     return {
       status: 504,
       message:
-        'Przekroczono limit czasu odpowiedzi modelu Gemini (504). Kliknij „Generuj skrypt” ponownie lub wyłącz na chwilę weryfikację Google Search.',
+        'Przekroczono czas oczekiwania na odpowiedź modelu Gemini (timeout 504 — nie jest to limit kluczy API). Kliknij „Generuj skrypt” ponownie lub wyłącz na chwilę weryfikację Google Search.',
     };
   }
   if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.toLowerCase().includes('high demand')) {
@@ -1179,6 +1179,8 @@ export async function transformNewsToScript(
   let groundedFactsSummary = '';
   const groundingSources: GroundingSource[] = [];
 
+  const generationStartedAt = Date.now();
+
   if (req.useSearchGrounding) {
     const factPrompt = `Zweryfikuj w Google Search aktualne, dokładne liczby, stopy procentowe, kwoty lub kontekst z rynku finansowego w Polsce dla poniższego newsa z Bankier.pl.
 Tytuł: ${req.articleTitle}
@@ -1196,14 +1198,14 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
             contents: factPrompt,
             config: {
               tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             },
           }),
         {
           model: 'gemini-4-hydrogen',
           scope: 'search',
           skipIfAllCooling: true,
-          timeoutMs: 12_000,
+          timeoutMs: 7_500,
           maxTransientRetries: 0,
         },
       );
@@ -1670,12 +1672,12 @@ Zasada dopasowania oferty i ruchu:
           contents: userPrompt,
           config: {
             systemInstruction: effectiveSystemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: 'application/json',
             responseSchema: scriptResponseSchema,
           },
         }),
-      { model: 'gemini-4-hydrogen', timeoutMs: 28_000, maxTransientRetries: 0 },
+      { model: 'gemini-4-hydrogen', timeoutMs: 22_000, maxTransientRetries: 0 },
     );
   } catch (primaryErr) {
     if (!shouldFallbackToLiteModel(primaryErr)) {
@@ -1700,7 +1702,7 @@ Zasada dopasowania oferty i ruchu:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { model: 'gemini-3.1-flash-lite', timeoutMs: 25_000, maxTransientRetries: 0 },
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 18_000, maxTransientRetries: 1 },
     );
   }
 
@@ -1737,15 +1739,17 @@ Zasada dopasowania oferty i ruchu:
       .join(' ')
       .length;
 
-  // Rewrite long model output semantically instead of mechanically truncating sentences.
+  // Rewrite overly long model output semantically instead of mechanically truncating sentences.
+  // Allow up to 58 words / 410 chars directly without spending an extra round-trip (Retention QA hard cap is 64 words).
   const initialVoiceoverWords = countVoiceoverWords(parsed);
   const initialVoiceoverChars = countVoiceoverChars(parsed);
-  const semanticVoiceoverTargetWords = 49;
-  const semanticVoiceoverTargetChars = 355;
-  const semanticMaxAcceptableWords = 52;
+  const semanticVoiceoverTargetWords = 58;
+  const semanticVoiceoverTargetChars = 410;
+  const semanticMaxAcceptableWords = 64;
   if (
-    initialVoiceoverWords > semanticVoiceoverTargetWords ||
-    initialVoiceoverChars > semanticVoiceoverTargetChars
+    Date.now() - generationStartedAt < 34_000 &&
+    (initialVoiceoverWords > semanticVoiceoverTargetWords ||
+      initialVoiceoverChars > semanticVoiceoverTargetChars)
   ) {
     console.warn(
       `[Script QA] Scenariusz ma ${initialVoiceoverWords} słów (${initialVoiceoverChars} znaków) — uruchamiam semantyczną regenerację do ≤${semanticVoiceoverTargetWords} słów / ≤${semanticVoiceoverTargetChars} znaków.`,
@@ -1854,15 +1858,18 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       };
     };
 
-    await runSemanticRewritePass('semantic short-script rewrite', '38–45', 340);
+    await runSemanticRewritePass('semantic short-script rewrite', '40–48', 350);
     let compactWordCount = countVoiceoverWords(parsed);
     let compactCharCount = countVoiceoverChars(parsed);
 
-    if (compactWordCount > semanticMaxAcceptableWords || compactCharCount > 380) {
+    if (
+      Date.now() - generationStartedAt < 36_000 &&
+      (compactWordCount > semanticMaxAcceptableWords || compactCharCount > 430)
+    ) {
       console.warn(
         `[Script QA] Po 1. przejściu scenariusz ma ${compactWordCount} słów (${compactCharCount} znaków) — uruchamiam szybką korektę docelową.`,
       );
-      await runSemanticRewritePass('semantic tight pass-2', '35–42', 315);
+      await runSemanticRewritePass('semantic tight pass-2', '38–46', 330);
       compactWordCount = countVoiceoverWords(parsed);
       compactCharCount = countVoiceoverChars(parsed);
     }
@@ -2169,7 +2176,7 @@ ${JSON.stringify(
             responseSchema: repairSchema,
           },
         }),
-      { model: 'gemini-3.1-flash-lite', timeoutMs: 20_000, maxTransientRetries: 0 },
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 14_000, maxTransientRetries: 1 },
     );
 
     if (repairResult.failoverNotice) {
@@ -2208,7 +2215,7 @@ ${JSON.stringify(
     }
   };
 
-  if (!retentionQa.passed) {
+  if (!retentionQa.passed && Date.now() - generationStartedAt < 40_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-1');
     } catch (repairErr) {
@@ -2219,7 +2226,7 @@ ${JSON.stringify(
     }
   }
 
-  if (!retentionQa.passed) {
+  if (!retentionQa.passed && Date.now() - generationStartedAt < 42_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-2');
     } catch (repairErr) {
