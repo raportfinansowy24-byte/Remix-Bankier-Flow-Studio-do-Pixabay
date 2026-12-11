@@ -1779,7 +1779,17 @@ function StudioApp() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setManusOpen(true)}
+              aria-label="Otwórz Asystenta Manus"
+              title="Asystent Manus"
+              className="lg:hidden h-9 w-9 min-[430px]:w-auto min-[430px]:px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+            >
+              <Bot className="w-4 h-4 shrink-0" />
+              <span className="hidden min-[430px]:inline">Manus</span>
+            </button>
             <button
               type="button"
               onClick={toggleTheme}
