@@ -653,7 +653,7 @@ async function bootstrap() {
       if (err instanceof StockQualityValidationError) {
         res.status(422).json({
           error: err.message,
-          code: 'RESOLUTION_BELOW_1080P',
+          code: err.code,
         });
         return;
       }

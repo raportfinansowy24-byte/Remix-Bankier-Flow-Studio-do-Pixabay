@@ -84,9 +84,14 @@ export class MissingStockKeysError extends Error {
 }
 
 export class StockQualityValidationError extends Error {
-  constructor(message: string) {
+  code: 'RESOLUTION_BELOW_1080P' | 'STOCK_FALLBACK_UNRESOLVED';
+  constructor(
+    message: string,
+    code: 'RESOLUTION_BELOW_1080P' | 'STOCK_FALLBACK_UNRESOLVED' = 'RESOLUTION_BELOW_1080P',
+  ) {
     super(message);
     this.name = 'StockQualityValidationError';
+    this.code = code;
   }
 }
 
@@ -1144,6 +1149,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
     });
 
     if (rejectedScenes.length > 0) {
+      const unresolvedRejectedSceneIndices = new Set(rejectedScenes.map((scene) => scene.index));
       const acceptedKeys = new Set<string>();
       for (const scene of scenes) {
         const pick = aiPicks.get(scene.index);
@@ -1192,6 +1198,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
                 ...p2Pick,
                 reason: `${p2Pick.reason} (po odrzuceniu nietrafionego klipu i ponownym doborze finansowym)`,
               });
+              unresolvedRejectedSceneIndices.delete(rejScene.index);
             } else {
               const bestSafe = (sceneCandidates.get(rejScene.index) ?? []).find(
                 (c) => !acceptedKeys.has(c.candidateKey),
@@ -1204,6 +1211,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
                   rejectAllInScene: false,
                   reason: `Bezpieczny klip finansowy (${bestSafe.provider === 'pexels' ? 'Pexels' : 'Pixabay'}: „${bestSafe.queryUsed}”) dobrany automatycznie po odrzuceniu nietrafionej sceny.`,
                 });
+                unresolvedRejectedSceneIndices.delete(rejScene.index);
               }
             }
           }
@@ -1221,9 +1229,19 @@ export async function autoMatchAndDownloadStockForScript(params: {
                 rejectAllInScene: false,
                 reason: `Bezpieczny klip finansowy („${bestSafe.queryUsed}”) dobrany po odrzuceniu nietrafionej sceny.`,
               });
+              unresolvedRejectedSceneIndices.delete(rejScene.index);
             }
           }
         }
+      }
+
+      if (unresolvedRejectedSceneIndices.size > 0) {
+        throw new StockQualityValidationError(
+          `Nie znaleziono poprawnego zamiennika po odrzuceniu ujęć AI dla scen: ${[
+            ...unresolvedRejectedSceneIndices,
+          ].join(', ')}. Zmień zapytania wizualne lub spróbuj ponownie.`,
+          'STOCK_FALLBACK_UNRESOLVED',
+        );
       }
 
       warnings.push(
