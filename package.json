@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "check:bundle": "node scripts/check-bundle-size.mjs",
     "test:news-sieve": "tsx scripts/test-news-sieve.ts",
-    "test:video-assembly-smoke": "tsx scripts/test-video-assembly-smoke.ts"
+    "test:video-assembly-smoke": "tsx scripts/test-video-assembly-smoke.ts",
+    "test:supabase-config": "tsx scripts/test-supabase-config.ts"
   },
   "dependencies": {
     "@google/genai": "^3.4.0",
