@@ -1860,6 +1860,30 @@ function StudioApp() {
       }
       const nextSnapshot = data.snapshot as OfferDecisionSnapshot;
       const nextCandidates = (data.candidates || []) as OfferSnapshotCandidate[];
+      const previousSnapshot = activeEntry.script.offerDecisionSnapshot;
+      const ctaContentChanged = Boolean(
+        previousSnapshot &&
+          (previousSnapshot.ctaMode !== nextSnapshot.ctaMode ||
+            previousSnapshot.displayLabel !== nextSnapshot.displayLabel ||
+            previousSnapshot.displayBenefit !== nextSnapshot.displayBenefit ||
+            previousSnapshot.displayCta !== nextSnapshot.displayCta ||
+            previousSnapshot.canonicalUrl !== nextSnapshot.canonicalUrl),
+      );
+      if (ctaContentChanged) {
+        setTtsStateByEntry((prev) => {
+          const current = prev[entryId];
+          if (!current?.result?.fullAudioUrl) return prev;
+          return {
+            ...prev,
+            [entryId]: {
+              ...current,
+              isStale: true,
+              status: 'ready',
+              error: 'Zmieniono treść CTA — lektor zostanie odświeżony przed montażem.',
+            },
+          };
+        });
+      }
       const nextCanonicalUrl =
         nextSnapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
       let nextLandingPath = '/savings';
@@ -1899,9 +1923,7 @@ function StudioApp() {
                   snapshotId: nextSnapshot.id,
                   relevanceScore: nextSnapshot.fitScore,
                   relevanceReason: nextSnapshot.fitReason,
-                  clip3BridgeLine:
-                    prevScript.matchedOffer?.clip3BridgeLine ||
-                    nextSnapshot.displayBenefit,
+                  clip3BridgeLine: nextSnapshot.displayBenefit,
                   pinnedCommentText:
                     nextSnapshot.ctaMode === 'category_or_calculator_card'
                       ? `Policz i porównaj w narzędziu: ${nextSnapshot.displayLabel} 👉 ${nextCanonicalUrl}`

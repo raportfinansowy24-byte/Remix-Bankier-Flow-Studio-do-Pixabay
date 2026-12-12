@@ -961,7 +961,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   // Explicit locked offer from Reżyserka or user selection
   if (params.lockedOfferId && params.ctaModeOverride !== 'category_or_calculator_card') {
     const locked = activeOffers.find((o) => o.id === params.lockedOfferId);
-    if (locked) {
+    if (locked && locked.confirmedMetrics && Boolean(locked.canonicalUrl) && !catalogIsStale) {
       const valueText = extractPrimaryMetricValue(locked);
       const matchScore =
         scoredOffers.find((s) => s.offer.id === locked.id)?.score ?? PRODUCT_CARD_THRESHOLD;
