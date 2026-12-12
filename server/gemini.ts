@@ -1921,7 +1921,9 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         parsed.matchedOffer?.clip3BridgeLine ||
         `${snapshot.displayCta.replace(/raport-finansowy24\.pl/gi, '').trim()} na raport finansowy dwadzieścia cztery kropka pl.`,
       pinnedCommentText: finalPinned,
-      ...(parsed.matchedOffer?.logoUrl ? { logoUrl: parsed.matchedOffer.logoUrl } : {}),
+      ...((snapshot.logoUrl || parsed.matchedOffer?.logoUrl)
+        ? { logoUrl: snapshot.logoUrl || parsed.matchedOffer?.logoUrl }
+        : {}),
       ...(snapshot.displayValue ? { highlights: [snapshot.displayBenefit, snapshot.displayValue].filter(Boolean) } : {}),
     };
   }

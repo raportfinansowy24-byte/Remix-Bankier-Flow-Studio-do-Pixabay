@@ -42,9 +42,67 @@ const ASSEMBLY_DATA_DIR = path.join(__dirname, '..', 'data', 'video-assembly');
 const FONTS_DIR = path.join(__dirname, '..', 'public', 'fonts');
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;
 const STALE_INTERMEDIATE_TTL_MS = 30 * 60 * 1000;
+const OFFER_MEDIA_CACHE_DIR = path.join(ASSEMBLY_DATA_DIR, 'offer-media-cache');
+const OFFER_MEDIA_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 function isIntermediateAssemblyFile(filename: string): boolean {
   return /^(?:merge-r\d+-|norm-|transition-sfx-|captions-|vignette-|cta-)/.test(filename);
+}
+
+async function resolveOfferLogoToCache(params: {
+  offerId: string;
+  sourceVersion: string;
+  logoUrl: string;
+}): Promise<string> {
+  const key = crypto
+    .createHash('sha256')
+    .update(`${params.offerId}|${params.sourceVersion}|${params.logoUrl}`)
+    .digest('hex');
+  const cachedPath = path.join(OFFER_MEDIA_CACHE_DIR, `${key}.jpg`);
+  try {
+    const cachedStat = fs.statSync(cachedPath);
+    if (cachedStat.isFile() && cachedStat.size > 0) return cachedPath;
+  } catch {
+    // Cache miss; fetch the official offer image below.
+  }
+
+  const proxied = await proxyMediaAsset(params.logoUrl, {
+    format916: true,
+    kind: 'logo',
+  });
+  fs.mkdirSync(OFFER_MEDIA_CACHE_DIR, { recursive: true });
+  const tempPath = `${cachedPath}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tempPath, proxied.buffer);
+    fs.renameSync(tempPath, cachedPath);
+  } finally {
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // Non-fatal cache cleanup.
+    }
+  }
+  return cachedPath;
+}
+
+function cleanupOfferMediaCache(now: number): void {
+  try {
+    if (!fs.existsSync(OFFER_MEDIA_CACHE_DIR)) return;
+    const files = fs
+      .readdirSync(OFFER_MEDIA_CACHE_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const filePath = path.join(OFFER_MEDIA_CACHE_DIR, entry.name);
+        return { filePath, mtimeMs: fs.statSync(filePath).mtimeMs };
+      });
+    for (const file of files) {
+      if (now - file.mtimeMs > OFFER_MEDIA_CACHE_TTL_MS) {
+        fs.rmSync(file.filePath, { force: true });
+      }
+    }
+  } catch {
+    // Non-fatal cache cleanup.
+  }
 }
 
 function ensureAssemblyRoot(): void {
@@ -89,8 +147,10 @@ export function cleanupExpiredAssemblyJobs(): void {
   try {
     ensureAssemblyRoot();
     const now = Date.now();
+    cleanupOfferMediaCache(now);
     for (const entry of fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
+      if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
       const fullPath = path.join(ASSEMBLY_DATA_DIR, entry.name);
       const stat = fs.statSync(fullPath);
       if (now - stat.mtimeMs > JOB_TTL_MS) {
@@ -1686,6 +1746,7 @@ export async function generateBrandCtaEndCardPng(
   outPath: string,
   ctaMode: CtaDecisionMode = 'category_or_calculator_card',
   hasMetricValue = true,
+  offerImagePath?: string,
 ): Promise<void> {
   const isNeutral = ctaMode === 'neutral_cta';
   const strokeMain = isNeutral ? '#64748b' : ctaMode === 'product_card' ? '#34d399' : '#2dd4bf';
@@ -1721,7 +1782,19 @@ export async function generateBrandCtaEndCardPng(
     <rect x="104" y="1082" width="780" height="104" rx="18" fill="${btnFill}" stroke="${btnStroke}" stroke-width="3"/>
   </svg>`;
 
-  await sharp(Buffer.from(svg)).png().toFile(outPath);
+  let card = sharp(Buffer.from(svg)).png();
+  if (ctaMode === 'product_card' && offerImagePath) {
+    try {
+      const logo = await sharp(offerImagePath)
+        .resize({ width: 170, height: 170, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
+        .png()
+        .toBuffer();
+      card = card.composite([{ input: logo, left: 734, top: 490 }]);
+    } catch {
+      // A missing or incompatible logo must not block a text-only end card.
+    }
+  }
+  await card.png().toFile(outPath);
 }
 
 async function createCtaEndCardSegment(params: {
@@ -1730,6 +1803,7 @@ async function createCtaEndCardSegment(params: {
   durationSec: number;
   ctaMode?: CtaDecisionMode;
   hasMetricValue?: boolean;
+  offerImagePath?: string;
   tempFilesToClean: string[];
 }): Promise<string> {
   const bgPath = path.join(params.jobDir, `cta-bg-${params.stamp}.png`);
@@ -1740,6 +1814,7 @@ async function createCtaEndCardSegment(params: {
     bgPath,
     params.ctaMode ?? 'category_or_calculator_card',
     params.hasMetricValue ?? true,
+    params.offerImagePath,
   );
   const totalFrames = Math.max(30, Math.round(params.durationSec * 30));
 
@@ -2601,12 +2676,28 @@ export async function renderFinalShortVideo(params: {
     let endCardActualDur = endCardDurationSec;
     let endCardFilePath: string | null = null;
     if (hasEndCard) {
+      let offerImagePath: string | undefined;
+      if (ctaMode === 'product_card' && snapshot?.offerId && snapshot.logoUrl) {
+        try {
+          offerImagePath = await resolveOfferLogoToCache({
+            offerId: snapshot.offerId,
+            sourceVersion: snapshot.sourceVersion,
+            logoUrl: snapshot.logoUrl,
+          });
+        } catch (err) {
+          console.warn(
+            '[CTA] Nie udało się pobrać grafiki oferty — używam karty tekstowej:',
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
       endCardFilePath = await createCtaEndCardSegment({
         jobDir,
         stamp,
         durationSec: endCardDurationSec,
         ctaMode,
         hasMetricValue: Boolean(snapshot?.displayValue),
+        offerImagePath,
         tempFilesToClean,
       });
       const endCardProbe = await probeMediaFile(endCardFilePath);

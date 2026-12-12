@@ -70,6 +70,7 @@ export interface UnifiedOfferRecord {
   enabled: boolean;
   canonicalUrl: string;
   internalTrackingUrl?: string;
+  logoUrl?: string;
   partnerDomain: string;
   keyBenefit: string;
   highlights: string[];
@@ -94,6 +95,7 @@ export interface OfferDecisionSnapshot {
   fitReason: string;
   canonicalUrl: string;
   internalTrackingUrl?: string;
+  logoUrl?: string;
   displayLabel: string;
   displayBenefit: string;
   displayValue: string;
@@ -118,6 +120,7 @@ export interface OfferSnapshotCandidate {
   categoryLabel: string;
   canonicalUrl: string;
   internalTrackingUrl?: string;
+  logoUrl?: string;
   displayBenefit: string;
   displayValue: string;
   displayCta: string;

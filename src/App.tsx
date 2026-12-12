@@ -1867,7 +1867,8 @@ function StudioApp() {
             previousSnapshot.displayLabel !== nextSnapshot.displayLabel ||
             previousSnapshot.displayBenefit !== nextSnapshot.displayBenefit ||
             previousSnapshot.displayCta !== nextSnapshot.displayCta ||
-            previousSnapshot.canonicalUrl !== nextSnapshot.canonicalUrl),
+            previousSnapshot.canonicalUrl !== nextSnapshot.canonicalUrl ||
+            previousSnapshot.logoUrl !== nextSnapshot.logoUrl),
       );
       if (ctaContentChanged) {
         setTtsStateByEntry((prev) => {
@@ -1914,6 +1915,7 @@ function StudioApp() {
                   targetUrl: nextCanonicalUrl,
                   canonicalUrl: nextCanonicalUrl,
                   internalTrackingUrl: nextSnapshot.internalTrackingUrl,
+                  logoUrl: nextSnapshot.logoUrl,
                   ctaMode: nextSnapshot.ctaMode,
                   categoryId: nextSnapshot.categoryId,
                   calculatorId: nextSnapshot.calculatorId,
@@ -1928,9 +1930,9 @@ function StudioApp() {
                     nextSnapshot.ctaMode === 'category_or_calculator_card'
                       ? `Policz i porównaj w narzędziu: ${nextSnapshot.displayLabel} 👉 ${nextCanonicalUrl}`
                       : `Sprawdź szczegóły oferty (${nextSnapshot.displayLabel}) 👉 ${nextCanonicalUrl}`,
-                  ...(prevScript.matchedOffer?.logoUrl &&
+                  ...((nextSnapshot.logoUrl || prevScript.matchedOffer?.logoUrl) &&
                   nextSnapshot.ctaMode === 'product_card'
-                    ? { logoUrl: prevScript.matchedOffer.logoUrl }
+                    ? { logoUrl: nextSnapshot.logoUrl || prevScript.matchedOffer?.logoUrl }
                     : {}),
                   ...(nextSnapshot.displayValue
                     ? {
