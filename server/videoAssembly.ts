@@ -41,6 +41,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSEMBLY_DATA_DIR = path.join(__dirname, '..', 'data', 'video-assembly');
 const FONTS_DIR = path.join(__dirname, '..', 'public', 'fonts');
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;
+const STALE_INTERMEDIATE_TTL_MS = 30 * 60 * 1000;
+
+function isIntermediateAssemblyFile(filename: string): boolean {
+  return /^(?:merge-r\d+-|norm-|transition-sfx-|captions-|vignette-|cta-)/.test(filename);
+}
 
 function ensureAssemblyRoot(): void {
   fs.mkdirSync(ASSEMBLY_DATA_DIR, { recursive: true });
@@ -90,6 +95,32 @@ export function cleanupExpiredAssemblyJobs(): void {
       const stat = fs.statSync(fullPath);
       if (now - stat.mtimeMs > JOB_TTL_MS) {
         fs.rmSync(fullPath, { recursive: true, force: true });
+        continue;
+      }
+
+      // A failed render can leave large merge files behind. Keep the final MP4,
+      // TTS and source assets, but remove stale intermediates before disk fills up.
+      let renderInProgress = false;
+      try {
+        const statusPath = path.join(fullPath, 'render-status.json');
+        const status = JSON.parse(fs.readFileSync(statusPath, 'utf-8')) as { status?: string };
+        renderInProgress = status.status === 'running' || status.status === 'queued';
+      } catch {
+        // Missing or malformed status is handled as an inactive job.
+      }
+      if (renderInProgress) continue;
+
+      for (const file of fs.readdirSync(fullPath, { withFileTypes: true })) {
+        if (!file.isFile() || !isIntermediateAssemblyFile(file.name)) continue;
+        const filePath = path.join(fullPath, file.name);
+        try {
+          const fileStat = fs.statSync(filePath);
+          if (now - fileStat.mtimeMs > STALE_INTERMEDIATE_TTL_MS) {
+            fs.rmSync(filePath, { force: true });
+          }
+        } catch {
+          // Non-fatal cleanup; the render can continue.
+        }
       }
     }
   } catch {
@@ -2717,6 +2748,17 @@ export async function renderFinalShortVideo(params: {
             : mergedProbe.durationSec > 0
             ? mergedProbe.durationSec
             : offset + right.durationSec;
+
+        // The pair has been validated and will never be read again. Delete only
+        // files owned by this render; source stock/TTS files are not in this list.
+        for (const consumedPath of [left.filePath, right.filePath]) {
+          if (consumedPath === mergedPath || !tempFilesToClean.includes(consumedPath)) continue;
+          try {
+            fs.rmSync(consumedPath, { force: true });
+          } catch {
+            // Final cleanup below remains the fallback if immediate cleanup fails.
+          }
+        }
 
         const shiftedRightTimings = right.timings.map((t) => ({
           ...t,
