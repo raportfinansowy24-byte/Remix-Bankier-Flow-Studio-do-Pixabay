@@ -368,6 +368,19 @@ function parseIsoMs(iso?: string): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function isUsableAffiliateTargetUrl(rawUrl?: string): boolean {
+  if (!rawUrl?.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname || parsed.hostname.includes('raport-finansowy24.pl')) return false;
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return false;
+    return parsed.pathname !== '/' || parsed.search.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function extractPrimaryMetricValue(params: {
   category: OfferCategory;
   rrsoPercent?: number;
@@ -451,7 +464,15 @@ function readDiskCatalogCache(): UnifiedOfferCatalog | null {
     const raw = JSON.parse(fs.readFileSync(UNIFIED_CATALOG_CACHE_PATH, 'utf-8')) as UnifiedOfferCatalog;
     if (!raw || !Array.isArray(raw.offers) || !raw.expiresAt) return null;
     if (Date.parse(raw.expiresAt) <= Date.now()) return null;
-    return raw;
+    return {
+      ...raw,
+      offers: raw.offers.map((offer) => ({
+        ...offer,
+        // Do not let a pre-policy cache turn an incomplete offer into product_card.
+        confirmedMetrics:
+          Boolean(offer.confirmedMetrics) && isUsableAffiliateTargetUrl(offer.internalTrackingUrl),
+      })),
+    };
   } catch {
     return null;
   }
@@ -506,6 +527,7 @@ function normalizeUnifiedRecords(
 
     const keyBenefit = comp.keyBenefit || matchedFeed?.keyBenefit || getCategoryLabel(category);
     const hasConfirmedUrl = canonicalUrl.startsWith(baseUrl) && !canonicalUrl.endsWith(`${baseUrl}/`);
+    const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(matchedFeed?.targetUrl);
     const hasConfirmedDetails =
       Boolean(keyBenefit) &&
       (rrsoPercent !== undefined || bonusPln !== undefined || highlights.length > 0);
@@ -518,7 +540,7 @@ function normalizeUnifiedRecords(
       source: 'comparator',
       enabled: comp.enabled,
       canonicalUrl,
-      ...(matchedFeed?.targetUrl ? { internalTrackingUrl: matchedFeed.targetUrl } : {}),
+      ...(hasAffiliateTargetUrl ? { internalTrackingUrl: matchedFeed!.targetUrl } : {}),
       partnerDomain: 'raport-finansowy24.pl',
       keyBenefit,
       highlights,
@@ -534,7 +556,12 @@ function normalizeUnifiedRecords(
       updatedAt: comp.updatedAt || comparatorCatalog.fetchedAt || nowIso,
       expiresAt: expiresIso,
       sourceVersion: '',
-      confirmedMetrics: Boolean(comp.enabled && hasConfirmedUrl && hasConfirmedDetails),
+      confirmedMetrics: Boolean(
+        comp.enabled &&
+          hasConfirmedUrl &&
+          hasAffiliateTargetUrl &&
+          hasConfirmedDetails,
+      ),
     });
   }
 
@@ -545,6 +572,7 @@ function normalizeUnifiedRecords(
     const category = feed.category;
     const canonicalUrl = buildCanonicalUrl(baseUrl, undefined, category);
     const isUserCustom = feed.sourceType === 'custom';
+    const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(feed.targetUrl);
     const hasConfirmedDetails =
       Boolean(feed.keyBenefit) &&
       (feed.rrsoPercent !== undefined || feed.bonusPln !== undefined || (feed.highlights?.length ?? 0) > 0);
@@ -557,7 +585,7 @@ function normalizeUnifiedRecords(
       source: isUserCustom ? 'custom' : 'offers-feed',
       enabled: feed.enabled,
       canonicalUrl,
-      internalTrackingUrl: feed.targetUrl,
+      ...(hasAffiliateTargetUrl ? { internalTrackingUrl: feed.targetUrl } : {}),
       partnerDomain: feed.partnerDomain || 'toomasz-money.oferty-kredytowe.pl',
       keyBenefit: feed.keyBenefit,
       highlights: feed.highlights || [],
@@ -569,7 +597,7 @@ function normalizeUnifiedRecords(
       expiresAt: expiresIso,
       sourceVersion: '',
       // Only custom offers or comparator-confirmed offers satisfy strict step-4 product_card verification
-      confirmedMetrics: Boolean(feed.enabled && isUserCustom && hasConfirmedDetails),
+      confirmedMetrics: Boolean(feed.enabled && isUserCustom && hasAffiliateTargetUrl && hasConfirmedDetails),
     });
   }
 
@@ -577,7 +605,16 @@ function normalizeUnifiedRecords(
     .createHash('sha1')
     .update(
       JSON.stringify(
-        records.map((r) => [r.id, r.source, r.enabled, r.canonicalUrl, r.rrsoPercent, r.bonusPln, r.updatedAt]),
+        records.map((r) => [
+          r.id,
+          r.source,
+          r.enabled,
+          r.canonicalUrl,
+          r.internalTrackingUrl,
+          r.rrsoPercent,
+          r.bonusPln,
+          r.updatedAt,
+        ]),
       ),
     )
     .digest('hex')

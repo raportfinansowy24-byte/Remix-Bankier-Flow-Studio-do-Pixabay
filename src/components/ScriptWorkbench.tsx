@@ -1651,6 +1651,12 @@ export function ScriptWorkbench({
                   </div>
                 </div>
 
+                {effectiveCtaMode !== 'neutral_cta' && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Warunki ofert i kampanii mogą się zmienić. Przed przejściem do partnera sprawdź aktualne szczegóły.
+                  </p>
+                )}
+
                 {canonicalUrl && effectiveCtaMode !== 'neutral_cta' && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
                     <a

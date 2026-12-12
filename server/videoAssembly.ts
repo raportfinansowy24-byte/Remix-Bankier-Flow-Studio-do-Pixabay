@@ -1528,7 +1528,17 @@ function buildAssSubtitlesContent(params: {
         : (safeSnapshot?.canonicalUrl || params.endCard.ctaDomainText)
             .replace(/^https?:\/\//i, '')
             .toLocaleUpperCase('pl-PL');
-    const urlFs = cleanCanonicalDisplay.length > 32 ? 32 : cleanCanonicalDisplay.length > 24 ? 38 : 44;
+    const conditionsNotice =
+      ctaMode === 'neutral_cta'
+        ? cleanCanonicalDisplay
+        : `${cleanCanonicalDisplay}\\NWarunki mogą się zmienić — sprawdź szczegóły`;
+    const urlFs = ctaMode === 'neutral_cta'
+      ? cleanCanonicalDisplay.length > 32
+        ? 32
+        : cleanCanonicalDisplay.length > 24
+        ? 38
+        : 44
+      : 28;
 
     events.push(
       `Dialogue: 2,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(494,548)\\fad(140,90)}${kickerLabel}`,
@@ -1553,7 +1563,7 @@ function buildAssSubtitlesContent(params: {
       );
     }
     events.push(
-      `Dialogue: 2,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(494,1274)\\fs${urlFs}\\fad(180,90)}${escapeAssText(cleanCanonicalDisplay)}`,
+      `Dialogue: 2,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(494,1274)\\fs${urlFs}\\fad(180,90)}${escapeAssText(conditionsNotice)}`,
     );
   }
 
