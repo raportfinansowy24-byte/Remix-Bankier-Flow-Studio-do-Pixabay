@@ -247,7 +247,7 @@ const GENERIC_CTA_FILLER_RE =
   /(?<![\p{L}\p{N}])(?:dobrze\s+sprawd[źz]|warto\s+si[ęe]\s+zastanowi[ćc]|pami[ęe]taj\s+o\s+ryzyku|ka[żz]da\s+inwestycja\s+wi[ąa][żz]e\s+si[ęe]|przed\s+podj[ęe]ciem\s+decyzji\s+sprawd[źz])(?![\p{L}\p{N}])/iu;
 
 const CTA_PAYOFF_SIGNAL_RE =
-  /kalkul|porówn|ranking|zestawieni|policz|wylicz|oblicz|przelicz|symulacj|sprawd[źz],?\s+(?:ile|warunk|opłat|rat|zysk|ofert|lokat|kont|kredyt|koszt|prowiz|oprocent|stawk|skład|podat|limit|próg|wynik|w\s+kalkulator|w\s+ranking|list|tabel|swoją|swój|swoje|swoich)|zobacz,?\s+(?:ile|ranking|zestawieni|kalkulator|porówn|warunk|ofert|lokat|stawk)|oszczęd|stracisz|zyskasz|zapłacisz|dopłacisz|zostanie|bez\s+ukrytych|tabela|aktualne\s+warunki|pełne\s+zestawienie/i;
+  /kalkul|porówn|ranking|zestawieni|policz|wylicz|oblicz|przelicz|symulacj|sprawd[źz],?\s+(?:ile|co\s+(?:zyskasz|stracisz|zapłacisz|zrobisz|zostaje|wyjdzie|wybrać)|jak\s+(?:policzyć|obliczyć|uniknąć|wybrać|porównać)|warunk|opłat|rat|zysk|ofert|lokat|kont|kredyt|koszt|prowiz|oprocent|stawk|skład|podat|limit|próg|wynik|szczegół[yw]\s+(?:ofert|rankingu|kalkulatora|warunków)|aktualn[eyaą]\s+(?:ofert|stawk|tabel|warunk)|w\s+kalkulator|w\s+ranking|list|tabel|swoją|swój|swoje|swoich)|zobacz,?\s+(?:ile|co\s+(?:zyskasz|stracisz|zostaje)|ranking|zestawieni|kalkulator|porówn|warunk|ofert|lokat|stawk|szczegół[yw]\s+(?:ofert|rankingu|kalkulatora))|oszczęd|stracisz|zyskasz|zapłacisz|dopłacisz|zostanie|bez\s+ukrytych|tabela|aktualne\s+warunki|pełne\s+zestawienie/i;
 
 const NEUTRAL_CTA_PAYOFF_RE =
   /szczegół|źródł|obserwuj|analiz|komentarz|podsumow|zobacz|sprawd[źz]\s+(?:pełny|cały|szczegóły|w\s+źródle)|bankier\.pl/i;
@@ -602,11 +602,15 @@ export function evaluatePreRenderQa(params: {
   if (retentionQa.hasGenericCtaFiller) {
     errors.push('Wykryto zakazany ogólnik regulaminowy typu „dobrze sprawdź”.');
   }
-  if (params.clips.length > 0 && !retentionQa.ctaHasDomain) {
+  if (params.clips.length > 0 && params.ctaMode !== 'neutral_cta' && !retentionQa.ctaHasDomain) {
     errors.push('Ostatnia scena CTA musi kierować na domenę raport-finansowy24.pl.');
   }
   if (params.clips.length > 0 && !retentionQa.ctaHasPayoff) {
-    errors.push('Ostatnia scena CTA nie zawiera konkretnego payoffu / powodu kliknięcia.');
+    errors.push(
+      params.ctaMode === 'neutral_cta'
+        ? 'Ostatnia scena nie ma wyraźnego domknięcia informacyjnego (np. szczegóły w źródle, pełna analiza).'
+        : 'Ostatnia scena CTA nie zawiera konkretnego payoffu / powodu kliknięcia.',
+    );
   }
 
   const duplicates = findDuplicateVoiceoverSentences(params.clips);

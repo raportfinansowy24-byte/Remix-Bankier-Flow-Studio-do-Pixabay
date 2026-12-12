@@ -2069,8 +2069,13 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     }
 
     if (mapped.length > 0) {
-      const last = mapped[mapped.length - 1];
+      const lastIdx = mapped.length - 1;
+      const last = mapped[lastIdx];
       const ctaCheck = evaluateCtaQuality([last], snapshot.ctaMode);
+      const otherScenesWords = mapped
+        .slice(0, lastIdx)
+        .reduce((sum, clip) => sum + String(clip.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length, 0);
+      const maxLastSceneWords = Math.max(8, 62 - otherScenesWords);
 
       if (!isNeutralCta) {
         const payoffPhrase =
@@ -2089,9 +2094,27 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
             : snapshot.ctaMode === 'category_or_calculator_card'
             ? 'Porównaj warunki'
             : 'Porównaj ranking';
+        const domainSuffix = 'raport-finansowy24.pl';
+
+        const formatBoundedDomainOnScreen = (rawScreen: string, forcePayoff: boolean): string => {
+          const withoutDomain = String(rawScreen || '')
+            .replace(/\s*[·|—-]?\s*raport[- ]finansowy24\.pl.*$/i, '')
+            .trim();
+          const maxBodyWithDomain = 72 - domainSuffix.length - 3; // ' · '.length === 3
+          if (!forcePayoff && withoutDomain && withoutDomain.length <= maxBodyWithDomain) {
+            return `${withoutDomain} · ${domainSuffix}`;
+          }
+          if (forcePayoff && withoutDomain) {
+            const candidate = `${payoffShort} · ${withoutDomain}`;
+            if (candidate.length <= maxBodyWithDomain) {
+              return `${candidate} · ${domainSuffix}`;
+            }
+          }
+          return `${payoffPhrase} · ${domainSuffix}`;
+        };
 
         const needsDomainBridge =
-          matchedOffer && req.offerMode === 'bridge_and_comment' && !ctaCheck.ctaHasDomain;
+          Boolean(matchedOffer) && req.offerMode === 'bridge_and_comment' && !ctaCheck.ctaHasDomain;
         const needsPayoff = !ctaCheck.ctaHasPayoff;
 
         if (needsDomainBridge) {
@@ -2099,50 +2122,61 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
           const currentVoice = String(last.voiceoverPl || '').trim();
           const currentWords = currentVoice.split(/\s+/).filter(Boolean);
           const bridgeWords = compactBridge.split(/\s+/).filter(Boolean);
-          const safeMaxWords = Math.max(
-            bridgeWords.length + 2,
-            Math.round((Number(last.targetDurationSec) || 3.4) * 3.4),
+          const safeMaxWords = Math.min(
+            maxLastSceneWords,
+            Math.max(
+              bridgeWords.length + 2,
+              Math.round((Number(last.targetDurationSec) || 3.4) * 3.4),
+            ),
           );
-          const availableWords = Math.max(2, safeMaxWords - bridgeWords.length);
+          const availableWords = Math.max(0, safeMaxWords - bridgeWords.length);
           const preservedVoice =
-            currentWords.length + bridgeWords.length <= safeMaxWords
+            availableWords === 0
+              ? ''
+              : currentWords.length + bridgeWords.length <= safeMaxWords
               ? currentVoice
               : currentWords.slice(0, availableWords).join(' ');
-          mapped[mapped.length - 1] = {
+          mapped[lastIdx] = {
             ...last,
             voiceoverPl: `${preservedVoice} ${compactBridge}`.trim(),
-            onScreenText: `${payoffPhrase} · raport-finansowy24.pl`,
+            onScreenText: `${payoffPhrase} · ${domainSuffix}`,
           };
         } else if (needsPayoff || !ctaCheck.ctaHasDomain) {
-          const updatedVoice = needsPayoff
+          const replacedVoice = needsPayoff
             ? String(last.voiceoverPl || '').replace(
                 /\b(?:sprawd[źz]\s+(?:to|wi[ęe]cej|szczeg[óo]ły)|zobacz\s+(?:to|wi[ęe]cej|szczeg[óo]ły)|wejd[źz])\b/i,
                 payoffShort,
               )
             : String(last.voiceoverPl || '').trim();
           const hasDomainOnScreen = /raport[- ]finansowy24\.pl/i.test(last.onScreenText || '');
-          let nextOnScreen = String(last.onScreenText || '').trim();
-          if (needsPayoff && hasDomainOnScreen) {
-            nextOnScreen = `${payoffShort} · ${nextOnScreen}`;
-          } else if (needsPayoff && !hasDomainOnScreen) {
-            nextOnScreen = `${payoffPhrase} · raport-finansowy24.pl`;
-          } else if (!hasDomainOnScreen) {
-            nextOnScreen = nextOnScreen
-              ? `${nextOnScreen} · raport-finansowy24.pl`
-              : `${payoffPhrase} · raport-finansowy24.pl`;
-          }
-          mapped[mapped.length - 1] = {
+          const nextOnScreen =
+            needsPayoff || !hasDomainOnScreen
+              ? formatBoundedDomainOnScreen(last.onScreenText || '', needsPayoff)
+              : String(last.onScreenText || '').trim();
+
+          mapped[lastIdx] = {
             ...last,
-            voiceoverPl: updatedVoice,
-            onScreenText: nextOnScreen.slice(0, 72),
+            voiceoverPl: replacedVoice,
+            onScreenText: nextOnScreen,
+          };
+        }
+
+        const postCheck = evaluateCtaQuality([mapped[lastIdx]], snapshot.ctaMode);
+        if (!postCheck.ctaHasPayoff || !postCheck.ctaHasDomain) {
+          mapped[lastIdx] = {
+            ...mapped[lastIdx],
+            onScreenText: `${payoffPhrase} · ${domainSuffix}`,
           };
         }
       } else if (!ctaCheck.ctaHasPayoff) {
-        mapped[mapped.length - 1] = {
+        const cleanExisting = String(last.onScreenText || '').trim();
+        const neutralPayoff = 'Zobacz pełną analizę';
+        mapped[lastIdx] = {
           ...last,
-          onScreenText: last.onScreenText
-            ? `${last.onScreenText} · Zobacz pełną analizę`
-            : 'Zobacz pełną analizę · Bankier.pl',
+          onScreenText:
+            cleanExisting && cleanExisting.length + neutralPayoff.length + 3 <= 72
+              ? `${cleanExisting} · ${neutralPayoff}`
+              : `${neutralPayoff} · Bankier.pl`,
         };
       }
     }
