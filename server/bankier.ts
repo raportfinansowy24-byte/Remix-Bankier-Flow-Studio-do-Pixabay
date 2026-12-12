@@ -200,37 +200,63 @@ function annotateOfferFit(items: NewsItem[]): NewsItem[] {
         ? 'possible'
         : 'informational';
 
-    return {
-      ...item,
-      offerFit: {
-        score,
-        status,
-        ctaMode: snapshot.ctaMode,
-        ...(snapshot.categoryId
-          ? { offerCategory: snapshot.categoryId as NewsItem['offerFit'] extends infer T ? T extends { offerCategory?: infer C } ? C : never : never }
-          : {}),
-        offerTitle: snapshot.displayLabel,
-        ...(snapshot.categoryId ? { categoryId: snapshot.categoryId } : {}),
-        ...(snapshot.calculatorId ? { calculatorId: snapshot.calculatorId } : {}),
-        ...(snapshot.canonicalUrl ? { canonicalUrl: snapshot.canonicalUrl } : {}),
-        displayLabel: snapshot.displayLabel,
-        sourceVersion: snapshot.sourceVersion,
-        reason: snapshot.fitReason,
-      },
+    const offerFit: NonNullable<NewsItem['offerFit']> = {
+      score,
+      status,
+      ctaMode: snapshot.ctaMode,
+      ...(snapshot.categoryId
+        ? {
+            offerCategory: snapshot.categoryId as NonNullable<
+              NewsItem['offerFit']
+            >['offerCategory'],
+          }
+        : {}),
+      offerTitle: snapshot.displayLabel,
+      ...(snapshot.categoryId ? { categoryId: snapshot.categoryId } : {}),
+      ...(snapshot.calculatorId ? { calculatorId: snapshot.calculatorId } : {}),
+      ...(snapshot.canonicalUrl ? { canonicalUrl: snapshot.canonicalUrl } : {}),
+      displayLabel: snapshot.displayLabel,
+      sourceVersion: snapshot.sourceVersion,
+      reason: snapshot.fitReason,
     };
+
+    const updatedItem: NewsItem = {
+      ...item,
+      offerFit,
+    };
+
+    if (item.source !== 'manual') {
+      const scored = scoreNewsCandidate({
+        title: updatedItem.title,
+        summary: updatedItem.summary,
+        facts: updatedItem.articleFacts,
+        publishedAt: updatedItem.publishedAt,
+        offerFit,
+      });
+      updatedItem.hasVerifiedNumbers = scored.hasVerifiedNumbers;
+      updatedItem.topicRelevanceScore = scored.topicRelevanceScore;
+      updatedItem.contentDensityScore = scored.contentDensityScore;
+      updatedItem.finalNewsScore = scored.finalNewsScore;
+    }
+
+    return updatedItem;
   });
 }
 
-function softlyRankByOfferFit(items: NewsItem[]): NewsItem[] {
+function rankByFinalNewsScore(items: NewsItem[]): NewsItem[] {
   return [...items].sort((a, b) => {
-    const aBonus = Math.min(10, Math.round((a.offerFit?.score ?? 0) / 10));
-    const bBonus = Math.min(10, Math.round((b.offerFit?.score ?? 0) / 10));
-    return (b.viralScore ?? 0) + bBonus - ((a.viralScore ?? 0) + aBonus);
+    const scoreDiff = (b.finalNewsScore ?? 0) - (a.finalNewsScore ?? 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const viralDiff = (b.viralScore ?? 0) - (a.viralScore ?? 0);
+    if (viralDiff !== 0) return viralDiff;
+    const aTime = new Date(a.publishedAt).getTime() || 0;
+    const bTime = new Date(b.publishedAt).getTime() || 0;
+    return bTime - aTime;
   });
 }
 
 export function rankNewsByOfferFit(items: NewsItem[]): NewsItem[] {
-  return softlyRankByOfferFit(annotateOfferFit(items));
+  return rankByFinalNewsScore(annotateOfferFit(items));
 }
 
 const xmlParser = new XMLParser({
@@ -269,34 +295,309 @@ function cleanPublisherTitle(rawTitle: string): string {
     .trim();
 }
 
+export interface NewsGateEvaluation {
+  accepted: boolean;
+  rejectionReason?: string;
+  matchedAnchors: string[];
+  hasControlledException: boolean;
+  hasVerifiedNumbers: boolean;
+  topicRelevanceScore: number;
+  contentDensityScore: number;
+  freshnessBonus: number;
+  calculatorOrCategoryFitBonus: number;
+  finalNewsScore: number;
+}
+
+const HARD_CORPORATE_ESPI_PATTERNS: RegExp[] = [
+  /\b(?:rejestracj[aeię]|zmian[ay])\s+(?:przez\s+sąd\s+)?zmiany?\s+statutu/i,
+  /\bstatutu?\s+emitenta\b/i,
+  /\bodmowi[ea]\s+takiej\s+rejestracji\b/i,
+  /\bwykaz\s+akcjonariuszy\b/i,
+  /\b(?:nabycie|zbycie)\s+(?:znacznego\s+pakietu\s+)?akcji\b/i,
+  /\bw\s+trybie\s+art\.?\s*69\b/i,
+  /\btransakcj[ae]\s+osób\s+pełniących\s+obowiązki\s+zarządcze\b/i,
+  /\b(?:zwołanie|porządek\s+obrad|przerwa\s+w\s+obradach|projekty\s+uchwał)\s+(?:na\s+)?(?:nadzwyczajnego\s+)?walnego\s+zgromadzenia\b/i,
+  /\b(?:rezygnacj[ai]|powołani[eu]|odwołani[eu])\s+członka\s+(?:rady\s+nadzorczej|zarządu)\b/i,
+  /\bzmiany\s+w\s+składzie\s+(?:rady\s+nadzorczej|zarządu)\b/i,
+  /\b(?:terminy\s+przekazywania\s+raportów|korekta\s+raportu|skonsolidowany\s+raport\s+(?:kwartalny|roczny|półroczny))\b/i,
+  /\b(?:wybór\s+firmy\s+audytorskiej|biegły(?:m)?\s+rewident(?:em|a)?)\b/i,
+  /\b(?:emisja|przydział|dopuszczenie|wycofanie)\s+akcji\s+serii\b/i,
+  /\bwniosek\s+o\s+zawieszenie\s+obrotu\b/i,
+  /\bkomunikat\s+(?:espi|ebi)\b/i,
+  /\braport\s+bieżący\s+nr\b/i,
+  /\b(?:elektrycznych\s+zespołów\s+trakcyjnych|wybór\s+oferty\s+najkorzystniejszej|zawarcie\s+istotnej\s+umowy\s+dostaw|umow[ęay]\s+na\s+dostawę\s+taboru)\b/i,
+  /\bzmienił[ao]?\s+statut\b/i,
+  /\bskład\s+rady\s+nadzorczej\b/i,
+];
+
+const CONSUMER_TAX_LAW_ACCOUNT_ANCHOR_RE =
+  /(?:\bpodatek\s+belki\b|\bpodatek\s+od\s+(?:zysków\s+kapitałowych|kryptowalut|giełdy|inwestycji)\b|\brozliczeni[eu]\s+(?:kryptowalut|inwestycji|pit)\b|\bpit-?38\b|\bpit\b|\bzasady\s+rozliczenia\s+inwestycji\b|\bike\b|\bikze\b|\boipe\b|\bppk\b|\bkonto\s+(?:maklerskie|bankowe|osobiste|oszczędnościowe)\b|\bpłatnoś[ćc]\w*\s+klient\w*|\bpraw[aą]?\s+konsument\w*|\buokik\b|\bzmian[ay]\s+praw[ao]\s+dla\s+(?:konsument|inwestor|oszczędzaj))/i;
+
+const MARKET_PRICE_HEADLINE_RE =
+  /(?:\b(?:bitcoin|btc|ethereum|eth|altcoin\w*|solana|dogecoin|kryptowalut\w*)\s+(?:spadł|spada|rośnie|wzrósł|drożeje|tanieje|osiągnął|przebił|runął)|\b(?:kurs|cena|notowania)\s+(?:bitcoina|bitcoin|ethereum|kryptowalut|akcji|wig\d*)\b|\b(?:wig|wig20|mwig40|swig80|gpw|s&p\s*500|nasdaq|dax|indeks\w*)\s+(?:zakończył|wzrósł|spadł|na\s+plusie|na\s+minusie|sesj[ęa])|\bakcj[aei]\s+(?:spółk\w*|[a-ząćęłńóśźż0-9]+\s+)?(?:rosną|spadają|drożeją|tanieją|po\s+publikacji\s+wyników)|\betf\s+wypłacił\s+dywidend|\bdzień\s+dywidendy|\bdywidend[aeyę]\s+(?:spółk|akcjonariusz))/i;
+
+const PURE_STOCK_OR_CRYPTO_SIGNAL_RE =
+  /(?:\bbitcoin\w*\b|\bcoin\b|\bethereum\b|\bkryptowalut\w*\b|\baltcoin\w*\b|\bblockchain\w*\b|\bwig(?:20|30)?\b|\bmwig40\b|\bswig80\b|\bgpw\b|\bs&p\s*500\b|\bnasdaq\b|\bdax\b|\bakcj[aei]\s+spółk\w*|\bkurs\s+akcji\b|\bnotowani[ae]\s+(?:akcji|giełdow)|\bsesj[aę]\s+(?:na\s+)?giełd|\betf\w*\b|\bdywidend\w*\b|\brekomendacj[ae]\s+(?:kupuj|sprzedaj)\b|\bwynik(?:i|ów)\s+(?:kwartaln|finansow\w*\s+spółk))/i;
+
+function normalizeGateTexts(title: string, summary = '', facts: string[] = []) {
+  const cleanTitle = decodeHtmlEntities(title || '');
+  const cleanSummary = isPlaceholderSummaryText(summary) ? '' : decodeHtmlEntities(summary || '');
+  const cleanFacts = facts.map((f) => decodeHtmlEntities(f)).filter(Boolean);
+  const titleLower = cleanTitle.toLowerCase();
+  const summaryLower = cleanSummary.toLowerCase();
+  const combined = `${cleanTitle} ${cleanSummary} ${cleanFacts.join(' ')}`.trim();
+  const combinedLower = combined.toLowerCase();
+  return { cleanTitle, cleanSummary, cleanFacts, titleLower, summaryLower, combined, combinedLower };
+}
+
+function isCorporateBankAnnouncementWithoutCustomerImpact(
+  titleLower: string,
+  combinedLower: string,
+): boolean {
+  const mentionsBankOrg =
+    /\b(?:bank\w*|pko|pekao|santander|mbank|ing|millennium|alior|bnp|velobank|citi)\b/i.test(
+      titleLower,
+    );
+  if (!mentionsBankOrg) return false;
+
+  const isCorporateGovernanceOrEarnings =
+    /\b(?:zysk\s+netto|wyniki\s+(?:kwartalne|finansowe)|prezes\s+(?:banku|zarządu)|rada\s+nadzorcza|zmiany\s+w\s+zarządzie|nowy\s+członek\s+zarządu|akcjonariusz|dywidend|emisja\s+obligacji\s+własnych|przenosi\s+centralę|sponsoring|raport\s+esg)\b/i.test(
+      combinedLower,
+    );
+
+  const hasDirectCustomerImpact =
+    /\b(?:klient\w*|konsument\w*|kont(?:o|a|ach)|lokat\w*|kredyt\w*|rat(?:a|y|ę)|opłat(?:a|y|ę)|prowizj\w*|blik|kart(?:a|y|ę)\s+(?:płatnicz|kredytow|debetow)|oprocentowan\w*|rrso|zwrot|uokik)\b/i.test(
+      combinedLower,
+    );
+
+  return isCorporateGovernanceOrEarnings && !hasDirectCustomerImpact;
+}
+
+function checkControlledStockOrCryptoException(
+  titleLower: string,
+  combinedLower: string,
+): { isStockOrCrypto: boolean; allowedByException: boolean } {
+  const isStockOrCrypto = PURE_STOCK_OR_CRYPTO_SIGNAL_RE.test(combinedLower);
+  if (!isStockOrCrypto) {
+    return { isStockOrCrypto: false, allowedByException: true };
+  }
+
+  // Jeśli sam nagłówek jest komunikatem rynkowym/notowaniem/dywidendą, samo słowo "podatek" w tle nie robi z tego wyjątku.
+  if (MARKET_PRICE_HEADLINE_RE.test(titleLower)) {
+    const titleHasDirectTaxOrLawRule =
+      /(?:\bpodatek\s+belki\b|\bpit-?38\b|\brozliczeni[eu]\s+(?:podatk|kryptowalut|inwestycji)\b|\bzmian[ay]\s+w\s+podatk|\bkonto\s+maklersk|\bpraw[aą]?\s+konsument)/i.test(
+        titleLower,
+      );
+    return {
+      isStockOrCrypto: true,
+      allowedByException: titleHasDirectTaxOrLawRule,
+    };
+  }
+
+  const hasConsumerException = CONSUMER_TAX_LAW_ACCOUNT_ANCHOR_RE.test(combinedLower);
+  const titleIsPureCompanyResults =
+    /\b(?:spółk[aie]|wynik(?:i|ów)|dywidend|sesj[aę]|wig|etf|bitcoin|kryptowalut)\b/i.test(
+      titleLower,
+    ) && !CONSUMER_TAX_LAW_ACCOUNT_ANCHOR_RE.test(titleLower);
+
+  return {
+    isStockOrCrypto: true,
+    allowedByException: hasConsumerException && !titleIsPureCompanyResults,
+  };
+}
+
+function extractQualifiedFinancialAnchors(combinedLower: string): {
+  anchors: string[];
+  hasStrongDirectAnchor: boolean;
+  hasWeakContextualAnchor: boolean;
+} {
+  const anchors: string[] = [];
+  let hasStrongDirectAnchor = false;
+  let hasWeakContextualAnchor = false;
+
+  // 1. Bankowość i płatności
+  if (
+    /\b(?:kont(?:o|a|em|u|ach|om|ami)?\s+(?:bankow|osobist|firmow|oszczędnościow|mieszkaniow|maklersk)\w*|ror\b|rachunk(?:u|i|ów|iem|om)?\s+(?:bankow|osobist|firmow|oszczędnościow)\w*|(?:opłat\w*|prowizj\w*|oprocentowan\w*)\s+(?:za\s+|prowadzenia\s+|na\s+)?kont(?:o|a|em|ach)\b)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('konto_bankowe');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:kart(?:a|y|ę|ą|ach|om)?\s+(?:kredytow|debetow|płatnicz|bankow|wielowalutow)\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('karta_bankowa');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:blik\w*|przelew(?:y|ów|em|ie|om)?|płatności\s+odroczon\w*|bnpl|płatnoś[ćc]\w*\s+(?:bankow|kartą|blikiem|mobiln|bezgotówkow)\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('platnosci_blik');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:bank(?:u|i|ów|iem|om|owi|ach)?|bankowoś[ćc]\w*)(?![a-ząćęłńóśźż0-9])/i.test(combinedLower) &&
+    /\b(?:klient\w*|konsument\w*|kont\w*|lokat\w*|kredyt\w*|rat\w*|opłat\w*|prowizj\w*|oprocentowan\w*|kart\w*|przelew\w*|blik|rrso|aplikacj\w*\s+mobiln|oszustw\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('bank_dla_klienta');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:opłat(?:a|y|ę|ą|ach|om)?|prowizj(?:a|e|i|ę|ą|ach|om)?)\b/i.test(combinedLower) &&
+    /\b(?:bank\w*|kont\w*|kart(?:a|y|ą)\s+(?:bankow|płatnicz|kredytow|debetow)|przelew\w*|kredyt\w*|pożycz\w*|lokat\w*|blik|bankomat\w*|klient\w*|konsument\w*|usług\w*\s+finansow)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('oplaty_bankowe');
+    hasStrongDirectAnchor = true;
+  }
+
+  // 2. Kredyty i finansowanie
+  if (
+    /\b(?:kredyt\w*|hipotek\w*|pożyczk\w*|chwilówk\w*|firm[aeyę]\s+pożyczkow\w*|konsolidacj\w*|refinansow\w*|rrso|wibor\w*|wiron\w*|polstr)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('kredyt_finansowanie');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:rata|raty|ratę|ratą|racie|ratami)\b/i.test(combinedLower) &&
+    /\b(?:kredyt\w*|pożycz\w*|hipote\w*|leasing\w*|stóp|stop\w*|wibor\w*|nbp|rpp|bank\w*|miesięczn\w*|wysokoś\w*|spłat\w*|oprocentowan\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('rata_kredytu');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:bik|leasing\w*)\b/i.test(combinedLower) &&
+    /\b(?:kredyt\w*|pożycz\w*|rata|raty|scoring|raport|historia|oprocentowan\w*|koszt\w*|opłat\w*|umow\w*|klient\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('bik_leasing');
+    hasStrongDirectAnchor = true;
+  }
+
+  // 3. Oszczędzanie i inwestowanie konsumenckie
+  if (
+    /\b(?:lokat(?:a|y|ę|ą|ach|om|ami)?|depozyt(?:y|u|ów|em|ach)?|oszczędzan\w*|oszczędnoś[ćc]\w*|oprocentowan\w*|odsetk(?:i|ów|om|ami)?|kapitalizacj\w*)(?![a-ząćęłńóśźż0-9])/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('lokata_oszczednosci');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:obligacj\w*\s+(?:skarbow|oszczędnościow|detaliczn|rodzinn|emerytaln)\w*|ike\b|ikze\b|oipe\b|ppk\b)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('oszczedzanie_dlugoterminowe');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:nbp|rpp|rada\s+polityki\s+pieniężnej|stopy\s+procentow\w*|stop[ay]\s+procentow\w*|inflacj\w*)\b/i.test(
+      combinedLower,
+    ) &&
+    /\b(?:kredyt\w*|rat(?:a|y|ę|ami)?|lokat\w*|oszczęd\w*|oprocentowan\w*|budżet\w*|portfel\w*\s+(?:domow|polak|rodzin)|koszt\w*\s+(?:życia|kredytu|rat)|wynagrodz\w*|pensj\w*|emeryt\w*|depozyt\w*|obligacj\w*|hipote\w*|bank\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('stopy_inflacja_budzet');
+    hasStrongDirectAnchor = true;
+  }
+
+  // 4. Ubezpieczenia
+  if (
+    /\b(?:ubezpiecz\w*|polis(?:a|y|ę|ą|ach|om)?|odszkodowan\w*)\b/i.test(combinedLower) ||
+    (/\b(?:oc|ac|nnw)\b/i.test(combinedLower) &&
+      /\b(?:ubezpiecz\w*|polis\w*|składk\w*|ufg|odszkodowan\w*|komunikacyjn\w*)\b/i.test(
+        combinedLower,
+      ))
+  ) {
+    anchors.push('ubezpieczenia');
+    hasStrongDirectAnchor = true;
+  }
+
+  // 5. Podatki, ZUS i prawo konsumenckie
+  if (
+    /\b(?:podatek\w*|podatk\w*|pit(?:-\d+)?|cit\b|vat\b|ksef\b|podatek\s+belki|skarbówk\w*|urząd\s+skarbowy|kwot[aey]\s+woln[aey]|ulg[aąi]\s+podatkow)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('podatki');
+    hasStrongDirectAnchor = true;
+  }
+  if (/\b(?:zus|składk\w*\s+(?:zus|zdrowotn|emerytaln|społeczn|przedsiębiorc))\b/i.test(combinedLower)) {
+    anchors.push('zus_skladki');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /(?<![a-ząćęłńóśźż0-9])(?:emerytur\w*|świadczen\w*|rent(?:a|y|ę|ą)?)(?![a-ząćęłńóśźż0-9])/i.test(combinedLower) &&
+    (/\b(?:waloryzacj\w*|zus|składk\w*|podwyżk\w*|dodatk\w*|trzynast\w*|czternast\w*|zmian[ay]\s+praw|ustaw\w*|kwot[aey])\b/i.test(
+      combinedLower,
+    ) ||
+      /\d+(?:[.,]\d+)?\s*(?:%|zł|pln|proc)/i.test(combinedLower))
+  ) {
+    anchors.push('emerytury_swiadczenia');
+    hasStrongDirectAnchor = true;
+  }
+  if (
+    /\b(?:uokik|praw[aą]?\s+konsument\w*|reklamacj\w*|zwrot\s+(?:pieniędzy|środków|prowizji|opłat)|sankcj[aei]\s+kredytu|oszustw\w*|wyłudzen\w*)\b/i.test(
+      combinedLower,
+    ) &&
+    /\b(?:bank\w*|płatnoś\w*|blik|przelew\w*|pożycz\w*|kredyt\w*|polis\w*|ubezpiecz\w*|lokat\w*|kont\w*|kart\w*|opłat\w*|prowizj\w*|kar[aey]|konsument\w*)\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('prawo_konsumenckie');
+    hasStrongDirectAnchor = true;
+  }
+
+  // 6. Waluty wyłącznie z kursem/kosztem wymiany lub portfelem użytkownika
+  if (
+    /\b(?:kurs\s+(?:euro|dolara|franka|złotego|walut)|kantor\w*|spread\w*|przewalutowan\w*|koszt\s+wymiany\s+walut|kredyt\w*\s+(?:walutow|frankow)|rata\s+w\s+(?:euro|chf|frankach))\b/i.test(
+      combinedLower,
+    )
+  ) {
+    anchors.push('waluty_kurs_koszt');
+    hasWeakContextualAnchor = true;
+  }
+
+  // 7. Słabe tematy konsumenckie (mieszkania, ceny prądu/gazu/paliw, budżet domowy) WYŁĄCZNIE z kotwicą budżetowo-produktowo-podatkową
+  const weakConsumerSignal =
+    /\b(?:ceny\s+(?:mieszkań|prądu|energii|gazu|paliw|żywności)|nieruchomoś\w*|mieszkan\w*|rachunk(?:i|ów)\s+za\s+(?:prąd|energię|gaz|ciepło)|budżet\w*\s+domow\w*|portfel\w*\s+(?:finansow|domow|budżetow|inwestycyj|polaków))\b/i.test(
+      combinedLower,
+    );
+  const weakWalletSupport =
+    /\b(?:kredyt\w*|rat(?:a|y|ę|ami)?|hipote\w*|dopłat\w*|podatek\w*|pit|vat|ulga|bon\s+energetyczny|tarcza|limit\w*|opłat\w*\s+(?:za|stał)|koszt\w*\s+(?:gospodarstwa|utrzymania|finansow)|oszczędnoś\w*|oprocentowan\w*)\b/i.test(
+      combinedLower,
+    );
+  if (weakConsumerSignal && weakWalletSupport) {
+    anchors.push('budzet_domowy_konsumencki');
+    hasWeakContextualAnchor = true;
+  }
+
+  return { anchors, hasStrongDirectAnchor, hasWeakContextualAnchor };
+}
+
 export function isCorporateFilingOrIrrelevantNoise(
   title: string,
   summary = '',
 ): boolean {
-  const combined = `${title} ${summary}`.toLowerCase();
+  const { titleLower, combinedLower } = normalizeGateTexts(title, summary);
+  if (!titleLower) return true;
 
-  // Twarda blokada komunikatów korporacyjnych ESPI/EBI, KRS, WZA, akcjonariatu i przetargów giełdowych
-  const corporateEsbiPatterns: RegExp[] = [
-    /\b(?:rejestracj[aeię]|zmian[ay])\s+(?:przez\s+sąd\s+)?zmiany?\s+statutu/i,
-    /\bstatutu?\s+emitenta\b/i,
-    /\bodmowi[ea]\s+takiej\s+rejestracji\b/i,
-    /\bwykaz\s+akcjonariuszy\b/i,
-    /\b(?:nabycie|zbycie)\s+(?:znacznego\s+pakietu\s+)?akcji\b/i,
-    /\bw\s+trybie\s+art\.?\s*69\b/i,
-    /\btransakcj[ae]\s+osób\s+pełniących\s+obowiązki\s+zarządcze\b/i,
-    /\b(?:zwołanie|porządek\s+obrad|przerwa\s+w\s+obradach|projekty\s+uchwał)\s+(?:na\s+)?(?:nadzwyczajnego\s+)?walnego\s+zgromadzenia\b/i,
-    /\b(?:rezygnacj[ai]|powołani[eu]|odwołani[eu])\s+członka\s+(?:rady\s+nadzorczej|zarządu)\b/i,
-    /\bzmiany\s+w\s+składzie\s+(?:rady\s+nadzorczej|zarządu)\b/i,
-    /\b(?:terminy\s+przekazywania\s+raportów|korekta\s+raportu|skonsolidowany\s+raport\s+(?:kwartalny|roczny|półroczny))\b/i,
-    /\b(?:wybór\s+firmy\s+audytorskiej|biegły(?:m)?\s+rewident(?:em|a)?)\b/i,
-    /\b(?:emisja|przydział|dopuszczenie|wycofanie)\s+akcji\s+serii\b/i,
-    /\bwniosek\s+o\s+zawieszenie\s+obrotu\b/i,
-    /\bkomunikat\s+(?:espi|ebi)\b/i,
-    /\braport\s+bieżący\s+nr\b/i,
-    /\b(?:elektrycznych\s+zespołów\s+trakcyjnych|wybór\s+oferty\s+najkorzystniejszej|zawarcie\s+istotnej\s+umowy\s+dostaw)\b/i,
-  ];
-
-  if (corporateEsbiPatterns.some((rx) => rx.test(combined))) {
+  if (HARD_CORPORATE_ESPI_PATTERNS.some((rx) => rx.test(combinedLower))) {
     return true;
   }
 
@@ -305,58 +606,329 @@ export function isCorporateFilingOrIrrelevantNoise(
     return true;
   }
 
-  // Czysta polityka / sport / rozrywka bez przełożenia na finanse domowe, podatki, ZUS lub oferty
+  if (isCorporateBankAnnouncementWithoutCustomerImpact(titleLower, combinedLower)) {
+    return true;
+  }
+
+  const stockCryptoCheck = checkControlledStockOrCryptoException(titleLower, combinedLower);
+  if (stockCryptoCheck.isStockOrCrypto && !stockCryptoCheck.allowedByException) {
+    return true;
+  }
+
+  // Czysta polityka / sport / rozrywka / sensacje kryminalne i obyczajowe bez przełożenia na finanse domowe, podatki, ZUS lub produkty
   const nonWalletNoise =
-    /\b(partia\s+polityczna|kampania\s+wyborcza|sondaż\s+partyjny|sejmik|mecze?\s+piłki|liga\s+mistrzów|eurowizja|celebryt|festiwal\s+filmowy)\b/i.test(
-      combined,
-    );
-  const hasFinancialAnchor =
-    /(kredyt|rata|hipote|pożycz|lokat|konto|karta|ubezpiecz|polisa|oc\b|ac\b|podatek|zus|pit|cit|vat|inflac|nbp|stopy|oprocentow|rrso|bank|pieniądz|budżet|rachunek|emeryt|bik|leasing|oszczęd|portfel|złot|ceny|opłat|prowizj)/i.test(
-      combined,
+    /\b(partia\s+polityczna|kampania\s+wyborcza|sondaż\s+partyjny|sejmik|mecze?\s+piłki|liga\s+mistrzów|eurowizja|celebryt|festiwal\s+filmowy|policja\s+przeprowadziła\s+akcj|akcja\s+(?:policji|strażaków|ratunkowa|społeczna)|pod\s+śmietnikiem|znalezion\w*\s+gotówk|wypadek\s+drogowy|pożar\s+hali)\b/i.test(
+      combinedLower,
     );
 
-  if (nonWalletNoise && !hasFinancialAnchor) {
-    return true;
+  if (nonWalletNoise) {
+    const anchors = extractQualifiedFinancialAnchors(combinedLower);
+    if (!anchors.hasStrongDirectAnchor) {
+      return true;
+    }
   }
 
   return false;
 }
 
 export function hasCatalogOrWalletRelevance(title: string, summary = ''): boolean {
-  const combined = `${title} ${summary}`.toLowerCase();
+  const { combinedLower } = normalizeGateTexts(title, summary);
+  if (!combinedLower) return false;
+  const { hasStrongDirectAnchor, hasWeakContextualAnchor } =
+    extractQualifiedFinancialAnchors(combinedLower);
+  return hasStrongDirectAnchor || hasWeakContextualAnchor;
+}
 
-  // Sito musi mieć konkretny temat finansowy. Ogólne słowa typu „ceny”, „firma”,
-  // „opłaty”, „paliwo” lub „podróż” nie wystarczają, bo przepuszczały dużo newsów
-  // bez zastosowania dla kredytu, konta, pożyczki, oszczędzania lub kalkulatora.
-  const coreFinancialTopic =
-    /(?:\bkont\w*\b|\bror\b|\bbank\w*\b|\bkart\w*\b|\bblik\b|\bprzelew\w*\b|\bkredyt\w*\b|\brat\w*\b|\bhipotek\w*\b|\bpożycz\w*\b|\bchwilówk\w*\b|\bkonsolidac\w*\b|\brefinans\w*\b|\brrso\b|\bbik\b|\bdepozyt\w*\b|\blok\w*\b|\boszczęd\w*\b|\boprocent\w*\b|\bobligac\w*\b|\bike\b|\bikze\b|\boipe\b|\bppk\b|\bubezpiecz\w*\b|\bpolis\w*\b|\boc\b|\bac\b|\bnnw\b|\bskładk\w*\b|\bodszkodow\w*\b|\bufg\b|\bzus\b|\bpit\b|\bcit\b|\bvat\b|\bksef\b|\bpodatek\w*\b|\binflac\w*\b|\bnbp\b|\brpp\b|\bstop\w*\s+procent\w*\b|\bwibor\b|\bwiron\b|\bpolstr\b|\bwalut\w*\b|\beuro\b|\bdolar\w*\b|\bfrank\w*\b|\bchf\b|\bkrypto\w*\b|\bbitcoin\b|\bgiełd\w*\b|\bakcj\w*\b|\betf\b|\bdywidend\w*\b)/i.test(
+function estimateNumberSignals(combined: string, facts: string[]) {
+  const matches = [
+    ...combined.matchAll(
+      /\d+(?:[.,]\d+)?\s*(?:%|proc\.?|p\.p\.|(?:zł|pln|tys\.?|mln|mld|euro|eur|usd|lat|lata|mies\.?)(?=\s|$|[.,;:!?)]))/gi,
+    ),
+  ];
+  const uniqueTokens = new Set(matches.map((m) => m[0].toLowerCase().replace(/\s+/g, '')));
+  const hasAnyNumberWithUnit = uniqueTokens.size >= 1 || facts.length >= 1;
+  const hasMultipleNumbersOrDate =
+    uniqueTokens.size >= 2 ||
+    facts.length >= 2 ||
+    /\b(?:od\s+\d{1,2}\s+(?:stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|września|października|listopada|grudnia)|od\s+202\d\s+r\.?|od\s+nowego\s+roku|wchodzi\s+w\s+życie)\b/i.test(
       combined,
     );
+  return {
+    hasAnyNumberWithUnit,
+    hasMultipleNumbersOrDate,
+    uniqueNumbersCount: uniqueTokens.size,
+  };
+}
 
-  if (coreFinancialTopic) return true;
+export function scoreNewsCandidate(params: {
+  title: string;
+  summary?: string;
+  facts?: string[];
+  publishedAt?: string;
+  offerFit?: NewsItem['offerFit'];
+}): NewsGateEvaluation {
+  const { cleanTitle, cleanSummary, cleanFacts, titleLower, combined, combinedLower } =
+    normalizeGateTexts(params.title, params.summary, params.facts);
 
-  // Słabsze sygnały są akceptowane wyłącznie razem z kotwicą finansową.
-  const weakConsumerTopic =
-    /(?:\bceny\b|\bdrożyzn\w*\b|\bopłat\w*\b|\brachunk\w*\b|\bprąd\b|\bgaz\b|\bpaliw\w*\b|\babonament\w*\b|\bmieszkan\w*\b|\bnieruchomo\w*\b|\bdeweloper\w*\b|\bfirm\w*\b|\bjdg\b|\bprzedsiębiorc\w*\b|\bemeryt\w*\b|\brent\w*\b|\bwynagrodzen\w*\b|\bpensj\w*\b|\bportfel\w*\b|\boszust\w*\b|\bwyłudzen\w*\b|\bkradzież\w*\b|\buokik\b)/i.test(
-      combined,
+  if (isCorporateFilingOrIrrelevantNoise(cleanTitle, cleanSummary)) {
+    return {
+      accepted: false,
+      rejectionReason: 'Odrzucono jako komunikat ESPI/EBI, giełda/krypto lub szum pozafinansowy.',
+      matchedAnchors: [],
+      hasControlledException: false,
+      hasVerifiedNumbers: false,
+      topicRelevanceScore: 1,
+      contentDensityScore: -3,
+      freshnessBonus: 0,
+      calculatorOrCategoryFitBonus: 0,
+      finalNewsScore: 0,
+    };
+  }
+
+  const anchorResult = extractQualifiedFinancialAnchors(combinedLower);
+  if (!anchorResult.hasStrongDirectAnchor && !anchorResult.hasWeakContextualAnchor) {
+    return {
+      accepted: false,
+      rejectionReason: 'Brak jednoznacznej kotwicy finansowej, podatkowej, ZUS lub konsumenckiej.',
+      matchedAnchors: [],
+      hasControlledException: false,
+      hasVerifiedNumbers: false,
+      topicRelevanceScore: 2,
+      contentDensityScore: -2,
+      freshnessBonus: 0,
+      calculatorOrCategoryFitBonus: 0,
+      finalNewsScore: 0,
+    };
+  }
+
+  const stockCryptoCheck = checkControlledStockOrCryptoException(titleLower, combinedLower);
+  const numberSignals = estimateNumberSignals(combined, cleanFacts);
+  const hasRealLead = Boolean(cleanSummary && cleanSummary.length >= 36);
+  const hasClearWalletImpact =
+    /\b(?:budżet\w*|rat(?:a|y|ę)|podatek\w*|składk\w*|oszczędnoś\w*|koszt\w*|opłat\w*|prowizj\w*|kar[aey]|zwrot\w*|zysk\w*|strac\w*|oprocentowan\w*|dochod\w*|emerytur\w*)\b/i.test(
+      combinedLower,
     );
-  const supportingFinancialAnchor =
-    /(?:\bbank\w*\b|\bkonto\w*\b|\bkredyt\w*\b|\bpożycz\w*\b|\brat\w*\b|\bkart\w*\b|\bprzelew\w*\b|\boprocent\w*\b|\bskładk\w*\b|\bzus\b|\bpit\b|\bvat\b|\bpodatek\w*\b|\bubezpiecz\w*\b|\binflac\w*\b|\bnbp\b|\bstop\w*\b|\bwalut\w*\b)/i.test(
-      combined,
-    );
 
-  return weakConsumerTopic && supportingFinancialAnchor;
+  // topicRelevanceScore (0..10)
+  let topicRelevanceScore = anchorResult.hasStrongDirectAnchor ? 6 : 4;
+  if (
+    anchorResult.anchors.some((a) =>
+      [
+        'konto_bankowe',
+        'karta_bankowa',
+        'kredyt_finansowanie',
+        'rata_kredytu',
+        'lokata_oszczednosci',
+        'ubezpieczenia',
+        'podatki',
+        'zus_skladki',
+        'prawo_konsumenckie',
+      ].includes(a),
+    )
+  ) {
+    topicRelevanceScore += 2;
+  }
+  if (hasClearWalletImpact) topicRelevanceScore += 1;
+  if (numberSignals.hasAnyNumberWithUnit) topicRelevanceScore += 1;
+  topicRelevanceScore = Math.min(10, Math.max(3, topicRelevanceScore));
+
+  // contentDensityScore (zgodne z wagami w specyfikacji)
+  let contentDensityScore = 0;
+  if (hasRealLead) {
+    contentDensityScore += 3;
+  } else {
+    contentDensityScore -= 2;
+  }
+
+  if (numberSignals.hasAnyNumberWithUnit) {
+    contentDensityScore += 3;
+  } else if (
+    /\b(?:kredyt|rat|lokat|oprocentow|podatek|pit|zus|składk|opłat|prowizj|ubezpiecz|oc\b|stopy|kar[aey])\b/i.test(
+      combinedLower,
+    )
+  ) {
+    contentDensityScore -= 2;
+  }
+
+  if (numberSignals.hasMultipleNumbersOrDate) {
+    contentDensityScore += 2;
+  }
+
+  if (hasClearWalletImpact) {
+    contentDensityScore += 2;
+  }
+
+  const resolvedOfferFit =
+    params.offerFit ??
+    (() => {
+      const catalog = getSyncCachedUnifiedCatalog();
+      const { snapshot } = resolveOfferDecisionSyncFromCatalog({
+        catalog,
+        articleTitle: cleanTitle,
+        articleSummary: cleanSummary,
+      });
+      return {
+        score: snapshot.fitScore,
+        status:
+          snapshot.ctaMode === 'product_card'
+            ? ('strong' as const)
+            : snapshot.ctaMode === 'category_or_calculator_card'
+            ? ('possible' as const)
+            : ('informational' as const),
+        ctaMode: snapshot.ctaMode,
+        calculatorId: snapshot.calculatorId,
+        categoryId: snapshot.categoryId,
+        reason: snapshot.fitReason,
+      };
+    })();
+
+  const hasCalcOrCategoryFit =
+    resolvedOfferFit.ctaMode === 'category_or_calculator_card' ||
+    resolvedOfferFit.ctaMode === 'product_card' ||
+    Boolean(resolvedOfferFit.calculatorId) ||
+    Boolean(resolvedOfferFit.categoryId);
+
+  if (hasCalcOrCategoryFit) {
+    contentDensityScore += 1;
+  }
+
+  const hasPromotionalFluff =
+    /\b(?:sprawdź\s+naszą\s+ofertę|promocja\s+dla\s+każdego|najlepsza\s+okazja|kliknij\s+tutaj|dowiedz\s+się\s+więcej)\b/i.test(
+      combinedLower,
+    ) && !numberSignals.hasAnyNumberWithUnit;
+  if (hasPromotionalFluff) {
+    contentDensityScore -= 3;
+  }
+
+  // freshnessBonus (0..6)
+  const publishedMs = params.publishedAt ? new Date(params.publishedAt).getTime() : NaN;
+  let freshnessBonus = 0;
+  if (Number.isFinite(publishedMs)) {
+    const ageHours = Math.max(0, (Date.now() - publishedMs) / 3_600_000);
+    if (ageHours < 12) freshnessBonus = 6;
+    else if (ageHours < 36) freshnessBonus = 4;
+    else if (ageHours < 72) freshnessBonus = 2;
+  }
+
+  // calculatorOrCategoryFitBonus (0..6) — brak produktu afiliacyjnego NIE obniża wyniku
+  let calculatorOrCategoryFitBonus = 0;
+  if (resolvedOfferFit.ctaMode === 'category_or_calculator_card') {
+    calculatorOrCategoryFitBonus = resolvedOfferFit.calculatorId ? 6 : 4;
+  } else if (resolvedOfferFit.ctaMode === 'product_card') {
+    calculatorOrCategoryFitBonus = 5;
+  }
+
+  const finalNewsScore =
+    topicRelevanceScore * 6 +
+    contentDensityScore * 4 +
+    freshnessBonus +
+    calculatorOrCategoryFitBonus;
+
+  return {
+    accepted: true,
+    matchedAnchors: anchorResult.anchors,
+    hasControlledException: stockCryptoCheck.isStockOrCrypto && stockCryptoCheck.allowedByException,
+    hasVerifiedNumbers: numberSignals.hasAnyNumberWithUnit,
+    topicRelevanceScore,
+    contentDensityScore,
+    freshnessBonus,
+    calculatorOrCategoryFitBonus,
+    finalNewsScore,
+  };
+}
+
+export function evaluateNewsGate(
+  title: string,
+  summary = '',
+  facts: string[] = [],
+  publishedAt?: string,
+): NewsGateEvaluation {
+  return scoreNewsCandidate({ title, summary, facts, publishedAt });
+}
+
+export function revalidateAiNewsCandidate(params: {
+  id: string;
+  title: string;
+  summary?: string;
+  facts?: unknown;
+  link?: string;
+  publisherName?: string;
+  publishedAt?: string;
+  viralScore?: unknown;
+  viralReason?: unknown;
+  source?: NewsItem['source'];
+  defaultViralScore?: number;
+  minViralScore?: number;
+  fallbackViralReason?: string;
+}): NewsItem | null {
+  const title = String(params.title || '').trim();
+  if (!title) return null;
+
+  const rawSummary = String(params.summary || '').trim();
+  const summary = isPlaceholderSummaryText(rawSummary) ? '' : rawSummary;
+
+  const rawFacts = Array.isArray(params.facts)
+    ? params.facts
+        .filter((f): f is string => typeof f === 'string' && f.trim().length >= 8)
+        .map((f) => f.trim())
+        .slice(0, 4)
+    : summary
+    ? extractArticleFacts(summary, title)
+    : [];
+
+  const publishedAt =
+    typeof params.publishedAt === 'string' && params.publishedAt.trim()
+      ? params.publishedAt.trim()
+      : new Date().toISOString();
+
+  const gate = evaluateNewsGate(title, summary, rawFacts, publishedAt);
+  if (!gate.accepted) {
+    return null;
+  }
+
+  const scoreRaw = Number(params.viralScore);
+  const minScore = params.minViralScore ?? 65;
+  const viralScore = Number.isFinite(scoreRaw)
+    ? Math.min(99, Math.max(minScore, Math.round(scoreRaw)))
+    : params.defaultViralScore;
+
+  const viralReason =
+    typeof params.viralReason === 'string' && params.viralReason.trim()
+      ? params.viralReason.trim()
+      : params.fallbackViralReason;
+
+  return {
+    id: params.id,
+    title,
+    summary,
+    link: String(params.link || 'https://www.bankier.pl').trim(),
+    category: inferCategory(`${title} ${summary}`),
+    publishedAt,
+    source: params.source ?? 'google-search',
+    publisherName:
+      typeof params.publisherName === 'string' && params.publisherName.trim()
+        ? params.publisherName.trim()
+        : 'Bankier.pl',
+    ...(rawFacts.length > 0 ? { articleFacts: rawFacts } : {}),
+    contentStatus: summary ? 'ai-enriched' : 'title-only',
+    hasVerifiedNumbers: gate.hasVerifiedNumbers,
+    topicRelevanceScore: gate.topicRelevanceScore,
+    contentDensityScore: gate.contentDensityScore,
+    finalNewsScore: gate.finalNewsScore,
+    ...(viralScore !== undefined ? { viralScore } : {}),
+    ...(viralReason ? { viralReason } : {}),
+  };
 }
 
 function inferCategory(text: string): BankierCategory {
   const lower = text.toLowerCase();
-  if (/(dolar|euro|frank|chf|usd|eur|walut|kurs złotego|pln)/i.test(lower)) {
+  if (/(kurs\s+(?:dolar|euro|franka|walut)|kantor|spread|przewalutowan|pln)/i.test(lower)) {
     return 'waluty';
   }
-  if (/(firm|jdg|zus|vat|b2b|przedsiębiorc|biznes|podatek cit|leasing|ksef)/i.test(lower)) {
+  if (/(firm|jdg|zus|vat|b2b|przedsiębiorc|podatek cit|leasing|ksef)/i.test(lower)) {
     return 'firma';
   }
-  if (/(kredyt|rata|hipote|lokat|konto|oszczędno|karta|gotówk|stopy|oprocentow|ubezpiecz|polisa|\boc\b|\bac\b|\bbik\b|pożycz|obligac|inflac|nbp|rpp|rrso|uokik)/i.test(lower)) {
+  if (/(kredyt|rat|hipote|lokat|konto|oszczędno|karta\s+(?:kredytow|debetow|płatnicz|bankow)|stopy|oprocentow|ubezpiecz|polisa|\boc\b|\bac\b|\bbik\b|pożycz|obligac|inflac|nbp|rpp|rrso|uokik|podatek|pit|emeryt)/i.test(lower)) {
     return 'finanse';
   }
   if (/(wig|giełd|akcj|dywidend|kurs akcji|etf|gpw)/i.test(lower)) {
@@ -417,7 +989,7 @@ function scoreRssViralPotential(
   }
 
   if (
-    /(kredyt|rata|hipote|konsolidac|lokat|oszczęd|oprocent|rrso|bank|konto|karta|ubezpiecz|polisa|\boc\b|\bac\b|\bbik\b|pożycz|leasing)/i.test(
+    /(kredyt|rat|hipote|konsolidac|lokat|oszczęd|oprocent|rrso|bank|konto|karta\s+(?:kredytow|debetow|płatnicz|bankow)|ubezpiecz|polisa|pożycz|leasing)/i.test(
       combined,
     )
   ) {
@@ -426,7 +998,7 @@ function scoreRssViralPotential(
   }
 
   if (
-    /(nbp|rpp|stopy|podwyżk|obniżk|inflac|podatek|zus|emeryt|limit|kara|uokik|błąd|uwaga|strac|drożej|taniej|premia|zwrot|wyłudzen)/i.test(
+    /(nbp|rpp|stopy|podwyżk|obniżk|inflac|podatek|pit|zus|emeryt|limit|kara|uokik|błąd|uwaga|strac|drożej|taniej|premia|zwrot|wyłudzen)/i.test(
       combined,
     )
   ) {
@@ -632,13 +1204,6 @@ async function fetchRssXml(feed: FeedSourceConfig): Promise<NewsItem[]> {
       .replace(/\b(?:Bankier\.pl|Money\.pl|Business Insider|Subiektywnie o Finansach|Cashless\.pl|Puls Biznesu)\b/gi, '')
       .trim();
 
-    if (isCorporateFilingOrIrrelevantNoise(title, cleanedDesc)) {
-      continue;
-    }
-    if (!hasCatalogOrWalletRelevance(title, cleanedDesc)) {
-      continue;
-    }
-
     const hasRealSummary =
       cleanedDesc.length >= 36 && !isPlaceholderSummaryText(cleanedDesc) && !isAntiBotOrJunkText(cleanedDesc);
 
@@ -647,6 +1212,11 @@ async function fetchRssXml(feed: FeedSourceConfig): Promise<NewsItem[]> {
     const contentStatus: NewsItem['contentStatus'] = summary
       ? 'full'
       : 'title-only';
+
+    const gate = evaluateNewsGate(title, summary, articleFacts, publishedAt);
+    if (!gate.accepted) {
+      continue;
+    }
 
     const { score, reason } = scoreRssViralPotential(title, summary, articleFacts);
 
@@ -661,6 +1231,10 @@ async function fetchRssXml(feed: FeedSourceConfig): Promise<NewsItem[]> {
       publisherName: feed.publisherName,
       ...(articleFacts.length > 0 ? { articleFacts } : {}),
       contentStatus,
+      hasVerifiedNumbers: gate.hasVerifiedNumbers,
+      topicRelevanceScore: gate.topicRelevanceScore,
+      contentDensityScore: gate.contentDensityScore,
+      finalNewsScore: gate.finalNewsScore,
       viralScore: score,
       viralReason: reason,
     });
@@ -710,12 +1284,17 @@ async function preEnrichTopDirectItems(items: NewsItem[]): Promise<NewsItem[]> {
       nextSummary,
       nextFacts,
     );
+    const gate = evaluateNewsGate(item.title, nextSummary, nextFacts, item.publishedAt);
 
     return {
       ...item,
       summary: nextSummary,
       ...(nextFacts.length > 0 ? { articleFacts: nextFacts } : {}),
       contentStatus: nextSummary ? 'full' : item.contentStatus,
+      hasVerifiedNumbers: gate.hasVerifiedNumbers,
+      topicRelevanceScore: gate.topicRelevanceScore,
+      contentDensityScore: gate.contentDensityScore,
+      finalNewsScore: gate.finalNewsScore,
       viralScore: score,
       viralReason: reason,
     };
@@ -796,24 +1375,10 @@ async function fetchFinanceAndBankierFromRssFallback(
   // Wstępne wzbogacenie bezpośrednich artykułów zanim posortujemy listę końcową
   const preEnrichedAll = await preEnrichTopDirectItems(finalItems);
 
-  // Sort by freshness + verified lead/numbers + viralScore
-  preEnrichedAll.sort((a, b) => {
-    const aTime = new Date(a.publishedAt).getTime() || 0;
-    const bTime = new Date(b.publishedAt).getTime() || 0;
-    const aFreshBonus = Date.now() - aTime < 36 * 3600 * 1000 ? 6 : 0;
-    const bFreshBonus = Date.now() - bTime < 36 * 3600 * 1000 ? 6 : 0;
-    const aContentBonus = (a.articleFacts?.length ?? 0) > 0 ? 14 : a.summary ? 8 : -8;
-    const bContentBonus = (b.articleFacts?.length ?? 0) > 0 ? 14 : b.summary ? 8 : -8;
-    const diff =
-      (b.viralScore ?? 0) +
-      bFreshBonus +
-      bContentBonus -
-      ((a.viralScore ?? 0) + aFreshBonus + aContentBonus);
-    if (diff !== 0) return diff;
-    return bTime - aTime;
-  });
-
-  finalItems = preEnrichedAll;
+  // Jedna spójna punktacja: topicRelevanceScore * 6 + contentDensityScore * 4 + freshnessBonus + fitBonus
+  finalItems = rankNewsByOfferFit(
+    preEnrichedAll.filter((item) => evaluateNewsGate(item.title, item.summary, item.articleFacts, item.publishedAt).accepted),
+  );
 
   if (rotateUnseen && finalItems.length > 6 && lastServedTitles.size > 0) {
     const unseen = finalItems.filter(
@@ -840,10 +1405,10 @@ async function curateFreshRssWithStandardGemini(
   candidates: NewsItem[],
   preferNewTitles: boolean,
 ): Promise<{ items: NewsItem[]; failoverNotice?: FailoverNotice } | null> {
-  const cleanPool = candidates.filter(
-    (c) =>
-      !isCorporateFilingOrIrrelevantNoise(c.title, c.summary) &&
-      hasCatalogOrWalletRelevance(c.title, c.summary),
+  const cleanPool = rankNewsByOfferFit(
+    candidates.filter(
+      (c) => evaluateNewsGate(c.title, c.summary, c.articleFacts, c.publishedAt).accepted,
+    ),
   );
   if (cleanPool.length === 0) return null;
 
@@ -860,22 +1425,20 @@ async function curateFreshRssWithStandardGemini(
         item.articleFacts && item.articleFacts.length > 0
           ? ` | liczby: ${item.articleFacts.slice(0, 2).join('; ')}`
           : '';
-      return `${idx}. [${item.publisherName || 'Finanse'} | ${item.publishedAt.slice(0, 16)}] "${item.title}" | ${leadInfo}${factsInfo}`;
+      return `${idx}. [${item.publisherName || 'Finanse'} | wynik merytoryczny: ${item.finalNewsScore ?? 0} | ${item.publishedAt.slice(0, 16)}] "${item.title}" | ${leadInfo}${factsInfo}`;
     })
     .join('\n');
 
   const prompt = `Dzisiejsza data: ${todayIso}.
-Poniżej znajduje się lista świeżych artykułów finansowych i konsumenckich z polskich mediów (Bankier.pl, Money.pl, Business Insider, Subiektywnie o Finansach).
-Wybierz 6 NAJLEPSZYCH tematów pod Viral Shorts (YouTube Shorts / Reels / TikTok) pasujących do całego katalogu ofert:
-- bankowość, konta osobiste i firmowe, karty, kredyty (hipoteczne, gotówkowe, konsolidacyjne, samochodowe), pożyczki,
-- lokaty, oszczędności, obligacje, NBP/RPP, inflacja,
-- UBEZPIECZENIA (OC/AC, mieszkaniowe, zdrowotne, na życie, podróżne),
-- BIK, płatności odroczone BNPL, podatki, ZUS, leasing, opłaty i portfel Polaków.
+Poniżej znajduje się wstępnie przefiltrowana i oceniona pula artykułów dotyczących finansów domowych, bankowości, podatków, ZUS i prawa konsumenckiego.
+Wybierz 6 NAJLEPSZYCH tematów pod krótkie wideo edukacyjno-poradnikowe:
+- preferuj artykuły z pełnym leadem i twardymi liczbami (kwoty w PLN, procenty, stawki, progi, terminy),
+- wybieraj tematy z jasnym skutkiem dla pieniędzy użytkownika (kredyt, rata, konto, karta bankowa, lokata, oszczędności, ubezpieczenie OC/AC, podatek PIT/Belki, ZUS, decyzje UOKiK),
+- jeśli brak mocnego dopasowania do pojedynczego produktu, preferuj temat pasujący do kalkulatora lub kategorii porównawczej.
 
 SUROWE ZASADY:
-- BEZWZGLĘDNIE ODRZUCAJ komunikaty giełdowo-korporacyjne ESPI/EBI (zmiany statutu spółki, rezygnacje z rady nadzorczej, wykazy akcjonariuszy, WZA, rejestracje sądowe, przetargi taborowe) oraz czystą politykę niezwiązaną z portfelem.
-- Preferuj kandydatów posiadających już konkretny lead i twarde liczby.
-- Jeśli kandydat nie ma leadu w RSS ("brak leadu w RSS"), NIE WYMYŚLAJ liczb ani zdań zachęcających do kliknięcia w link — zwróć krótki opis oparty wyłącznie na faktach z tytułu i ustaw "hasVerifiedNumbers": false.
+- NIE WYBIERAJ tematów spoza powyższej listy i odrzucaj czystą giełdę, kryptowaluty, dywidendy oraz komunikaty ESPI/EBI spółek.
+- Jeśli kandydat ma "brak leadu w RSS", NIE WYMYŚLAJ liczb ani fikcyjnych dopisków — opisz krótko wyłącznie fakty z tytułu i ustaw "hasVerifiedNumbers": false.
 
 Lista kandydatów:
 ${candidateLines}
@@ -906,31 +1469,32 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów:
     for (let i = 0; i < parsed.length && curated.length < 6; i++) {
       const row = parsed[i];
       const idxNum = Number(row.index);
-      const src =
-        Number.isInteger(idxNum) && idxNum >= 0 && idxNum < pool.length && !usedIndexes.has(idxNum)
-          ? pool[idxNum]
-          : pool.find((_, pIdx) => !usedIndexes.has(pIdx));
-      if (!src) continue;
-      const srcIdx = pool.indexOf(src);
-      usedIndexes.add(srcIdx);
-
-      const candidateTitle = String(row.title || src.title).trim();
-      const rawAiSummary = String(row.summary || '').trim();
-      const chosenSummary =
-        src.summary && !isPlaceholderSummaryText(src.summary)
-          ? src.summary
-          : !isPlaceholderSummaryText(rawAiSummary)
-          ? rawAiSummary
-          : '';
-
-      if (isCorporateFilingOrIrrelevantNoise(candidateTitle, chosenSummary)) {
+      if (!Number.isInteger(idxNum) || idxNum < 0 || idxNum >= pool.length || usedIndexes.has(idxNum)) {
         continue;
       }
+      const src = pool[idxNum];
+      usedIndexes.add(idxNum);
+
+      const candidateTitle = String(row.title || src.title).trim();
+      const hasRealSourceSummary = Boolean(src.summary && !isPlaceholderSummaryText(src.summary));
+      const chosenSummary = hasRealSourceSummary ? src.summary : '';
 
       const combinedFacts =
         src.articleFacts && src.articleFacts.length > 0
           ? src.articleFacts
-          : extractArticleFacts(chosenSummary, candidateTitle);
+          : hasRealSourceSummary
+          ? extractArticleFacts(chosenSummary, candidateTitle)
+          : [];
+
+      const revalidated = evaluateNewsGate(
+        candidateTitle,
+        chosenSummary,
+        combinedFacts,
+        src.publishedAt,
+      );
+      if (!revalidated.accepted) {
+        continue;
+      }
 
       const scoreRaw = Number(row.viralScore);
       const viralScore = Number.isFinite(scoreRaw)
@@ -947,15 +1511,18 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów:
         source: src.source,
         publisherName: src.publisherName,
         ...(combinedFacts.length > 0 ? { articleFacts: combinedFacts } : {}),
-        contentStatus: chosenSummary ? 'full' : 'title-only',
+        contentStatus: hasRealSourceSummary ? 'full' : 'title-only',
+        hasVerifiedNumbers: revalidated.hasVerifiedNumbers,
+        topicRelevanceScore: revalidated.topicRelevanceScore,
+        contentDensityScore: revalidated.contentDensityScore,
+        finalNewsScore: revalidated.finalNewsScore,
         viralScore,
         viralReason: String(row.viralReason || src.viralReason || '').trim(),
       });
     }
 
     if (curated.length === 0) return null;
-    curated.sort((a, b) => (b.viralScore ?? 0) - (a.viralScore ?? 0));
-    return { items: curated, failoverNotice };
+    return { items: rankNewsByOfferFit(curated), failoverNotice };
   } catch {
     return null;
   }
@@ -988,11 +1555,21 @@ export async function enrichNewsItem(
       scraped.summary,
       scraped.facts,
     );
+    const gate = evaluateNewsGate(
+      rawItem.title,
+      scraped.summary,
+      scraped.facts,
+      rawItem.publishedAt,
+    );
     const updated: NewsItem = {
       ...rawItem,
       summary: scraped.summary,
       articleFacts: scraped.facts,
       contentStatus: 'full',
+      hasVerifiedNumbers: gate.hasVerifiedNumbers,
+      topicRelevanceScore: gate.topicRelevanceScore,
+      contentDensityScore: gate.contentDensityScore,
+      finalNewsScore: gate.finalNewsScore,
       viralScore: score,
       viralReason: reason,
     };
@@ -1054,11 +1631,21 @@ Jeśli nie możesz potwierdzić dokładnych liczb dla tego artykułu, opisz wył
           finalSummary,
           finalFacts,
         );
+        const gate = evaluateNewsGate(
+          rawItem.title,
+          finalSummary,
+          finalFacts,
+          rawItem.publishedAt,
+        );
         const updated: NewsItem = {
           ...rawItem,
           summary: finalSummary,
           ...(finalFacts.length > 0 ? { articleFacts: finalFacts } : {}),
           contentStatus: aiSummary ? 'ai-enriched' : scraped.summary ? 'full' : rawItem.contentStatus,
+          hasVerifiedNumbers: gate.hasVerifiedNumbers,
+          topicRelevanceScore: gate.topicRelevanceScore,
+          contentDensityScore: gate.contentDensityScore,
+          finalNewsScore: gate.finalNewsScore,
           viralScore: score,
           viralReason: reason,
         };
@@ -1078,11 +1665,21 @@ Jeśli nie możesz potwierdzić dokładnych liczb dla tego artykułu, opisz wył
       nextSummary,
       nextFacts,
     );
+    const gate = evaluateNewsGate(
+      rawItem.title,
+      nextSummary,
+      nextFacts,
+      rawItem.publishedAt,
+    );
     const updated: NewsItem = {
       ...rawItem,
       summary: nextSummary,
       ...(nextFacts.length > 0 ? { articleFacts: nextFacts } : {}),
       contentStatus: scraped.summary ? 'full' : rawItem.contentStatus,
+      hasVerifiedNumbers: gate.hasVerifiedNumbers,
+      topicRelevanceScore: gate.topicRelevanceScore,
+      contentDensityScore: gate.contentDensityScore,
+      finalNewsScore: gate.finalNewsScore,
       viralScore: score,
       viralReason: reason,
     };
@@ -1090,11 +1687,21 @@ Jeśli nie możesz potwierdzić dokładnych liczb dla tego artykułu, opisz wył
     return { item: updated, enriched: true };
   }
 
+  const fallbackGate = evaluateNewsGate(
+    rawItem.title,
+    cleanOriginalSummary,
+    rawItem.articleFacts ?? [],
+    rawItem.publishedAt,
+  );
   return {
     item: {
       ...rawItem,
       summary: cleanOriginalSummary,
       contentStatus: cleanOriginalSummary ? rawItem.contentStatus : 'title-only',
+      hasVerifiedNumbers: fallbackGate.hasVerifiedNumbers,
+      topicRelevanceScore: fallbackGate.topicRelevanceScore,
+      contentDensityScore: fallbackGate.contentDensityScore,
+      finalNewsScore: fallbackGate.finalNewsScore,
     },
     enriched: false,
   };
@@ -1125,28 +1732,26 @@ export async function fetchAiCuratedViralNews(
       : '';
 
   const prompt = `Dzisiejsza data: ${todayIso}.
-Przeszukaj najnowsze i najważniejsze wiadomości finansowe i konsumenckie z polskich portali finansowych (priorytetowo bankier.pl, także money.pl, businessinsider.com.pl, subiektywnieofinansach.pl) z ostatnich 24–48 godzin, które mają NAJWYŻSZY POTENCJAŁ VIRALOWY pod krótkie formy wideo (YouTube Shorts, TikTok, Instagram Reels):
- - zawierają konkretne liczby, kwoty w PLN, stopy procentowe (NBP, WIBOR, POLSTR), podatki, limity, składki ubezpieczeniowe lub zmiany dla portfeli Polaków,
- - mają silny wyzwalacz psychologiczny (ostrzeżenie przed błędem, FOMO, luka ciekawości, obalanie mitu),
- - pasują do całego spektrum ofert partnerskich: kredyty (hipoteczny, gotówkowy, konsolidacyjny, samochodowy), pożyczki, lokaty i oszczędności, konta osobiste i firmowe, karty kredytowe, UBEZPIECZENIA (OC/AC, mieszkaniowe, na życie), raport BIK lub płatności BNPL.
-- Wymagaj co najmniej jednej konkretnej kotwicy: konto/bank/karta/płatność, kredyt/rata/pożyczka, lokata/oszczędzanie/oprocentowanie, ubezpieczenie, BIK/BNPL, podatek/ZUS/PIT/VAT, NBP/RPP/inflacja/stopy, waluty albo osobiste inwestowanie.
-- Odrzucaj ogólne wiadomości o gospodarce, firmach, cenach, paliwach, nieruchomościach, emeryturach lub oszustwach, jeśli nie mają bezpośredniego związku z konkretnym produktem finansowym, podatkiem, świadczeniem albo kosztem gospodarstwa domowego.
- - BEZWZGLĘDNIE POMIJAJ komunikaty giełdowe spółek ESPI/EBI (np. zmiany statutu emitenta, rejestracje KRS, rady nadzorcze, WZA, wykazy akcjonariuszy).${avoidTitlesNote}
+Przeszukaj najnowsze i najważniejsze wiadomości dotyczące finansów domowych i portfela z polskich portali finansowych (priorytetowo bankier.pl, także money.pl, businessinsider.com.pl, subiektywnieofinansach.pl) z ostatnich 24–48 godzin:
+- Zakres DOZWOLONY wyłącznie: bankowość i płatności (konta, karty płatnicze, BLIK, przelewy, opłaty/prowizje bankowe), kredyty/pożyczki/raty/RRSO/WIBOR/POLSTR/BIK/BNPL, oszczędzanie (lokaty, depozyty, odsetki, obligacje skarbowe, IKE/IKZE/PPK), ubezpieczenia (polisy, składki, OC/AC/NNW z kontekstem ubezpieczeniowym), podatki (PIT, CIT, VAT, KSeF, podatek Belki), ZUS/emerytury/świadczenia z wpływem na finanse oraz prawo konsumenckie (UOKiK, reklamacje, zwroty, oszustwa finansowe).
+- Preferuj artykuły z pełnym leadem i twardymi liczbami (kwoty w PLN, %, stawki, progi, limity, raty). Jeśli brak opisu, nie zmyślaj liczb ani nie dopowiadaj faktów.
+- Preferuj tematy z jasnym skutkiem dla pieniędzy użytkownika; jeśli brak bezpośredniego dopasowania do produktu bankowego, preferuj temat pasujący do kalkulatora lub kategorii (makro, podatki, ZUS).
+- BEZWZGLĘDNIE ODRZUCAJ: czystą giełdę i notowania (akcje spółek, WIG, WIG20, GPW, indeksy, ETF-y, dywidendy, wyniki kwartalne spółek), kursy kryptowalut (Bitcoin, ETH) bez bezpośredniego podatku/prawa konsumenta, komunikaty korporacyjne ESPI/EBI, sensacje kryminalne/polityczne oraz ogólne wiadomości o cenach czy mieszkaniach bez wpływu na kredyt, ratę, podatek albo produkt finansowy.${avoidTitlesNote}
 
-Wybierz 6 najlepszych artykułów i posortuj je malejąco według potencjału viralowego.
+Wybierz 6 najbardziej wartościowych merytorycznie artykułów z twardymi danymi i posortuj je od najistotniejszego.
 Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
-- "title": chwytliwy, naturalny tytuł wiadomości po polsku
-- "summary": zwięzłe podsumowanie (2–3 zdania) zawierające twarde liczby, kwoty lub procenty z artykułu
-- "facts": tablica 2–3 krótkich zdań z twardymi liczbami z artykułu
+- "title": konkretny, rzetelny tytuł wiadomości po polsku
+- "summary": zwięzłe podsumowanie (2–3 zdania) zawierające wyłącznie zweryfikowane liczby, kwoty lub procenty z artykułu
+- "facts": tablica 2–3 krótkich zdań z twardymi liczbami z artykułu (pusta tablica, jeśli brak potwierdzonych liczb)
 - "link": bezpośredni adres URL artykułu
 - "publisherName": nazwa wydawcy (np. "Bankier.pl", "Money.pl", "Business Insider", "Subiektywnie o Finansach")
 - "publishedAt": przybliżona data publikacji w formacie ISO (np. ${todayIso}T10:00:00Z)
-- "viralScore": liczba całkowita od 80 do 98 określająca potencjał viralowy
-- "viralReason": krótkie, naturalne uzasadnienie po polsku (max 14 słów), dlaczego ten temat zatrzyma widza w pierwszej sekundzie`;
+- "viralScore": liczba całkowita od 75 do 98 określająca potencjał zatrzymania uwagi widza (ocena wtórna)
+- "viralReason": krótkie, naturalne uzasadnienie po polsku (max 14 słów), jaki jest skutek dla portfela użytkownika`;
 
   try {
     const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
-      `Automatyczna selekcja 6 najbardziej viralowych wiadomości finansowych (${todayIso})`,
+      `Automatyczna selekcja 6 wiadomości finansowych i portfelowych (${todayIso})`,
       prompt,
       { scope: 'search', useSearchTool: true },
     );
@@ -1163,51 +1768,29 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
         if (Array.isArray(parsed) && parsed.length > 0) {
           for (let idx = 0; idx < parsed.length && items.length < 6; idx++) {
             const item = parsed[idx];
-            const title = String(item.title || 'Wiadomość finansowa').trim();
-            const summary = String(item.summary || '').trim();
-            if (
-              isCorporateFilingOrIrrelevantNoise(title, summary) ||
-              !hasCatalogOrWalletRelevance(title, summary)
-            ) {
-              continue;
-            }
-            const scoreRaw = Number(item.viralScore);
-            const viralScore = Number.isFinite(scoreRaw)
-              ? Math.min(99, Math.max(70, Math.round(scoreRaw)))
-              : 90 - idx;
-
-            const rawFacts = Array.isArray(item.facts)
-              ? item.facts
-                  .filter((f): f is string => typeof f === 'string' && f.trim().length >= 8)
-                  .map((f) => f.trim())
-                  .slice(0, 4)
-              : extractArticleFacts(summary, title);
-
-            items.push({
+            const validated = revalidateAiNewsCandidate({
               id: `ai-viral-${idx}-${Date.now()}`,
-              title,
-              summary: isPlaceholderSummaryText(summary) ? '' : summary,
+              title: String(item.title || '').trim(),
+              summary: String(item.summary || '').trim(),
+              facts: item.facts,
               link: String(
                 item.link || chunks[idx]?.web?.uri || 'https://www.bankier.pl',
               ).trim(),
-              category: inferCategory(`${title} ${summary}`),
-              publishedAt:
-                typeof item.publishedAt === 'string' && item.publishedAt.trim()
-                  ? item.publishedAt.trim()
-                  : new Date().toISOString(),
-              source: 'google-search',
               publisherName:
-                typeof item.publisherName === 'string' && item.publisherName.trim()
-                  ? item.publisherName.trim()
-                  : 'Bankier.pl',
-              ...(rawFacts.length > 0 ? { articleFacts: rawFacts } : {}),
-              contentStatus: summary && !isPlaceholderSummaryText(summary) ? 'ai-enriched' : 'title-only',
-              viralScore,
-              viralReason: String(
-                item.viralReason ||
-                  'Konkretne liczby i wysoki potencjał zatrzymania widza (0–2s)',
-              ).trim(),
+                typeof item.publisherName === 'string' ? item.publisherName : undefined,
+              publishedAt:
+                typeof item.publishedAt === 'string' ? item.publishedAt : undefined,
+              viralScore: item.viralScore,
+              viralReason: item.viralReason,
+              source: 'google-search',
+              defaultViralScore: 86 - idx,
+              minViralScore: 70,
+              fallbackViralReason: 'Konkretne liczby i wyraźny wpływ na budżet użytkownika',
             });
+            if (!validated) {
+              continue;
+            }
+            items.push(validated);
           }
         }
       } catch {
@@ -1216,10 +1799,10 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
     }
 
     if (items.length > 0) {
-      items.sort((a, b) => (b.viralScore ?? 0) - (a.viralScore ?? 0));
-      aiCuratedCache = { items, fetchedAt: Date.now() };
-      lastServedTitles = new Set(items.map((i) => i.title.trim().toLowerCase()));
-      return { mode: 'ai-viral-curated', items, failoverNotice };
+      const ranked = rankNewsByOfferFit(items);
+      aiCuratedCache = { items: ranked, fetchedAt: Date.now() };
+      lastServedTitles = new Set(ranked.map((i) => i.title.trim().toLowerCase()));
+      return { mode: 'ai-viral-curated', items: ranked, failoverNotice };
     }
   } catch (err) {
     const errCheck = isQuotaOrAuthError(err);
@@ -1301,8 +1884,8 @@ export async function searchBankierNewsWithGemini(
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const prompt = `Dzisiejsza data: ${todayIso}.
-Wyszukaj najnowsze i najważniejsze wiadomości finansowe, bankowe, kredytowe, ubezpieczeniowe lub podatkowe z polskich portali (priorytetowo bankier.pl, także money.pl, subiektywnieofinansach.pl) dotyczące tematu: "${query}" i oceń ich potencjał pod Viral Shorts.
-POMIJAJ suche komunikaty korporacyjne ESPI/EBI spółek giełdowych (zmiany statutu, rady nadzorcze, WZA).
+Wyszukaj najnowsze i najważniejsze wiadomości dotyczące finansów domowych, banków, kredytów, oszczędzania, ubezpieczeń, podatków, ZUS lub prawa konsumenckiego z polskich portali (priorytetowo bankier.pl, także money.pl, subiektywnieofinansach.pl) dotyczące tematu: "${query}".
+POMIJAJ suche komunikaty korporacyjne ESPI/EBI, czystą giełdę (notowania akcji, WIG20, ETF, dywidendy) oraz kursy kryptowalut bez związku z podatkiem, rachunkiem lub prawem konsumenta.
 
 Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
 - "title": dokładny, chwytliwy tytuł artykułu po polsku
@@ -1311,7 +1894,7 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
 - "link": adres URL artykułu
 - "publisherName": nazwa wydawcy (np. "Bankier.pl")
 - "publishedAt": przybliżona data publikacji w formacie ISO (np. ${todayIso}T12:00:00Z)
-- "viralScore": liczba całkowita od 75 do 98 określająca potencjał viralowy pod Shorts
+- "viralScore": liczba całkowita od 75 do 98 określająca potencjał zatrzymania widza
 - "viralReason": krótkie uzasadnienie po polsku (max 14 słów) pod kątem hooka 0–2s`;
 
   try {
@@ -1332,51 +1915,28 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
           const items: NewsItem[] = [];
           for (let idx = 0; idx < parsed.length && items.length < 8; idx++) {
             const item = parsed[idx];
-            const title = String(item.title || 'Wiadomość finansowa').trim();
-            const summary = String(item.summary || '').trim();
-            if (
-              isCorporateFilingOrIrrelevantNoise(title, summary) ||
-              !hasCatalogOrWalletRelevance(title, summary)
-            ) continue;
-
-            const scoreRaw = Number(item.viralScore);
-            const viralScore = Number.isFinite(scoreRaw)
-              ? Math.min(99, Math.max(65, Math.round(scoreRaw)))
-              : undefined;
-            const rawFacts = Array.isArray(item.facts)
-              ? item.facts
-                  .filter((f): f is string => typeof f === 'string' && f.trim().length >= 8)
-                  .map((f) => f.trim())
-                  .slice(0, 4)
-              : extractArticleFacts(summary, title);
-
-            items.push({
+            const validated = revalidateAiNewsCandidate({
               id: `search-${Date.now()}-${idx}`,
-              title,
-              summary: isPlaceholderSummaryText(summary) ? '' : summary,
+              title: String(item.title || '').trim(),
+              summary: String(item.summary || '').trim(),
+              facts: item.facts,
               link: String(
                 item.link || chunks[idx]?.web?.uri || 'https://www.bankier.pl',
               ).trim(),
-              category: inferCategory(`${title} ${summary}`),
-              publishedAt:
-                typeof item.publishedAt === 'string' && item.publishedAt.trim()
-                  ? item.publishedAt.trim()
-                  : new Date().toISOString(),
-              source: 'google-search',
               publisherName:
-                typeof item.publisherName === 'string' && item.publisherName.trim()
-                  ? item.publisherName.trim()
-                  : 'Bankier.pl',
-              ...(rawFacts.length > 0 ? { articleFacts: rawFacts } : {}),
-              contentStatus: summary && !isPlaceholderSummaryText(summary) ? 'ai-enriched' : 'title-only',
-              ...(viralScore !== undefined ? { viralScore } : {}),
-              ...(typeof item.viralReason === 'string' && item.viralReason.trim()
-                ? { viralReason: item.viralReason.trim() }
-                : {}),
+                typeof item.publisherName === 'string' ? item.publisherName : undefined,
+              publishedAt:
+                typeof item.publishedAt === 'string' ? item.publishedAt : undefined,
+              viralScore: item.viralScore,
+              viralReason: item.viralReason,
+              source: 'google-search',
+              minViralScore: 65,
             });
+            if (!validated) continue;
+            items.push(validated);
           }
           if (items.length > 0) {
-            return { mode: 'ai-viral-curated', items, failoverNotice };
+            return { mode: 'ai-viral-curated', items: rankNewsByOfferFit(items), failoverNotice };
           }
         }
       } catch {

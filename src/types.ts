@@ -147,6 +147,10 @@ export interface NewsItem {
   publisherName?: string;
   articleFacts?: string[];
   contentStatus?: 'full' | 'ai-enriched' | 'title-only';
+  hasVerifiedNumbers?: boolean;
+  topicRelevanceScore?: number;
+  contentDensityScore?: number;
+  finalNewsScore?: number;
   viralScore?: number;
   viralReason?: string;
   offerFit?: {

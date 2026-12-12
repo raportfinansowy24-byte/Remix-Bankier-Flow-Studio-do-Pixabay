@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "check:bundle": "node scripts/check-bundle-size.mjs"
+    "check:bundle": "node scripts/check-bundle-size.mjs",
+    "test:news-sieve": "tsx scripts/test-news-sieve.ts"
   },
   "dependencies": {
     "@google/genai": "^3.4.0",
