@@ -325,12 +325,27 @@ export function isCorporateFilingOrIrrelevantNoise(
 export function hasCatalogOrWalletRelevance(title: string, summary = ''): boolean {
   const combined = `${title} ${summary}`.toLowerCase();
 
-  // Wszystkie kategorie portalu partnerskiego + portfel Polaków:
-  // banki, konta, kredyty, pożyczki, lokaty, oszczędności, karty, ubezpieczenia OC/AC i inne,
-  // BIK, BNPL, firma/JDG/leasing/podatki/ZUS, waluty/obligacje/inwestycje osobiste/koszty życia
-  return /(bank|konto|ror\b|karta|blik|przelew|prowizj|opłat|uokik|kredyt|rata|hipote|mieszkan|nieruchomo|deweloper|wibor|wiron|polstr|rrso|pożycz|chwilówk|konsolidac|refinans|dług|bik|pesel|allegro\s*pay|bnpl|leasing|lokat|oszczęd|oprocent|depozyt|obligac|inflac|nbp|rpp|stopy|glapińsk|podatek\s*belk|ike\b|ikze\b|oipe\b|oki\b|ppk\b|ubezpiecz|polisa|\boc\b|\bac\b|nnw\b|składk|odszkodow|szkod|ufg\b|pzu\b|warta\b|firm|jdg|przedsiębiorc|zus|pit\b|cit\b|vat\b|ksef|emeryt|renta|płaca|wynagrodzen|pensj|prąd|gaz|paliw|rachunk|abonament|wakacj|podróż|podatek|złot|walut|euro|dolar|frank|chf|usd|eur|krypto|bitcoin|złoto|ceny|drożyzn|portfel|oszust|wyłudzen)/i.test(
-    combined,
-  );
+  // Sito musi mieć konkretny temat finansowy. Ogólne słowa typu „ceny”, „firma”,
+  // „opłaty”, „paliwo” lub „podróż” nie wystarczają, bo przepuszczały dużo newsów
+  // bez zastosowania dla kredytu, konta, pożyczki, oszczędzania lub kalkulatora.
+  const coreFinancialTopic =
+    /(?:\bkont\w*\b|\bror\b|\bbank\w*\b|\bkart\w*\b|\bblik\b|\bprzelew\w*\b|\bkredyt\w*\b|\brat\w*\b|\bhipotek\w*\b|\bpożycz\w*\b|\bchwilówk\w*\b|\bkonsolidac\w*\b|\brefinans\w*\b|\brrso\b|\bbik\b|\bdepozyt\w*\b|\blok\w*\b|\boszczęd\w*\b|\boprocent\w*\b|\bobligac\w*\b|\bike\b|\bikze\b|\boipe\b|\bppk\b|\bubezpiecz\w*\b|\bpolis\w*\b|\boc\b|\bac\b|\bnnw\b|\bskładk\w*\b|\bodszkodow\w*\b|\bufg\b|\bzus\b|\bpit\b|\bcit\b|\bvat\b|\bksef\b|\bpodatek\w*\b|\binflac\w*\b|\bnbp\b|\brpp\b|\bstop\w*\s+procent\w*\b|\bwibor\b|\bwiron\b|\bpolstr\b|\bwalut\w*\b|\beuro\b|\bdolar\w*\b|\bfrank\w*\b|\bchf\b|\bkrypto\w*\b|\bbitcoin\b|\bgiełd\w*\b|\bakcj\w*\b|\betf\b|\bdywidend\w*\b)/i.test(
+      combined,
+    );
+
+  if (coreFinancialTopic) return true;
+
+  // Słabsze sygnały są akceptowane wyłącznie razem z kotwicą finansową.
+  const weakConsumerTopic =
+    /(?:\bceny\b|\bdrożyzn\w*\b|\bopłat\w*\b|\brachunk\w*\b|\bprąd\b|\bgaz\b|\bpaliw\w*\b|\babonament\w*\b|\bmieszkan\w*\b|\bnieruchomo\w*\b|\bdeweloper\w*\b|\bfirm\w*\b|\bjdg\b|\bprzedsiębiorc\w*\b|\bemeryt\w*\b|\brent\w*\b|\bwynagrodzen\w*\b|\bpensj\w*\b|\bportfel\w*\b|\boszust\w*\b|\bwyłudzen\w*\b|\bkradzież\w*\b|\buokik\b)/i.test(
+      combined,
+    );
+  const supportingFinancialAnchor =
+    /(?:\bbank\w*\b|\bkonto\w*\b|\bkredyt\w*\b|\bpożycz\w*\b|\brat\w*\b|\bkart\w*\b|\bprzelew\w*\b|\boprocent\w*\b|\bskładk\w*\b|\bzus\b|\bpit\b|\bvat\b|\bpodatek\w*\b|\bubezpiecz\w*\b|\binflac\w*\b|\bnbp\b|\bstop\w*\b|\bwalut\w*\b)/i.test(
+      combined,
+    );
+
+  return weakConsumerTopic && supportingFinancialAnchor;
 }
 
 function inferCategory(text: string): BankierCategory {
@@ -1111,10 +1126,12 @@ export async function fetchAiCuratedViralNews(
 
   const prompt = `Dzisiejsza data: ${todayIso}.
 Przeszukaj najnowsze i najważniejsze wiadomości finansowe i konsumenckie z polskich portali finansowych (priorytetowo bankier.pl, także money.pl, businessinsider.com.pl, subiektywnieofinansach.pl) z ostatnich 24–48 godzin, które mają NAJWYŻSZY POTENCJAŁ VIRALOWY pod krótkie formy wideo (YouTube Shorts, TikTok, Instagram Reels):
-- zawierają konkretne liczby, kwoty w PLN, stopy procentowe (NBP, WIBOR, POLSTR), podatki, limity, składki ubezpieczeniowe lub zmiany dla portfeli Polaków,
-- mają silny wyzwalacz psychologiczny (ostrzeżenie przed błędem, FOMO, luka ciekawości, obalanie mitu),
-- pasują do całego spektrum ofert partnerskich: kredyty (hipoteczny, gotówkowy, konsolidacyjny, samochodowy), pożyczki, lokaty i oszczędności, konta osobiste i firmowe, karty kredytowe, UBEZPIECZENIA (OC/AC, mieszkaniowe, na życie), raport BIK lub płatności BNPL.
-- BEZWZGLĘDNIE POMIJAJ komunikaty giełdowe spółek ESPI/EBI (np. zmiany statutu emitenta, rejestracje KRS, rady nadzorcze, WZA, wykazy akcjonariuszy).${avoidTitlesNote}
+ - zawierają konkretne liczby, kwoty w PLN, stopy procentowe (NBP, WIBOR, POLSTR), podatki, limity, składki ubezpieczeniowe lub zmiany dla portfeli Polaków,
+ - mają silny wyzwalacz psychologiczny (ostrzeżenie przed błędem, FOMO, luka ciekawości, obalanie mitu),
+ - pasują do całego spektrum ofert partnerskich: kredyty (hipoteczny, gotówkowy, konsolidacyjny, samochodowy), pożyczki, lokaty i oszczędności, konta osobiste i firmowe, karty kredytowe, UBEZPIECZENIA (OC/AC, mieszkaniowe, na życie), raport BIK lub płatności BNPL.
+- Wymagaj co najmniej jednej konkretnej kotwicy: konto/bank/karta/płatność, kredyt/rata/pożyczka, lokata/oszczędzanie/oprocentowanie, ubezpieczenie, BIK/BNPL, podatek/ZUS/PIT/VAT, NBP/RPP/inflacja/stopy, waluty albo osobiste inwestowanie.
+- Odrzucaj ogólne wiadomości o gospodarce, firmach, cenach, paliwach, nieruchomościach, emeryturach lub oszustwach, jeśli nie mają bezpośredniego związku z konkretnym produktem finansowym, podatkiem, świadczeniem albo kosztem gospodarstwa domowego.
+ - BEZWZGLĘDNIE POMIJAJ komunikaty giełdowe spółek ESPI/EBI (np. zmiany statutu emitenta, rejestracje KRS, rady nadzorcze, WZA, wykazy akcjonariuszy).${avoidTitlesNote}
 
 Wybierz 6 najlepszych artykułów i posortuj je malejąco według potencjału viralowego.
 Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
@@ -1317,7 +1334,10 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
             const item = parsed[idx];
             const title = String(item.title || 'Wiadomość finansowa').trim();
             const summary = String(item.summary || '').trim();
-            if (isCorporateFilingOrIrrelevantNoise(title, summary)) continue;
+            if (
+              isCorporateFilingOrIrrelevantNoise(title, summary) ||
+              !hasCatalogOrWalletRelevance(title, summary)
+            ) continue;
 
             const scoreRaw = Number(item.viralScore);
             const viralScore = Number.isFinite(scoreRaw)
