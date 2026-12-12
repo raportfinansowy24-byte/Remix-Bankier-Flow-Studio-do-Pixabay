@@ -43,10 +43,13 @@ import {
   type AssembledVideoResult,
   type CaptionRenderMode,
   type CaptionStyle,
+  type CtaDecisionMode,
   type GeneratedScript,
   type HookFormula,
   type NewsItem,
+  type OfferDecisionSnapshot,
   type OfferIntegrationMode,
+  type OfferSnapshotCandidate,
   type SavedScriptEntry,
   type SceneCountMode,
   type ScriptTtsState,
@@ -123,7 +126,20 @@ interface ScriptWorkbenchProps {
     offerId: string,
     eventType: 'click',
     targetUrl?: string,
+    meta?: {
+      ctaMode?: CtaDecisionMode;
+      categoryId?: string;
+      calculatorId?: string;
+      snapshotId?: string;
+      canonicalUrl?: string;
+    },
   ) => void;
+  onUpdateOfferSnapshot?: (patch: {
+    ctaMode?: CtaDecisionMode;
+    offerId?: string;
+    categoryId?: string;
+  }) => void;
+  updatingSnapshot?: boolean;
   assembledVideo: AssembledVideoResult | null;
   assembling: boolean;
   assembleError: string | null;
@@ -140,18 +156,23 @@ function countWords(text: string): number {
 
 function buildConversionLandingUrl(script: GeneratedScript): string | null {
   const context = script.conversionContext;
-  if (!context?.comparatorBaseUrl || !context.landingPath) return null;
+  const preferredCanonical =
+    script.offerDecisionSnapshot?.canonicalUrl || context?.canonicalUrl;
+  const rawBaseOrCanonical =
+    preferredCanonical ||
+    (context?.comparatorBaseUrl && context?.landingPath
+      ? `${context.comparatorBaseUrl.replace(/\/$/, '')}${context.landingPath}`
+      : null);
+  if (!rawBaseOrCanonical) return null;
   const campaign =
-    context.articleTitle
+    (context?.articleTitle || script.scriptTitle)
       .toLowerCase()
       .normalize('NFKD')
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 42) || 'bankier-news';
-  const url = new URL(
-    `${context.comparatorBaseUrl.replace(/\/$/, '')}${context.landingPath}`,
-  );
+  const url = new URL(rawBaseOrCanonical);
   url.searchParams.set('source', 'shorts');
   url.searchParams.set('campaign', campaign);
   url.searchParams.set('variant', 'standard');
@@ -220,6 +241,8 @@ export function ScriptWorkbench({
   onDismissNotebookError,
   onDismissNotebookWarning,
   onTrackAffiliateEvent,
+  onUpdateOfferSnapshot,
+  updatingSnapshot = false,
   assembledVideo,
   assembling,
   assembleError,
@@ -242,6 +265,12 @@ export function ScriptWorkbench({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
+  const effectiveCtaMode: CtaDecisionMode =
+    script?.offerDecisionSnapshot?.ctaMode ??
+    script?.matchedOffer?.ctaMode ??
+    script?.conversionContext?.ctaMode ??
+    (script?.matchedOffer ? 'product_card' : 'neutral_cta');
+
   const liveRetentionQa = useMemo(() => {
     if (!script) return null;
     return (
@@ -252,9 +281,10 @@ export function ScriptWorkbench({
         videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
         triggersUsed: script.hookAnalysis?.triggersUsed,
         requireStrategyTags: true,
+        ctaMode: effectiveCtaMode,
       })
     );
-  }, [script]);
+  }, [script, effectiveCtaMode]);
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -1438,6 +1468,242 @@ export function ScriptWorkbench({
             </div>
           </div>
 
+          {/* Decyzja CTA i Karta 9:16 (Pre-TTS Control Block, Zero LLM / Zero TTS Cost) */}
+          {(() => {
+            const snap: OfferDecisionSnapshot | undefined = script.offerDecisionSnapshot;
+            const candidates: OfferSnapshotCandidate[] = script.offerCandidates ?? [];
+            const modeLabels: Array<{ id: CtaDecisionMode; label: string }> = [
+              { id: 'product_card', label: 'Karta produktu' },
+              { id: 'category_or_calculator_card', label: 'Kategoria / Kalkulator' },
+              { id: 'neutral_cta', label: 'Neutralne CTA' },
+            ];
+            const selectedCandidateId =
+              effectiveCtaMode === 'product_card'
+                ? snap?.offerId || script.matchedOffer?.offerId || ''
+                : effectiveCtaMode === 'category_or_calculator_card'
+                ? snap?.calculatorId || snap?.categoryId || script.conversionContext?.calculatorId || ''
+                : '';
+            const displayLabel =
+              snap?.displayLabel ||
+              script.matchedOffer?.title ||
+              (effectiveCtaMode === 'neutral_cta'
+                ? 'Neutralne zakończenie (bez linku partnerskiego)'
+                : 'Zestawienie raport-finansowy24.pl');
+            const displayValue = snap?.displayValue || script.matchedOffer?.displayValue || '';
+            const displayBenefit =
+              snap?.displayBenefit ||
+              script.matchedOffer?.displayBenefit ||
+              (effectiveCtaMode === 'neutral_cta'
+                ? 'Widzowie nie są odsyłani do oferty — temat ma charakter czysto informacyjny.'
+                : 'Aktualne zestawienie i porównanie parametrów w jednym miejscu.');
+            const displayCta =
+              snap?.displayCta ||
+              script.matchedOffer?.displayCta ||
+              (effectiveCtaMode === 'neutral_cta'
+                ? 'Obserwuj kanał po codzienne analizy'
+                : 'Sprawdź na raport-finansowy24.pl');
+            const canonicalUrl =
+              snap?.canonicalUrl ||
+              script.matchedOffer?.canonicalUrl ||
+              script.conversionContext?.canonicalUrl ||
+              (effectiveCtaMode === 'neutral_cta'
+                ? ''
+                : 'https://raport-finansowy24.pl/savings');
+
+            return (
+              <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4 transition-colors">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800/80">
+                  <div className="space-y-0.5">
+                    <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                      Decyzja CTA i Karta 9:16
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Zmiana karty lub trybu aktualizuje podgląd 9:16 i kartę końcową bez regeneracji skryptu ani płatnego lektora.
+                    </p>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                    {snap ? (
+                      <>
+                        Dopasowanie: <strong className="text-slate-800 dark:text-slate-200">{snap.fitScore}/100</strong>
+                        {snap.sourceVersion ? ` · Katalog ${snap.sourceVersion}` : ''}
+                      </>
+                    ) : (
+                      'Tryb zapisany'
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Tryb karty końcowej
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800 rounded-xl">
+                      {modeLabels.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={updatingSnapshot || !onUpdateOfferSnapshot}
+                          onClick={() => {
+                            if (m.id === effectiveCtaMode) return;
+                            onUpdateOfferSnapshot?.({ ctaMode: m.id });
+                          }}
+                          className={`flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            effectiveCtaMode === m.id
+                              ? 'bg-white dark:bg-[#0F1623] text-emerald-700 dark:text-emerald-400 font-semibold shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="cta-candidate-select"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                    >
+                      Wybierz ofertę lub kalkulator z katalogu
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <select
+                        id="cta-candidate-select"
+                        disabled={updatingSnapshot || !onUpdateOfferSnapshot || candidates.length === 0}
+                        value={selectedCandidateId}
+                        onChange={(e) => {
+                          const picked = candidates.find(
+                            (c) => (c.offerId || c.calculatorId || c.categoryId || c.id) === e.target.value,
+                          );
+                          if (!picked) return;
+                          onUpdateOfferSnapshot?.({
+                            ctaMode: picked.ctaMode,
+                            ...(picked.offerId ? { offerId: picked.offerId } : {}),
+                            ...(picked.categoryId || picked.calculatorId
+                              ? { categoryId: picked.calculatorId || picked.categoryId }
+                              : {}),
+                          });
+                        }}
+                        className="w-full px-3 py-1.5 text-xs bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 disabled:opacity-50"
+                      >
+                        {candidates.length === 0 ? (
+                          <option value="">Brak zapisanych kandydatów (użyj przycisków trybu)</option>
+                        ) : (
+                          candidates.map((cand) => {
+                            const val = cand.offerId || cand.calculatorId || cand.categoryId || cand.id;
+                            const tag =
+                              cand.ctaMode === 'product_card' ? 'Oferta' : 'Kalkulator/Kategoria';
+                            return (
+                              <option key={`${cand.ctaMode}-${cand.id}`} value={val}>
+                                [{tag} · {cand.fitScore}/100] {cand.label}
+                              </option>
+                            );
+                          })
+                        )}
+                      </select>
+                      {updatingSnapshot && (
+                        <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {snap?.fitReason && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    <strong className="text-slate-800 dark:text-slate-200">Uzasadnienie dopasowania:</strong>{' '}
+                    {snap.fitReason}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/70 dark:divide-slate-800/80 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl">
+                  <div className="p-3 space-y-0.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                      Nagłówek karty
+                    </div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2">
+                      {displayLabel}
+                    </div>
+                  </div>
+                  <div className="p-3 space-y-0.5 tabular-nums">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                      Kluczowy parametr
+                    </div>
+                    <div className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                      {displayValue || 'Brak (czysta korzyść)'}
+                    </div>
+                  </div>
+                  <div className="p-3 space-y-0.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                      Główna korzyść
+                    </div>
+                    <div className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2">
+                      {displayBenefit}
+                    </div>
+                  </div>
+                  <div className="p-3 space-y-0.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 font-semibold">
+                      Przycisk CTA
+                    </div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {displayCta}
+                    </div>
+                  </div>
+                </div>
+
+                {canonicalUrl && effectiveCtaMode !== 'neutral_cta' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
+                    <a
+                      href={canonicalUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() =>
+                        onTrackAffiliateEvent?.(
+                          snap?.offerId || snap?.calculatorId || snap?.categoryId || 'snapshot-cta',
+                          'click',
+                          canonicalUrl,
+                          {
+                            ctaMode: effectiveCtaMode,
+                            categoryId: snap?.categoryId,
+                            calculatorId: snap?.calculatorId,
+                            snapshotId: snap?.id,
+                            canonicalUrl,
+                          },
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 hover:underline font-mono truncate max-w-full"
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{canonicalUrl}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        copyText('snapshot-canonical-url', canonicalUrl);
+                        onTrackAffiliateEvent?.(
+                          snap?.offerId || snap?.calculatorId || snap?.categoryId || 'snapshot-cta',
+                          'click',
+                          canonicalUrl,
+                          {
+                            ctaMode: effectiveCtaMode,
+                            categoryId: snap?.categoryId,
+                            calculatorId: snap?.calculatorId,
+                            snapshotId: snap?.id,
+                            canonicalUrl,
+                          },
+                        );
+                      }}
+                      className="px-2.5 py-1 text-xs font-medium bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      {copiedKey === 'snapshot-canonical-url' ? 'Skopiowano URL' : 'Kopiuj kanoniczny URL'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Auto Stock Matcher (Pixabay + Pexels) + One-Take TTS + FFmpeg 9:16 Assembly */}
           <StockProductionStudio
             script={script}
@@ -1936,8 +2202,10 @@ export function ScriptWorkbench({
                         <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
                           {qa.hasGenericCtaFiller
                             ? 'Usuń ogólnik typu „dobrze sprawdź” — podaj konkretny powód kliknięcia.'
-                            : !qa.ctaHasDomain
+                            : !qa.ctaHasDomain && effectiveCtaMode !== 'neutral_cta'
                             ? 'Dodaj domenę raport-finansowy24.pl w ostatniej scenie.'
+                            : effectiveCtaMode === 'neutral_cta'
+                            ? 'Dodaj neutralne zamknięcie lub payoff (np. „obserwuj kanał”, „sprawdź źródło”).'
                             : 'Dodaj jasny payoff w CTA (np. „porównaj w kalkulatorze”, „sprawdź ranking”).'}
                         </p>
                       )}
@@ -1998,126 +2266,147 @@ export function ScriptWorkbench({
             );
           })()}
 
-          {/* Matched Affiliate Offer Panel */}
-          {script.matchedOffer && (
-            <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-3 transition-colors">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3 min-w-0">
-                  {script.matchedOffer.logoUrl && (
-                    <img
-                      src={`/api/media/proxy?url=${encodeURIComponent(
-                        script.matchedOffer.logoUrl,
-                      )}`}
-                      alt={script.matchedOffer.title}
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-lg object-contain bg-white dark:bg-slate-100 border border-slate-200 dark:border-slate-700 p-1 shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                      Dopasowana oferta z toomasz-money.oferty-kredytowe.pl
+          {/* Matched Affiliate Offer / Calculator Panel */}
+          {script.matchedOffer && effectiveCtaMode !== 'neutral_cta' && (() => {
+            const matched = script.matchedOffer;
+            const publicUrl = matched.canonicalUrl || matched.targetUrl;
+            const trackMeta = {
+              ctaMode: matched.ctaMode ?? effectiveCtaMode,
+              categoryId: matched.categoryId ?? script.offerDecisionSnapshot?.categoryId,
+              calculatorId: matched.calculatorId ?? script.offerDecisionSnapshot?.calculatorId,
+              snapshotId: matched.snapshotId ?? script.offerDecisionSnapshot?.id,
+              canonicalUrl: publicUrl,
+            };
+            return (
+              <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-3 transition-colors">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {matched.logoUrl && (
+                      <img
+                        src={`/api/media/proxy?url=${encodeURIComponent(
+                          matched.logoUrl,
+                        )}`}
+                        alt={matched.title}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-lg object-contain bg-white dark:bg-slate-100 border border-slate-200 dark:border-slate-700 p-1 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {trackMeta.ctaMode === 'category_or_calculator_card'
+                          ? 'Dopasowany kalkulator / kategoria na raport-finansowy24.pl'
+                          : 'Dopasowana oferta na raport-finansowy24.pl'}
+                      </div>
+                      <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                        {matched.title}
+                      </h3>
                     </div>
-                    <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                      {script.matchedOffer.title}
-                    </h3>
+                  </div>
+                  <div className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                    {matched.categoryLabel}
+                    <span aria-hidden="true"> · </span>
+                    Dopasowanie: {matched.relevanceScore}/100
                   </div>
                 </div>
-                <div className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums">
-                  {script.matchedOffer.categoryLabel}
-                  <span aria-hidden="true"> · </span>
-                  Dopasowanie: {script.matchedOffer.relevanceScore}/100
-                </div>
-              </div>
 
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                {script.matchedOffer.relevanceReason}
-                {script.matchedOffer.highlights &&
-                  script.matchedOffer.highlights.length > 0 && (
-                    <>
-                      <span aria-hidden="true"> · </span>
-                      <span className="text-slate-800 dark:text-slate-200 font-medium">
-                        {script.matchedOffer.highlights.slice(0, 3).join(' · ')}
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {matched.relevanceReason}
+                  {matched.highlights &&
+                    matched.highlights.length > 0 && (
+                      <>
+                        <span aria-hidden="true"> · </span>
+                        <span className="text-slate-800 dark:text-slate-200 font-medium">
+                          {matched.highlights.slice(0, 3).join(' · ')}
+                        </span>
+                      </>
+                    )}
+                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      Mostek w scenie finałowej
+                    </div>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                      „{matched.clip3BridgeLine}”
+                    </p>
+                  </div>
+
+                  <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        Przypięty komentarz z linkiem kanonicznym
                       </span>
-                    </>
-                  )}
-              </p>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    Mostek w scenie finałowej
+                      <button
+                        type="button"
+                        onClick={() => {
+                          copyText('pinned-comment', matched.pinnedCommentText);
+                          onTrackAffiliateEvent?.(
+                            matched.offerId,
+                            'click',
+                            publicUrl,
+                            trackMeta,
+                          );
+                        }}
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 inline-flex items-center gap-1"
+                      >
+                        {copiedKey === 'pinned-comment' ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Skopiowano
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Kopiuj komentarz
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                      {matched.pinnedCommentText}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
-                    „{script.matchedOffer.clip3BridgeLine}”
-                  </p>
                 </div>
 
-                <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                      Przypięty komentarz z ofertą
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText('pinned-comment', script.matchedOffer!.pinnedCommentText)
-                      }
-                      className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 inline-flex items-center gap-1"
-                    >
-                      {copiedKey === 'pinned-comment' ? (
-                        <>
-                          <Check className="w-3 h-3" />
-                          Skopiowano
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          Kopiuj komentarz
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
-                    {script.matchedOffer.pinnedCommentText}
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
+                  <a
+                    href={publicUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() =>
+                      onTrackAffiliateEvent?.(
+                        matched.offerId,
+                        'click',
+                        publicUrl,
+                        trackMeta,
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 font-medium truncate max-w-full"
+                  >
+                    <Link2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{publicUrl}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      copyText('offer-url', publicUrl);
+                      onTrackAffiliateEvent?.(
+                        matched.offerId,
+                        'click',
+                        publicUrl,
+                        trackMeta,
+                      );
+                    }}
+                    className="px-2.5 py-1 text-xs font-medium bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {copiedKey === 'offer-url' ? 'Skopiowano link' : 'Kopiuj link kanoniczny'}
+                  </button>
                 </div>
               </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
-                <a
-                  href={script.matchedOffer.targetUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() =>
-                    onTrackAffiliateEvent?.(
-                      script.matchedOffer!.offerId,
-                      'click',
-                      script.matchedOffer!.targetUrl,
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 font-medium truncate max-w-full"
-                >
-                  <Link2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{script.matchedOffer.targetUrl}</span>
-                  <ExternalLink className="w-3 h-3 shrink-0" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    copyText('offer-url', script.matchedOffer!.targetUrl);
-                    onTrackAffiliateEvent?.(
-                      script.matchedOffer!.offerId,
-                      'click',
-                      script.matchedOffer!.targetUrl,
-                    );
-                  }}
-                  className="px-2.5 py-1 text-xs font-medium bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  {copiedKey === 'offer-url' ? 'Skopiowano link' : 'Kopiuj link oferty'}
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {script.conversionContext && (
             <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 rounded-2xl p-5 space-y-2">

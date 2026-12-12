@@ -38,13 +38,17 @@ import {
   addOrUpdateCustomOffer,
   deleteCustomOffer,
   ensureInitialOfferSync,
+  getCtaConversionReport,
   getOfferCatalog,
-  matchOffersToNews,
   recordAffiliateLinkEvent,
   startPeriodicOfferSync,
   syncOffersFromPortal,
   toggleOfferEnabled,
 } from './server/offers.ts';
+import {
+  getUnifiedOfferCatalog,
+  resolveOfferDecisionSnapshot,
+} from './server/offerDecision.ts';
 import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
 import { getComparatorContext, getComparatorStatus } from './server/comparator.ts';
 import {
@@ -79,9 +83,12 @@ import {
 import type {
   CanonicalHookFormula,
   CanonicalVideoFormat,
+  CtaDecisionMode,
   GeminiTtsVoice,
   GeneratedScript,
   HookFormula,
+  OfferDecisionSnapshot,
+  OfferIntegrationMode,
   StockSceneRole,
   VideoFormat,
 } from './src/types.ts';
@@ -276,12 +283,74 @@ async function bootstrap() {
   });
 
   app.post('/api/offers/match-preview', async (req, res) => {
-    await ensureInitialOfferSync();
     const title = String(req.body?.title || '');
     const summary = String(req.body?.summary || '');
     const category = req.body?.category ? String(req.body.category) : undefined;
-    const ranked = matchOffersToNews(title, summary, category).slice(0, 3);
-    res.json({ matches: ranked });
+    const resolved = await resolveOfferDecisionSnapshot({
+      articleTitle: title,
+      articleSummary: summary,
+      articleCategory: category,
+    });
+    res.json({
+      snapshot: resolved.snapshot,
+      candidates: resolved.candidates,
+      sourceVersion: resolved.catalog.sourceVersion,
+      matches: resolved.candidates
+        .filter((c) => c.ctaMode === 'product_card')
+        .slice(0, 3)
+        .map((c) => ({
+          offer: {
+            id: c.id,
+            title: c.label,
+            categoryLabel: c.categoryLabel,
+            targetUrl: c.canonicalUrl,
+            keyBenefit: c.displayBenefit,
+          },
+          score: c.fitScore,
+        })),
+    });
+  });
+
+  app.post('/api/offers/snapshot-resolve', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        articleTitle?: string;
+        articleSummary?: string;
+        articleCategory?: string;
+        offerMode?: OfferIntegrationMode;
+        ctaModeOverride?: CtaDecisionMode;
+        lockedOfferId?: string;
+        lockedCategoryId?: string;
+        forceRefreshCatalog?: boolean;
+      };
+      const resolved = await resolveOfferDecisionSnapshot({
+        articleTitle: String(body.articleTitle || ''),
+        articleSummary: String(body.articleSummary || ''),
+        articleCategory: body.articleCategory ? String(body.articleCategory) : undefined,
+        offerMode: body.offerMode,
+        ctaModeOverride: body.ctaModeOverride,
+        lockedOfferId: body.lockedOfferId ? String(body.lockedOfferId) : undefined,
+        lockedCategoryId: body.lockedCategoryId ? String(body.lockedCategoryId) : undefined,
+        forceRefreshCatalog: Boolean(body.forceRefreshCatalog),
+      });
+      res.json({
+        snapshot: resolved.snapshot,
+        candidates: resolved.candidates,
+        sourceVersion: resolved.catalog.sourceVersion,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Błąd rozwiązywania snapshotu CTA.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/offers/unified-catalog', async (req, res) => {
+    const force = req.query.refresh === '1';
+    res.json(await getUnifiedOfferCatalog(force));
+  });
+
+  app.get('/api/offers/conversion-report', (_req, res) => {
+    res.json(getCtaConversionReport());
   });
 
   app.post('/api/offers/custom', (req, res) => {
@@ -311,9 +380,19 @@ async function bootstrap() {
     const eventType: 'click' | 'impression' | 'script_use' =
       rawType === 'impression' || rawType === 'script_use' ? rawType : 'click';
     const targetUrl = req.body?.targetUrl ? String(req.body.targetUrl) : undefined;
+    const canonicalUrl = req.body?.canonicalUrl ? String(req.body.canonicalUrl) : undefined;
+    const ctaMode = req.body?.ctaMode ? String(req.body.ctaMode) : undefined;
+    const categoryId = req.body?.categoryId ? String(req.body.categoryId) : undefined;
+    const calculatorId = req.body?.calculatorId ? String(req.body.calculatorId) : undefined;
+    const snapshotId = req.body?.snapshotId ? String(req.body.snapshotId) : undefined;
     const catalog = recordAffiliateLinkEvent({
       offerId: req.params.id,
       targetUrl,
+      canonicalUrl,
+      ctaMode,
+      categoryId,
+      calculatorId,
+      snapshotId,
       eventType,
     });
     res.json(catalog);
@@ -460,11 +539,15 @@ async function bootstrap() {
         sceneCountMode: body.sceneCountMode ?? 'auto',
         offerMode: body.offerMode ?? 'bridge_and_comment',
         lockedOfferId: body.lockedOfferId,
+        lockedCategoryId: body.lockedCategoryId,
+        ctaModeOverride: body.ctaModeOverride,
+        offerDecisionSnapshot: body.offerDecisionSnapshot,
         useSearchGrounding: body.useSearchGrounding ?? true,
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
         ...(systemPromptDirective ? { systemPromptDirective } : {}),
       });
 
+      const snapshot = result.offerDecisionSnapshot;
       const pipelineRunId = `run_flow_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const resultRecord = result as GeneratedScript & Record<string, unknown>;
       void persistPipelineRun({
@@ -477,30 +560,56 @@ async function bootstrap() {
           : typeof resultRecord.hookText === 'string'
           ? resultRecord.hookText
           : result.clips?.[0]?.voiceoverPl || body.articleTitle.trim(),
-        ctaText: typeof resultRecord.ctaText === 'string' ? resultRecord.ctaText : undefined,
+        ctaText: typeof resultRecord.ctaText === 'string' ? resultRecord.ctaText : snapshot?.displayCta,
         selectedHookVariant: typeof resultRecord.hookFormula === 'string' ? resultRecord.hookFormula : undefined,
         facts: effectiveFacts,
         plan: result,
-        qualityGate: { source: 'bankier.pl', comparator: Boolean(comparatorContext) },
+        qualityGate: {
+          source: 'bankier.pl',
+          comparator: Boolean(comparatorContext),
+          offerDecisionSnapshot: snapshot ?? null,
+        },
         architecture: result.clips || [],
       }).catch((error) => console.warn('[Supabase] Nie zapisano przebiegu Flow:', error));
 
-      if (result.matchedOffer) {
+      if (snapshot && snapshot.ctaMode !== 'neutral_cta') {
         recordAffiliateLinkEvent({
-          offerId: result.matchedOffer.offerId,
-          targetUrl: result.matchedOffer.targetUrl,
+          offerId: snapshot.offerId || snapshot.calculatorId || snapshot.categoryId || snapshot.id,
+          targetUrl: snapshot.internalTrackingUrl || snapshot.canonicalUrl,
+          canonicalUrl: snapshot.canonicalUrl,
+          ctaMode: snapshot.ctaMode,
+          categoryId: snapshot.categoryId,
+          calculatorId: snapshot.calculatorId,
+          snapshotId: snapshot.id,
           eventType: 'script_use',
         });
       }
+
+      const derivedLandingPath = snapshot?.canonicalUrl
+        ? (() => {
+            try {
+              return new URL(snapshot.canonicalUrl).pathname || comparatorContext.landingPath;
+            } catch {
+              return comparatorContext.landingPath;
+            }
+          })()
+        : comparatorContext.landingPath;
 
       res.json({
         ...result,
         conversionContext: {
           comparatorBaseUrl: comparatorContext.comparatorBaseUrl,
-          landingPath: comparatorContext.landingPath,
+          landingPath: derivedLandingPath,
           sourceTag: comparatorContext.sourceTag,
-          recommendedCategory: comparatorContext.recommendedCategory,
+          recommendedCategory: snapshot?.categoryId || comparatorContext.recommendedCategory,
           articleTitle: comparatorContext.articleTitle,
+          ...(snapshot ? {
+            ctaMode: snapshot.ctaMode,
+            canonicalUrl: snapshot.canonicalUrl,
+            categoryId: snapshot.categoryId,
+            calculatorId: snapshot.calculatorId,
+            snapshotId: snapshot.id,
+          } : {}),
         },
       });
     } catch (err) {
@@ -521,6 +630,7 @@ async function bootstrap() {
         videoFormat?: VideoFormat | CanonicalVideoFormat;
         hookFormula?: HookFormula | CanonicalHookFormula;
         triggersUsed?: string[];
+        ctaMode?: CtaDecisionMode;
         forceRegenerate?: boolean;
         clips?: Array<{
           clipIndex: number;
@@ -585,6 +695,7 @@ async function bootstrap() {
         triggersUsed: Array.isArray(body.triggersUsed)
           ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
           : undefined,
+        ctaMode: body.ctaMode,
         forceRegenerate: Boolean(body.forceRegenerate),
         requireStockReady: true,
         clips,
@@ -698,6 +809,7 @@ async function bootstrap() {
         hookFormula?: HookFormula | CanonicalHookFormula;
         videoFormat?: VideoFormat | CanonicalVideoFormat;
         triggersUsed?: string[];
+        offerDecisionSnapshot?: OfferDecisionSnapshot;
       };
 
       if (!body.jobId) {
@@ -725,7 +837,11 @@ async function bootstrap() {
         status: 'queued',
         updatedAt: new Date().toISOString(),
       });
-      void persistShortJob({ id: body.jobId, status: 'queued' })
+      void persistShortJob({
+        id: body.jobId,
+        status: 'queued',
+        ...(body.offerDecisionSnapshot ? { shortMetadata: { offerDecisionSnapshot: body.offerDecisionSnapshot } } : {}),
+      })
         .catch((error) => console.warn('[Supabase] Nie zapisano kolejki renderowania:', error));
 
       void (async () => {
@@ -753,6 +869,7 @@ async function bootstrap() {
             triggersUsed: Array.isArray(body.triggersUsed)
               ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
               : undefined,
+            offerDecisionSnapshot: body.offerDecisionSnapshot,
           });
           writeRenderJobStatus(body.jobId!, {
             status: 'completed',
@@ -778,6 +895,7 @@ async function bootstrap() {
             outputFilename: typeof assembledRecord.filename === 'string' ? assembledRecord.filename : undefined,
             durationSeconds: resolvedDurationSeconds,
             fileSizeBytes: typeof assembledRecord.fileSizeBytes === 'number' ? assembledRecord.fileSizeBytes : undefined,
+            ...(body.offerDecisionSnapshot ? { shortMetadata: { offerDecisionSnapshot: body.offerDecisionSnapshot } } : {}),
           }).catch((error) => console.warn('[Supabase] Nie zapisano zakończenia renderowania:', error));
           return result;
         } catch (err) {

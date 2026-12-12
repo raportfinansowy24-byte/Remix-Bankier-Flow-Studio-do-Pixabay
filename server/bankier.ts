@@ -11,7 +11,10 @@ import {
   runWithGeminiFailover,
   shouldFallbackToLiteModel,
 } from './gemini.ts';
-import { matchOffersToNews } from './offers.ts';
+import {
+  getSyncCachedUnifiedCatalog,
+  resolveOfferDecisionSyncFromCatalog,
+} from './offerDecision.ts';
 
 async function runBankierGeminiWithLiteFallback(
   contextSummary: string,
@@ -181,26 +184,38 @@ const NEWS_FEED_SOURCES: FeedSourceConfig[] = [
 let lastServedTitles = new Set<string>();
 
 function annotateOfferFit(items: NewsItem[]): NewsItem[] {
+  const catalog = getSyncCachedUnifiedCatalog();
   return items.map((item) => {
-    const best = matchOffersToNews(item.title, item.summary, item.category)[0];
-    const score = Math.min(100, Math.max(0, Math.round(best?.score ?? 0)));
-    const status = score >= 70 ? 'strong' : score >= 40 ? 'possible' : 'informational';
-    const reason = best
-      ? status === 'strong'
-        ? 'Naturalny mostek do konkretnej oferty z katalogu.'
-        : status === 'possible'
-        ? 'Możliwe dopasowanie, ale CTA wymaga ręcznej oceny.'
-        : 'Brak mocnego, naturalnego dopasowania do aktywnej oferty.'
-      : 'Katalog ofert jest chwilowo niedostępny — news pozostaje dostępny.';
+    const { snapshot } = resolveOfferDecisionSyncFromCatalog({
+      catalog,
+      articleTitle: item.title,
+      articleSummary: item.summary,
+      articleCategory: item.category,
+    });
+    const score = Math.min(100, Math.max(0, Math.round(snapshot.fitScore)));
+    const status =
+      snapshot.ctaMode === 'product_card'
+        ? 'strong'
+        : snapshot.ctaMode === 'category_or_calculator_card'
+        ? 'possible'
+        : 'informational';
 
     return {
       ...item,
       offerFit: {
         score,
         status,
-        ...(best?.offer.category ? { offerCategory: best.offer.category } : {}),
-        ...(best?.offer.title ? { offerTitle: best.offer.title } : {}),
-        reason,
+        ctaMode: snapshot.ctaMode,
+        ...(snapshot.categoryId
+          ? { offerCategory: snapshot.categoryId as NewsItem['offerFit'] extends infer T ? T extends { offerCategory?: infer C } ? C : never : never }
+          : {}),
+        offerTitle: snapshot.displayLabel,
+        ...(snapshot.categoryId ? { categoryId: snapshot.categoryId } : {}),
+        ...(snapshot.calculatorId ? { calculatorId: snapshot.calculatorId } : {}),
+        ...(snapshot.canonicalUrl ? { canonicalUrl: snapshot.canonicalUrl } : {}),
+        displayLabel: snapshot.displayLabel,
+        sourceVersion: snapshot.sourceVersion,
+        reason: snapshot.fitReason,
       },
     };
   });

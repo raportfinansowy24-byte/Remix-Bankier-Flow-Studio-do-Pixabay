@@ -371,20 +371,48 @@ export function NewsSidebar({
                       {item.viralReason}
                     </p>
                   )}
-                  {item.offerFit && (
-                    <p
-                      className={`text-[11px] mt-1.5 font-medium line-clamp-2 leading-snug ${
-                        item.offerFit.status === 'strong'
-                          ? 'text-sky-700 dark:text-sky-400'
-                          : item.offerFit.status === 'possible'
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      Oferta: {item.offerFit.status === 'strong' ? 'mocne' : item.offerFit.status === 'possible' ? 'możliwe' : 'informacyjne'} · {item.offerFit.score}/100
-                      {item.offerFit.offerTitle ? ` · ${item.offerFit.offerTitle}` : ''}
-                    </p>
-                  )}
+                  {item.offerFit && (() => {
+                    const mode = item.offerFit.ctaMode ?? (
+                      item.offerFit.status === 'strong'
+                        ? 'product_card'
+                        : item.offerFit.status === 'possible'
+                        ? 'category_or_calculator_card'
+                        : 'neutral_cta'
+                    );
+                    const modeLabel =
+                      mode === 'product_card'
+                        ? 'Oferta'
+                        : mode === 'category_or_calculator_card'
+                        ? 'Kalkulator · Kategoria'
+                        : 'Neutralne CTA';
+                    const labelText = item.offerFit.displayLabel || item.offerFit.offerTitle;
+                    let canonicalPath = '';
+                    if (item.offerFit.canonicalUrl) {
+                      try {
+                        const parsed = new URL(item.offerFit.canonicalUrl);
+                        if (parsed.pathname && parsed.pathname !== '/') {
+                          canonicalPath = parsed.pathname;
+                        }
+                      } catch {
+                        // ignore invalid URL
+                      }
+                    }
+                    const toneClass =
+                      mode === 'product_card'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : mode === 'category_or_calculator_card'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : 'text-slate-500 dark:text-slate-400';
+                    return (
+                      <p
+                        className={`text-[11px] mt-1.5 font-medium line-clamp-2 leading-snug tabular-nums ${toneClass}`}
+                      >
+                        {modeLabel} · {item.offerFit.score}/100
+                        {labelText ? ` · ${labelText}` : ''}
+                        {canonicalPath ? ` · ${canonicalPath}` : ''}
+                      </p>
+                    );
+                  })()}
                   <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 leading-relaxed">
                     {item.summary
                       ? item.summary

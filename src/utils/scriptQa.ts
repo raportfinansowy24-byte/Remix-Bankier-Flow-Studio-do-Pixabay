@@ -1,6 +1,7 @@
 import {
   type CanonicalHookFormula,
   type CanonicalVideoFormat,
+  type CtaDecisionMode,
   type RetentionQaBareNumber,
   type RetentionQaReport,
   type StockSceneClip,
@@ -186,9 +187,9 @@ const VALID_PREFIX_BEFORE_RE =
 function maskSafeNonMetricTokens(raw: string): string {
   return String(raw || '')
     .replace(/https?:\/\/\S+/gi, (m) => ' '.repeat(m.length))
-    .replace(/\braport[- ]finansowy24\.pl\b/gi, (m) => ' '.repeat(m.length))
-    .replace(/\bbankier\.pl\b/gi, (m) => ' '.repeat(m.length))
-    .replace(/\b[a-z0-9-]*24\.(?:pl|com|eu)\b/gi, (m) => ' '.repeat(m.length))
+    .replace(/\braport[- ]finansowy24\.pl(?:\/[^\s.,;!?)]*)?/gi, (m) => ' '.repeat(m.length))
+    .replace(/\bbankier\.pl(?:\/[^\s.,;!?)]*)?/gi, (m) => ' '.repeat(m.length))
+    .replace(/\b[a-z0-9-]*24\.(?:pl|com|eu)(?:\/[^\s.,;!?)]*)?/gi, (m) => ' '.repeat(m.length))
     .replace(/\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b/g, (m) => ' '.repeat(m.length))
     .replace(/\b(?:199\d|20[0-3]\d)\b/g, (m) => ' '.repeat(m.length));
 }
@@ -246,10 +247,14 @@ const GENERIC_CTA_FILLER_RE =
   /(?<![\p{L}\p{N}])(?:dobrze\s+sprawd[źz]|warto\s+si[ęe]\s+zastanowi[ćc]|pami[ęe]taj\s+o\s+ryzyku|ka[żz]da\s+inwestycja\s+wi[ąa][żz]e\s+si[ęe]|przed\s+podj[ęe]ciem\s+decyzji\s+sprawd[źz])(?![\p{L}\p{N}])/iu;
 
 const CTA_PAYOFF_SIGNAL_RE =
-  /kalkulator|porówn|ranking|zestawieni|policz|wylicz|symulacj|sprawd[źz]\s+(?:ile|warunk|opłat|rat|zysk|ofert|lokat|koszt|w\s+kalkulator|w\s+ranking|list|tabel|swoją|swój)|oszczędz|stracisz|zyskasz|przelicz|bez\s+ukrytych|tabela|aktualne\s+warunki|pełne\s+zestawienie/i;
+  /kalkul|porówn|ranking|zestawieni|policz|wylicz|oblicz|przelicz|symulacj|sprawd[źz],?\s+(?:ile|warunk|opłat|rat|zysk|ofert|lokat|kont|kredyt|koszt|prowiz|oprocent|stawk|skład|podat|limit|próg|wynik|w\s+kalkulator|w\s+ranking|list|tabel|swoją|swój|swoje|swoich)|zobacz,?\s+(?:ile|ranking|zestawieni|kalkulator|porówn|warunk|ofert|lokat|stawk)|oszczęd|stracisz|zyskasz|zapłacisz|dopłacisz|zostanie|bez\s+ukrytych|tabela|aktualne\s+warunki|pełne\s+zestawienie/i;
+
+const NEUTRAL_CTA_PAYOFF_RE =
+  /szczegół|źródł|obserwuj|analiz|komentarz|podsumow|zobacz|sprawd[źz]\s+(?:pełny|cały|szczegóły|w\s+źródle)|bankier\.pl/i;
 
 export function evaluateCtaQuality(
   clips: Array<{ index: number; voiceoverPl?: string; onScreenText?: string; role?: string }>,
+  ctaMode?: CtaDecisionMode,
 ): {
   hasGenericCtaFiller: boolean;
   ctaHasDomain: boolean;
@@ -265,6 +270,17 @@ export function evaluateCtaQuality(
   }
   const lastVoiceNormalized = normalizeVoiceoverForKaraokeDisplay(lastClip.voiceoverPl || '');
   const lastCombined = `${lastClip.voiceoverPl || ''} ${lastVoiceNormalized} ${lastClip.onScreenText || ''}`;
+
+  if (ctaMode === 'neutral_cta') {
+    const ctaHasPayoff =
+      CTA_PAYOFF_SIGNAL_RE.test(lastCombined) ||
+      NEUTRAL_CTA_PAYOFF_RE.test(lastCombined);
+    return {
+      hasGenericCtaFiller,
+      ctaHasDomain: true,
+      ctaHasPayoff,
+    };
+  }
 
   const ctaHasDomain =
     /raport[- ]finansowy24\.pl|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery/i.test(lastCombined);
@@ -290,6 +306,7 @@ export function evaluateRetentionQa(params: {
   videoFormat?: string | null;
   triggersUsed?: string[] | null;
   requireStrategyTags?: boolean;
+  ctaMode?: CtaDecisionMode;
 }): RetentionQaReport {
   const ordered = [...params.clips].sort((a, b) => a.index - b.index);
   const errors: string[] = [];
@@ -370,18 +387,20 @@ export function evaluateRetentionQa(params: {
     );
   }
 
-  const ctaCheck = evaluateCtaQuality(ordered);
+  const ctaCheck = evaluateCtaQuality(ordered, params.ctaMode);
   if (ctaCheck.hasGenericCtaFiller) {
     errors.push(
       'Wykryto zakazany ogólnik regulaminowy typu „dobrze sprawdź”. Zastąp go konkretnym powodem kliknięcia.',
     );
   }
-  if (!ctaCheck.ctaHasDomain) {
+  if (!ctaCheck.ctaHasDomain && params.ctaMode !== 'neutral_cta') {
     errors.push('Ostatnia scena CTA musi kierować widza na domenę raport-finansowy24.pl.');
   }
   if (!ctaCheck.ctaHasPayoff) {
     errors.push(
-      'Ostatnia scena CTA nie komunikuje jasnego payoffu (powodu kliknięcia: kalkulator, porównanie, ranking lub wyliczenie).',
+      params.ctaMode === 'neutral_cta'
+        ? 'Ostatnia scena nie ma wyraźnego domknięcia informacyjnego (np. szczegóły w źródle, pełna analiza).'
+        : 'Ostatnia scena CTA nie komunikuje jasnego payoffu (powodu kliknięcia: kalkulator, porównanie, ranking lub wyliczenie).',
     );
   }
 
@@ -391,6 +410,7 @@ export function evaluateRetentionQa(params: {
   return {
     passed: errors.length === 0,
     status,
+    ...(params.ctaMode ? { ctaMode: params.ctaMode } : {}),
     hookWordCount,
     hookHasNumericToken,
     hookFormula,
@@ -529,6 +549,7 @@ export function evaluatePreRenderQa(params: {
   hookFormula?: string | null;
   videoFormat?: string | null;
   triggersUsed?: string[] | null;
+  ctaMode?: CtaDecisionMode;
 }): Pick<VideoAssemblyQaReport, 'status' | 'warnings' | 'errors'> & {
   noDuplicateSentences: boolean;
   wordBudgetOk: boolean;
@@ -552,6 +573,7 @@ export function evaluatePreRenderQa(params: {
     videoFormat: params.videoFormat,
     triggersUsed: params.triggersUsed,
     requireStrategyTags: requireTags,
+    ctaMode: params.ctaMode,
   });
 
   const firstClip = params.clips[0];

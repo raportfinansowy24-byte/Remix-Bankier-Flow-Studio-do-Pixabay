@@ -1,6 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
-  type AffiliateOffer,
   type CanonicalHookFormula,
   type CanonicalVideoFormat,
   type FailoverNotice,
@@ -9,9 +8,13 @@ import {
   type GeminiQuotaStatusResponse,
   type GeneratedScript,
   type GroundingSource,
+  type MatchedOfferResult,
+  type OfferDecisionSnapshot,
+  type OfferSnapshotCandidate,
   type ScriptGenerationRequest,
 } from '../src/types.ts';
 import {
+  evaluateCtaQuality,
   evaluatePreRenderQa,
   evaluateRetentionQa,
   hasConcreteNumericToken,
@@ -21,7 +24,10 @@ import {
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
-import { ensureInitialOfferSync, matchOffersToNews } from './offers.ts';
+import {
+  resolveOfferDecisionSnapshot,
+  validateEndCardReadability,
+} from './offerDecision.ts';
 
 export interface GeminiKeySlot {
   index: number;
@@ -1239,50 +1245,27 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
     }
   }
 
-  const catalog = await ensureInitialOfferSync();
-  const rankedOffers = matchOffersToNews(
-    req.articleTitle,
-    req.articleText,
-    req.articleCategory,
-  );
+  const resolvedDecision = await resolveOfferDecisionSnapshot({
+    articleTitle: req.articleTitle,
+    articleSummary: req.articleText,
+    articleCategory: req.articleCategory,
+    offerMode: req.offerMode,
+    ctaModeOverride: req.ctaModeOverride,
+    lockedOfferId: req.lockedOfferId,
+    lockedCategoryId: req.lockedCategoryId,
+  });
 
-  let candidateOffers: Array<{ offer: AffiliateOffer; score: number }> = [];
-  if (req.offerMode !== 'none') {
-    if (req.lockedOfferId) {
-      const locked =
-        rankedOffers.find((r) => r.offer.id === req.lockedOfferId) ??
-        (() => {
-          const fromCatalog = catalog.offers.find((o) => o.id === req.lockedOfferId);
-          return fromCatalog ? { offer: fromCatalog, score: 98 } : undefined;
-        })();
-      if (locked) candidateOffers = [locked];
-    }
-    if (candidateOffers.length === 0) {
-      const productPool = rankedOffers.filter(
-        (r) => r.offer.sourceType !== 'portal-category',
-      );
-      const effectivePool = productPool.length > 0 ? productPool : rankedOffers;
-      const topCategory = effectivePool[0]?.offer.category;
-      const primaryPicks = effectivePool
-        .filter((item) => item.offer.category === topCategory)
-        .slice(0, 3);
-      const selectedIds = new Set(primaryPicks.map((p) => p.offer.id));
-      const seenCats = new Set<string>(topCategory ? [topCategory] : []);
-      const extraPicks: Array<{ offer: AffiliateOffer; score: number }> = [];
+  let snapshot: OfferDecisionSnapshot = req.offerDecisionSnapshot
+    ? validateEndCardReadability(req.offerDecisionSnapshot).sanitized
+    : resolvedDecision.snapshot;
 
-      for (const item of effectivePool) {
-        if (selectedIds.has(item.offer.id)) continue;
-        if (!seenCats.has(item.offer.category)) {
-          seenCats.add(item.offer.category);
-          extraPicks.push(item);
-          selectedIds.add(item.offer.id);
-        }
-        if (primaryPicks.length + extraPicks.length >= 6) break;
-      }
-
-      candidateOffers = [...primaryPicks, ...extraPicks];
-    }
+  if (req.offerMode === 'none' && snapshot.ctaMode !== 'neutral_cta') {
+    snapshot = resolvedDecision.snapshot;
   }
+
+  const offerCandidates: OfferSnapshotCandidate[] = resolvedDecision.candidates;
+  const isNeutralCta = snapshot.ctaMode === 'neutral_cta';
+  const publicPortalUrl = snapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
 
   const sceneCountDirective =
     req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
@@ -1319,55 +1302,53 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
   * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s), OBOWIĄZKOWA konkretna liczba/%/kwota z newsa (z jednostką!), ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
   * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat"), mieszają minimum 3 z 6 wyzwalaczy psychologicznych (FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja). KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
   * Dowód i wiarygodność: ${evidenceDirective}
-  * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba sprawdzenia wyliczeń lub rankingu.
-  * Ostatnia scena ("role": "payoff_cta"): ZAKAZ formułek typu „dobrze sprawdź” — daj konkretny PAYOFF wynikający ze scen środkowych (np. policz zysk netto po opłacie w kalkulatorze lub porównaj stawki w rankingu) i skieruj na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) oraz "raport-finansowy24.pl" (w napisie).
+  * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba ${isNeutralCta ? 'poznania pełnego kontekstu' : 'sprawdzenia wyliczeń lub rankingu'}.
+  * Ostatnia scena ("role": "payoff_cta"): ZAKAZ formułek typu „dobrze sprawdź” — ${
+    isNeutralCta
+      ? 'domknij materiał neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę” lub „Obserwuj po więcej informacji finansowych”) BEZ wymuszania linku ani karty bankowej.'
+      : `daj konkretny PAYOFF wynikający ze scen środkowych i naturalny, krótki mostek do karty (${snapshot.displayLabel}) na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) oraz "raport-finansowy24.pl" (w napisie). Nazwy banków, kwoty premii i dokładne oprocentowanie zostaw przede wszystkim na karcie ekranowej.`
+  }
   * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę).
   * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta).
-- KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE wraz z jednostką w odpowiedniej polskiej odmianie (np. "jeden i osiem dziesiątych procenta opłaty", "sto tysięcy złotych limitu", "raport finansowy dwadzieścia cztery kropka pl"). Zero "https://" w tekście mówionym!
+- KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE wraz z jednostką w odpowiedniej polskiej odmianie (np. "jeden i osiem dziesiątych procenta opłaty", "sto tysięcy złotych limitu"${isNeutralCta ? '' : ', "raport finansowy dwadzieścia cztery kropka pl"'}). Zero "https://" w tekście mówionym!
 - ŹRÓDŁO FAKTÓW ("sourceLabel") I KONTEKST POLSKI:
-  * Ustaw główne pole "sourceLabel" na zwięzłą etykietę źródła faktów (np. "Źródło: Bankier.pl / dane ZUS" gdy temat dotyczy emerytur/ZUS/składek/waloryzacji albo "Źródło: Bankier.pl").
+  * Ustaw główne pole "sourceLabel" na zwięzłą etykietę źródła faktów z Bankier.pl (np. "Źródło: Bankier.pl / dane ZUS" gdy temat dotyczy emerytur/ZUS/składek/waloryzacji albo "Źródło: Bankier.pl"). Fakty i liczby newsa pochodzą wyłącznie z Bankier.pl — nigdy nie zastępuj ich danymi z porównywarki.
   * Dla scen faktowych ("fact", "proof", "context") ustaw "clips[].sourceLabel" zgodne z powyższym źródłem, a dla "hook" i "payoff_cta" zostaw pusty ciąg lub pomiń.
   * Cały kontekst osadzaj w realiach polskich (PLN, NBP, ZUS, KNF, MF, polskie banki), bez dolarów czy amerykańskich odniesień, chyba że news wprost dotyczy USA/USD.
-- Tryb integracji oferty afiliacyjnej: ${req.offerMode}
+- Tryb decyzji CTA (ZAMROŻONY SNAPSHOT): ${snapshot.ctaMode} (integracja: ${req.offerMode})
 - Warianty hooka i CTA:
   * Wygeneruj dokładnie 3 warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy, z konkretną liczbą i jednostką z newsa; pamiętaj o zapisie słownym w "voiceoverOpening").
-  * Wygeneruj dokładnie 3 konwertujące warianty w "ctaAlternatives" dla ostatniej sceny prowadzące wyłącznie na raport-finansowy24.pl z jasnym payoffem (zapis słowny w "ctaVoiceoverPl", zwięzły zapis z "raport-finansowy24.pl" w "ctaOnScreenText").
+  * Wygeneruj dokładnie 3 warianty w "ctaAlternatives" dla ostatniej sceny zgodne z trybem ${snapshot.ctaMode}${isNeutralCta ? ' (neutralne domknięcia informacyjne bez linków afiliacyjnych)' : ` (prowadzące na raport-finansowy24.pl dla: ${snapshot.displayLabel})`} z zapisem słownym w "ctaVoiceoverPl".
 
 === 12 PUNKTÓW AUTOMATYZACJI (WYMAGANE POLA "socialMeta" ORAZ "automationPack" — ZWIĘŹLE!) ===
-- Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5 polskich fraz SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj klikalny tytuł pod wyszukiwanie. W opisach TikTok, YouTube Shorts i Instagram Reels daj 1–2 krótkie zdania z głównymi słowami kluczowymi, po 3–5 tagów oraz link "https://raport-finansowy24.pl".
-- Punkt 4 ("endScreenAndCards"): Krótki tekst karty ("cardHookText"), akcja ekranu końcowego ("endScreenCta") oraz przypięty komentarz ("pinnedComment" z "https://raport-finansowy24.pl", BEZ innych domen).
-- Punkt 5 ("thumbnailConcept"): Motyw wizualny ("visualMotif"), 2–4 słowa tekstu + raport-finansowy24.pl ("overlayWords") oraz wskazówka kontrastu ("contrastStyleNote").
-- Punkt 7 ("blogPostOutline"): Zwięzły szkielet wpisu SEO: "seoTitle", "metaDescription" (1 zdanie), 3 nagłówki "h2Sections", krótki szkic "shortDraftPl" (MAX 40–65 słów!) oraz "ctaUrl" równe "https://raport-finansowy24.pl".
+- Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5 polskich fraz SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj klikalny tytuł pod wyszukiwanie. W opisach TikTok, YouTube Shorts i Instagram Reels daj 1–2 krótkie zdania z głównymi słowami kluczowymi, po 3–5 tagów${isNeutralCta ? ' oraz odniesienie do źródła Bankier.pl (BEZ karty ofertowej).' : ` oraz kanoniczny deep link "${publicPortalUrl}" (BEZ surowych linków partnerskich).`}
+- Punkt 4 ("endScreenAndCards"): Krótki tekst karty ("cardHookText"), akcja ekranu końcowego ("endScreenCta": "${snapshot.displayCta}") oraz przypięty komentarz ("pinnedComment"${isNeutralCta ? ' — neutralne pytanie lub szczegóły w źródle, BEZ linków afiliacyjnych' : ` zawierający dokładnie "${publicPortalUrl}", BEZ innych domen`}).
+- Punkt 5 ("thumbnailConcept"): Motyw wizualny ("visualMotif"), 2–4 słowa tekstu${isNeutralCta ? '' : ' + raport-finansowy24.pl'} ("overlayWords") oraz wskazówka kontrastu ("contrastStyleNote").
+- Punkt 7 ("blogPostOutline"): Zwięzły szkielet wpisu SEO: "seoTitle", "metaDescription" (1 zdanie), 3 nagłówki "h2Sections", krótki szkic "shortDraftPl" (MAX 40–65 słów!) oraz "ctaUrl" równe "${isNeutralCta ? 'https://www.bankier.pl' : publicPortalUrl}".
 - Punkt 8 ("playlistRecommendation"): Krótkie "playlistTitle" i "playlistDescription" (1 zdanie).
 - Punkt 9 ("creatorCollabIdea"): "partnerNiche", "formatLabel", zwięzłe "conceptSummary" (1 zdanie).
 - Punkt 10 ("communityPrompt"): Pytanie ("pinnedQuestion") i 3 krótkie opcje ("pollOptions").
 - Punkt 11 ("consistencyBatchPlan"): 3 krótkie tematy seryjne ("batchVariants") i 1-zdaniowy krok ("automationNextStep").
 
-=== DOPASOWANIE KONTEKSTU OFERTY PRODUKTOWEJ ===
+=== ZAMROŻONY SNAPSHOT DECYZJI CTA (NIE WYBIERAJ INNEJ OFERTY) ===
 ${
-  req.offerMode === 'none'
-    ? 'Integracja ofert WYŁĄCZONA przez użytkownika — zwróć matchedOffer = null.'
-    : candidateOffers
-        .map((c, i) => {
-          const metrics = [
-            c.offer.rrsoPercent !== undefined
-              ? `${c.offer.category === 'lokata-oszczednosci' ? 'Oprocentowanie' : 'RRSO'} ${c.offer.rrsoPercent}%`
-              : null,
-            c.offer.bonusPln !== undefined ? `Premia do ${c.offer.bonusPln} zł` : null,
-            c.offer.isPromoted ? 'Promowana' : null,
-          ]
-            .filter(Boolean)
-            .join(', ');
-          return `${i + 1}. [ID: ${c.offer.id}] ${c.offer.title} | Kategoria: ${c.offer.categoryLabel}${metrics ? ` | Parametry: ${metrics}` : ''} | Korzyść: ${c.offer.keyBenefit} | Dopasowanie: ${c.score}/100`;
-        })
-        .join('\n')
-}
+  isNeutralCta
+    ? `Tryb: neutral_cta — ${snapshot.fitReason}. Zwróć matchedOffer = null. Nie wymuszaj żadnej karty produktu ani linku afiliacyjnego.`
+    : `Tryb: ${snapshot.ctaMode}
+- Nazwa na karcie ("displayLabel"): ${snapshot.displayLabel}
+- Główna korzyść ("displayBenefit"): ${snapshot.displayBenefit}
+- Kluczowy parametr ("displayValue"): ${snapshot.displayValue || 'brak'}
+- CTA na karcie ("displayCta"): ${snapshot.displayCta}
+- Kanoniczny URL docelowy: ${publicPortalUrl}
+- Powód dopasowania: ${snapshot.fitReason} (wynik ${snapshot.fitScore}/100, próg ${snapshot.thresholdApplied})
 
-Zasada dopasowania oferty i ruchu:
-- Wybierz jedną najlepiej dopasowaną ofertę z listy powyżej (lub wymuszoną: ${req.lockedOfferId || 'brak'}) dla kontekstu merytorycznego.
-- UWAGA KRYTYCZNA: W "matchedOffer.pinnedCommentText" ORAZ we wszystkich publicznych opisach kieruj widza WYŁĄCZNIE na "https://raport-finansowy24.pl" (bez zewnętrznych domen typu tmlead.pl w komentarzu czy opisach!).
-- Jeśli tryb to "bridge_and_comment", wpleć w ostatniej scenie naturalne przejście z jasnym payoffem na raport finansowy dwadzieścia cztery kropka pl (w głosie) i raport-finansowy24.pl (na ekranie).
-- Jeśli tryb to "comment_only", ostatnia scena kończy się czystym CTA z payoffem na raport-finansowy24.pl bez wzmianki o produkcie w głosie.`;
+Zasady spójności z zamrożonym snapshotem:
+- Generator NIE zmienia wybranej oferty/kategorii — użyj dokładnie powyższego snapshotu w "matchedOffer" (ID: ${snapshot.offerId || snapshot.calculatorId || snapshot.categoryId || snapshot.id}).
+- Mostek narracyjny w głosie ma być krótki i naturalny: nazwa banku, kwota premii czy dokładne % mają być przede wszystkim na karcie ekranowej, lektor nie powtarza wszystkich parametrów.
+- We wszystkich publicznych linkach używaj WYŁĄCZNIE kanonicznego URL "${publicPortalUrl}" (nigdy tmlead.pl ani samej strony głównej!).
+- Jeśli tryb to "bridge_and_comment", wpleć w ostatniej scenie naturalne przejście na raport finansowy dwadzieścia cztery kropka pl (w głosie) i raport-finansowy24.pl (na ekranie).
+- Jeśli tryb to "comment_only", ostatnia scena kończy się czystym CTA z payoffem bez nachalnej sprzedaży produktu w głosie.`
+}`;
 
   const effectiveSystemInstruction = req.systemPromptDirective?.trim()
     ? `${VIRAL_STRATEGY_INSTRUCTIONS}\n\nDODATKOWA DYREKTYWA SYSTEMOWA Z APLIKACJI:\n${req.systemPromptDirective.trim().slice(0, 1200)}`
@@ -1750,7 +1731,7 @@ Zasada dopasowania oferty i ruchu:
   const semanticVoiceoverTargetChars = 410;
   const semanticMaxAcceptableWords = 64;
   if (
-    Date.now() - generationStartedAt < 34_000 &&
+    Date.now() - generationStartedAt < 45_000 &&
     (initialVoiceoverWords > semanticVoiceoverTargetWords ||
       initialVoiceoverChars > semanticVoiceoverTargetChars)
   ) {
@@ -1795,8 +1776,12 @@ TWARDE ZASADY:
 - Obecna długość to ${currentTotal} słów (${currentChars} znaków) — polski lektor czyta to za wolno (>26s). Usuń zbędne przymiotniki i dopiski, zostawiając telegraficzne, mocne zdania!
 - Scena 1 ("hook"): 4–5 słów (np. "STOP! Bitcoin runął osiem procent.").
 - Sceny środkowe (2..${Math.max(2, clipsForRewrite.length - 1)}): dokładnie po ${targetPerScene}–${targetPerScene + 1} krótkie słowa na scenę.
-- Ostatnia scena ("payoff_cta"): krótkie CTA max 7–8 słów (np. "Sprawdź na raport finansowy dwadzieścia cztery kropka pl.").
-- Liczby, kwoty, procenty i domenę w voiceoverPl zapisz słownie po polsku.
+- Ostatnia scena ("payoff_cta"): ${
+        isNeutralCta
+          ? 'neutralne CTA max 7–8 słów (np. "Zobacz pełną analizę tej zmiany w źródle.").'
+          : 'krótkie CTA z payoffem max 8–9 słów (np. "Policz w kalkulatorze na raport finansowy dwadzieścia cztery kropka pl." albo "Porównaj oferty na raport finansowy dwadzieścia cztery kropka pl.").'
+      }
+- Liczby, kwoty, procenty${isNeutralCta ? '' : ' i domenę'} w voiceoverPl zapisz słownie po polsku.
 - Nie ucinaj słów w pół zdania — każda scena musi być pełnym krótkim zdaniem.
 
 === SCENY DO SKRÓCENIA (${currentTotal} słów -> cel ${goalWords} słów) ===
@@ -1866,7 +1851,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     let compactCharCount = countVoiceoverChars(parsed);
 
     if (
-      Date.now() - generationStartedAt < 36_000 &&
+      Date.now() - generationStartedAt < 48_000 &&
       (compactWordCount > semanticMaxAcceptableWords || compactCharCount > 430)
     ) {
       console.warn(
@@ -1892,64 +1877,91 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     );
   }
 
-  const lockedCanonical =
-    req.offerMode !== 'none' && req.lockedOfferId
-      ? candidateOffers.find((c) => c.offer.id === req.lockedOfferId)?.offer ??
-        catalog.offers.find((o) => o.id === req.lockedOfferId)
-      : undefined;
-
-  let matchedOffer =
-    req.offerMode === 'none'
-      ? null
-      : parsed.matchedOffer ??
-        (lockedCanonical
-          ? {
-              offerId: lockedCanonical.id,
-              title: lockedCanonical.title,
-              categoryLabel: lockedCanonical.categoryLabel,
-              targetUrl: lockedCanonical.targetUrl,
-              relevanceScore: 98,
-              relevanceReason: `Ręcznie wybrana oferta docelowa: ${lockedCanonical.title}`,
-              clip3BridgeLine:
-                'Pełne zestawienie i aktualne warunki sprawdzisz na raport finansowy dwadzieścia cztery kropka pl.',
-              pinnedCommentText:
-                'Sprawdź aktualne warunki oferty w naszym zestawieniu 👉 https://raport-finansowy24.pl',
-            }
-          : null);
-
-  if (matchedOffer && (lockedCanonical || candidateOffers.length > 0)) {
-    const canonical =
-      lockedCanonical ??
-      candidateOffers.find((c) => c.offer.id === matchedOffer!.offerId)?.offer ??
-      rankedOffers.find((c) => c.offer.id === matchedOffer!.offerId)?.offer ??
-      candidateOffers[0]?.offer;
-
-    if (canonical) {
-      const cleanPinned = String(matchedOffer.pinnedCommentText || '')
-        .replace(/https?:\/\/(?:tmlead\.pl|toomasz-money\.oferty-kredytowe\.pl)[^\s]*/gi, 'https://raport-finansowy24.pl')
-        .trim();
-      const pinnedHasMainDomain = cleanPinned.includes('raport-finansowy24.pl');
-      matchedOffer = {
-        ...matchedOffer,
-        offerId: canonical.id,
-        title: canonical.title,
-        categoryLabel: canonical.categoryLabel,
-        targetUrl: canonical.targetUrl,
-        ...(canonical.logoUrl ? { logoUrl: canonical.logoUrl } : {}),
-        ...(canonical.highlights ? { highlights: canonical.highlights } : {}),
-        pinnedCommentText: pinnedHasMainDomain
-          ? cleanPinned
-          : `${cleanPinned} 👉 https://raport-finansowy24.pl`.trim(),
-      };
+  const sanitizePublicPortalText = (rawText: string, replaceAffiliateWithUrl: string): string => {
+    let out = String(rawText || '')
+      .replace(/https?:\/\/(?:tmlead\.pl|toomasz-money\.oferty-kredytowe\.pl)[^\s)]*/gi, replaceAffiliateWithUrl)
+      .trim();
+    if (replaceAffiliateWithUrl) {
+      out = out.replace(/https?:\/\/raport-finansowy24\.pl\/?(?![^\s)]+)/gi, replaceAffiliateWithUrl);
     }
+    return out;
+  };
+
+  let matchedOffer: MatchedOfferResult | null = null;
+  if (req.offerMode !== 'none' && !isNeutralCta) {
+    const rawPinned = parsed.matchedOffer?.pinnedCommentText || '';
+    const cleanPinned = sanitizePublicPortalText(rawPinned, publicPortalUrl);
+    const hasExactCanonical = cleanPinned.includes(publicPortalUrl);
+    const hasAnyPortalDomain = cleanPinned.includes('raport-finansowy24.pl');
+    const finalPinned = hasExactCanonical
+      ? cleanPinned
+      : hasAnyPortalDomain
+      ? cleanPinned.replace(/https?:\/\/raport-finansowy24\.pl[^\s)]*/gi, publicPortalUrl)
+      : `${cleanPinned || snapshot.displayCta} 👉 ${publicPortalUrl}`.trim();
+
+    matchedOffer = {
+      offerId: snapshot.offerId || snapshot.calculatorId || snapshot.categoryId || snapshot.id,
+      title: snapshot.displayLabel,
+      categoryLabel:
+        parsed.matchedOffer?.categoryLabel ||
+        (snapshot.ctaMode === 'category_or_calculator_card' ? 'Kategoria / Kalkulator' : 'Oferta finansowa'),
+      targetUrl: publicPortalUrl,
+      canonicalUrl: publicPortalUrl,
+      ...(snapshot.internalTrackingUrl ? { internalTrackingUrl: snapshot.internalTrackingUrl } : {}),
+      ctaMode: snapshot.ctaMode,
+      ...(snapshot.categoryId ? { categoryId: snapshot.categoryId } : {}),
+      ...(snapshot.calculatorId ? { calculatorId: snapshot.calculatorId } : {}),
+      displayValue: snapshot.displayValue,
+      displayBenefit: snapshot.displayBenefit,
+      displayCta: snapshot.displayCta,
+      snapshotId: snapshot.id,
+      relevanceScore: snapshot.fitScore,
+      relevanceReason: snapshot.fitReason,
+      clip3BridgeLine:
+        parsed.matchedOffer?.clip3BridgeLine ||
+        `${snapshot.displayCta.replace(/raport-finansowy24\.pl/gi, '').trim()} na raport finansowy dwadzieścia cztery kropka pl.`,
+      pinnedCommentText: finalPinned,
+      ...(parsed.matchedOffer?.logoUrl ? { logoUrl: parsed.matchedOffer.logoUrl } : {}),
+      ...(snapshot.displayValue ? { highlights: [snapshot.displayBenefit, snapshot.displayValue].filter(Boolean) } : {}),
+    };
   }
+
+  const normalizedSocialMeta = parsed.socialMeta
+    ? {
+        tiktok: {
+          ...parsed.socialMeta.tiktok,
+          caption: isNeutralCta
+            ? sanitizePublicPortalText(parsed.socialMeta.tiktok.caption, '')
+            : sanitizePublicPortalText(parsed.socialMeta.tiktok.caption, publicPortalUrl),
+        },
+        youtubeShorts: {
+          ...parsed.socialMeta.youtubeShorts,
+          caption: isNeutralCta
+            ? sanitizePublicPortalText(parsed.socialMeta.youtubeShorts.caption, '')
+            : sanitizePublicPortalText(parsed.socialMeta.youtubeShorts.caption, publicPortalUrl),
+        },
+        instagramReels: {
+          ...parsed.socialMeta.instagramReels,
+          caption: isNeutralCta
+            ? sanitizePublicPortalText(parsed.socialMeta.instagramReels.caption, '')
+            : sanitizePublicPortalText(parsed.socialMeta.instagramReels.caption, publicPortalUrl),
+        },
+      }
+    : parsed.socialMeta;
 
   const normalizedAutomationPack = parsed.automationPack
     ? {
         ...parsed.automationPack,
+        endScreenAndCards: {
+          ...parsed.automationPack.endScreenAndCards,
+          endScreenCta: snapshot.displayCta,
+          pinnedComment: isNeutralCta
+            ? sanitizePublicPortalText(parsed.automationPack.endScreenAndCards.pinnedComment, '')
+            : matchedOffer?.pinnedCommentText || `${snapshot.displayCta} 👉 ${publicPortalUrl}`,
+        },
         blogPostOutline: {
           ...parsed.automationPack.blogPostOutline,
-          ctaUrl: 'https://raport-finansowy24.pl',
+          ctaUrl: isNeutralCta ? 'https://www.bankier.pl' : publicPortalUrl,
         },
       }
     : undefined;
@@ -2054,30 +2066,81 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       }
     }
 
-    if (matchedOffer && req.offerMode === 'bridge_and_comment' && mapped.length > 0) {
+    if (mapped.length > 0) {
       const last = mapped[mapped.length - 1];
-      const compactBridge =
-        'Policz zysk na raport finansowy dwadzieścia cztery kropka pl.';
-      const bridgeAlreadyPresent = /raport[- ]finansowy24|raport\s+finansowy\s+dwadzie[sś]cia\s+cztery/i.test(
-        `${last.voiceoverPl} ${last.onScreenText}`,
-      );
-      if (!bridgeAlreadyPresent) {
-        const currentVoice = String(last.voiceoverPl || '').trim();
-        const currentWords = currentVoice.split(/\s+/).filter(Boolean);
-        const bridgeWords = compactBridge.split(/\s+/).filter(Boolean);
-        const safeMaxWords = Math.max(
-          bridgeWords.length + 2,
-          Math.round((Number(last.targetDurationSec) || 3.4) * 3.4),
-        );
-        const availableWords = Math.max(2, safeMaxWords - bridgeWords.length);
-        const preservedVoice =
-          currentWords.length + bridgeWords.length <= safeMaxWords
-            ? currentVoice
-            : currentWords.slice(0, availableWords).join(' ');
+      const ctaCheck = evaluateCtaQuality([last], snapshot.ctaMode);
+
+      if (!isNeutralCta) {
+        const payoffPhrase =
+          snapshot.calculatorId === 'kalkulator-zus'
+            ? 'Policz składkę w kalkulatorze'
+            : snapshot.calculatorId === 'kalkulator-pit'
+            ? 'Policz podatek w kalkulatorze'
+            : snapshot.calculatorId === 'kalkulator-inflacji'
+            ? 'Policz wpływ inflacji'
+            : snapshot.calculatorId || snapshot.ctaMode === 'category_or_calculator_card'
+            ? 'Porównaj w kalkulatorze'
+            : 'Porównaj ranking ofert';
+        const payoffShort =
+          snapshot.calculatorId
+            ? 'Policz w kalkulatorze'
+            : snapshot.ctaMode === 'category_or_calculator_card'
+            ? 'Porównaj warunki'
+            : 'Porównaj ranking';
+
+        const needsDomainBridge =
+          matchedOffer && req.offerMode === 'bridge_and_comment' && !ctaCheck.ctaHasDomain;
+        const needsPayoff = !ctaCheck.ctaHasPayoff;
+
+        if (needsDomainBridge) {
+          const compactBridge = `${payoffShort} na raport finansowy dwadzieścia cztery kropka pl.`;
+          const currentVoice = String(last.voiceoverPl || '').trim();
+          const currentWords = currentVoice.split(/\s+/).filter(Boolean);
+          const bridgeWords = compactBridge.split(/\s+/).filter(Boolean);
+          const safeMaxWords = Math.max(
+            bridgeWords.length + 2,
+            Math.round((Number(last.targetDurationSec) || 3.4) * 3.4),
+          );
+          const availableWords = Math.max(2, safeMaxWords - bridgeWords.length);
+          const preservedVoice =
+            currentWords.length + bridgeWords.length <= safeMaxWords
+              ? currentVoice
+              : currentWords.slice(0, availableWords).join(' ');
+          mapped[mapped.length - 1] = {
+            ...last,
+            voiceoverPl: `${preservedVoice} ${compactBridge}`.trim(),
+            onScreenText: `${payoffPhrase} · raport-finansowy24.pl`,
+          };
+        } else if (needsPayoff || !ctaCheck.ctaHasDomain) {
+          const updatedVoice = needsPayoff
+            ? String(last.voiceoverPl || '').replace(
+                /\b(?:sprawd[źz]\s+(?:to|wi[ęe]cej|szczeg[óo]ły)|zobacz\s+(?:to|wi[ęe]cej|szczeg[óo]ły)|wejd[źz])\b/i,
+                payoffShort,
+              )
+            : String(last.voiceoverPl || '').trim();
+          const hasDomainOnScreen = /raport[- ]finansowy24\.pl/i.test(last.onScreenText || '');
+          let nextOnScreen = String(last.onScreenText || '').trim();
+          if (needsPayoff && hasDomainOnScreen) {
+            nextOnScreen = `${payoffShort} · ${nextOnScreen}`;
+          } else if (needsPayoff && !hasDomainOnScreen) {
+            nextOnScreen = `${payoffPhrase} · raport-finansowy24.pl`;
+          } else if (!hasDomainOnScreen) {
+            nextOnScreen = nextOnScreen
+              ? `${nextOnScreen} · raport-finansowy24.pl`
+              : `${payoffPhrase} · raport-finansowy24.pl`;
+          }
+          mapped[mapped.length - 1] = {
+            ...last,
+            voiceoverPl: updatedVoice,
+            onScreenText: nextOnScreen.slice(0, 72),
+          };
+        }
+      } else if (!ctaCheck.ctaHasPayoff) {
         mapped[mapped.length - 1] = {
           ...last,
-          voiceoverPl: `${preservedVoice} ${compactBridge}`.trim(),
-          onScreenText: `${last.onScreenText || 'POLICZ ZYSK NETTO'} · RAPORT-FINANSOWY24.PL`,
+          onScreenText: last.onScreenText
+            ? `${last.onScreenText} · Zobacz pełną analizę`
+            : 'Zobacz pełną analizę · Bankier.pl',
         };
       }
     }
@@ -2121,12 +2184,14 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       videoFormat: canonicalVideoFormat,
       triggersUsed: normalizedTriggers,
       requireStrategyTags: true,
+      ctaMode: snapshot.ctaMode,
     });
     const pQa = evaluatePreRenderQa({
       clips: clipsToCheck,
       hookFormula: canonicalHookFormula,
       videoFormat: canonicalVideoFormat,
       triggersUsed: normalizedTriggers,
+      ctaMode: snapshot.ctaMode,
     });
     const combinedErrors = [...new Set([...rQa.errors, ...pQa.errors])];
     const minClips = requestedSceneCount ?? 4;
@@ -2178,7 +2243,11 @@ ZASADY NAPRAWY:
 - Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
 - ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
 - Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników i ZERO CTA / nazwy raport-finansowy24.pl przed ostatnią sceną!
-- Ostatnia scena ("payoff_cta"): max 8–9 słów, ZERO formułek typu „dobrze sprawdź”. Daj krótki payoff (policz w kalkulatorze / porównaj w rankingu) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).
+- Ostatnia scena ("payoff_cta"): max 8–9 słów, ZERO formułek typu „dobrze sprawdź” ani gołego „sprawdź na raport...”. ${
+      isNeutralCta
+        ? 'Zakończ neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę”) BEZ linku afiliacyjnego.'
+        : 'Użyj konkretnego czasownika payoffu („Policz w kalkulatorze”, „Porównaj oferty”, „Sprawdź ranking”) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).'
+    }
 - Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}
 
 OBECNE SCENY (z liczbą słów):
@@ -2241,7 +2310,7 @@ ${JSON.stringify(
     }
   };
 
-  if (!fullQa.passed && Date.now() - generationStartedAt < 40_000) {
+  if (!fullQa.passed && Date.now() - generationStartedAt < 55_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-1');
     } catch (repairErr) {
@@ -2252,7 +2321,7 @@ ${JSON.stringify(
     }
   }
 
-  if (!fullQa.passed && Date.now() - generationStartedAt < 42_000) {
+  if (!fullQa.passed && Date.now() - generationStartedAt < 62_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-2');
     } catch (repairErr) {
@@ -2301,10 +2370,12 @@ ${JSON.stringify(
       triggersUsed: normalizedTriggers,
     },
     matchedOffer,
+    offerDecisionSnapshot: snapshot,
+    offerCandidates,
     ctaAlternatives: Array.isArray(parsed.ctaAlternatives) ? parsed.ctaAlternatives : [],
     clips: finalClips,
     fullVoiceoverPl: finalFullVoiceover,
-    socialMeta: parsed.socialMeta,
+    socialMeta: normalizedSocialMeta,
     ...(normalizedAutomationPack ? { automationPack: normalizedAutomationPack } : {}),
     groundingSources,
     groundedFactsSummary,

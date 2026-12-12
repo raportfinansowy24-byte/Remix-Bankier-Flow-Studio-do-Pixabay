@@ -823,11 +823,103 @@ export function getOfferCatalog(): OfferCatalogState {
   return enrichCatalogWithMetrics(catalogState);
 }
 
+const CONVERSION_TELEMETRY_PATH = path.join(
+  process.cwd(),
+  'data',
+  'cta-conversion-telemetry.json',
+);
+
+export interface CtaConversionTelemetryStore {
+  byCtaMode: Record<string, { clicks: number; impressions: number; scriptUses: number }>;
+  byCategory: Record<string, { clicks: number; impressions: number; scriptUses: number }>;
+  recentEvents: Array<{
+    eventType: 'click' | 'impression' | 'script_use';
+    ctaMode?: string;
+    categoryId?: string;
+    calculatorId?: string;
+    snapshotId?: string;
+    canonicalUrl?: string;
+    offerId?: string;
+    at: string;
+  }>;
+}
+
+function loadConversionTelemetry(): CtaConversionTelemetryStore {
+  try {
+    if (!fs.existsSync(CONVERSION_TELEMETRY_PATH)) {
+      return { byCtaMode: {}, byCategory: {}, recentEvents: [] };
+    }
+    const parsed = JSON.parse(fs.readFileSync(CONVERSION_TELEMETRY_PATH, 'utf-8')) as Partial<CtaConversionTelemetryStore>;
+    return {
+      byCtaMode: parsed.byCtaMode && typeof parsed.byCtaMode === 'object' ? parsed.byCtaMode : {},
+      byCategory: parsed.byCategory && typeof parsed.byCategory === 'object' ? parsed.byCategory : {},
+      recentEvents: Array.isArray(parsed.recentEvents) ? parsed.recentEvents.slice(0, 200) : [],
+    };
+  } catch {
+    return { byCtaMode: {}, byCategory: {}, recentEvents: [] };
+  }
+}
+
+function saveConversionTelemetry(store: CtaConversionTelemetryStore): void {
+  try {
+    fs.mkdirSync(path.dirname(CONVERSION_TELEMETRY_PATH), { recursive: true });
+    fs.writeFileSync(CONVERSION_TELEMETRY_PATH, JSON.stringify(store, null, 2), 'utf-8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+let conversionTelemetryStore: CtaConversionTelemetryStore = loadConversionTelemetry();
+
+export function getCtaConversionReport(): CtaConversionTelemetryStore {
+  return conversionTelemetryStore;
+}
+
 export function recordAffiliateLinkEvent(input: {
   offerId?: string;
   targetUrl?: string;
+  canonicalUrl?: string;
+  ctaMode?: string;
+  categoryId?: string;
+  calculatorId?: string;
+  snapshotId?: string;
   eventType: 'click' | 'impression' | 'script_use';
 }): OfferCatalogState {
+  const nowIso = new Date().toISOString();
+
+  if (input.ctaMode || input.categoryId || input.calculatorId || input.snapshotId) {
+    const modeKey = input.ctaMode || 'unknown';
+    const catKey = input.calculatorId || input.categoryId || 'uncategorized';
+    const curMode = conversionTelemetryStore.byCtaMode[modeKey] ?? { clicks: 0, impressions: 0, scriptUses: 0 };
+    const curCat = conversionTelemetryStore.byCategory[catKey] ?? { clicks: 0, impressions: 0, scriptUses: 0 };
+    if (input.eventType === 'click') {
+      curMode.clicks += 1;
+      curCat.clicks += 1;
+    } else if (input.eventType === 'script_use') {
+      curMode.scriptUses += 1;
+      curCat.scriptUses += 1;
+    } else {
+      curMode.impressions += 1;
+      curCat.impressions += 1;
+    }
+    conversionTelemetryStore.byCtaMode[modeKey] = curMode;
+    conversionTelemetryStore.byCategory[catKey] = curCat;
+    conversionTelemetryStore.recentEvents = [
+      {
+        eventType: input.eventType,
+        ...(input.ctaMode ? { ctaMode: input.ctaMode } : {}),
+        ...(input.categoryId ? { categoryId: input.categoryId } : {}),
+        ...(input.calculatorId ? { calculatorId: input.calculatorId } : {}),
+        ...(input.snapshotId ? { snapshotId: input.snapshotId } : {}),
+        ...(input.canonicalUrl ? { canonicalUrl: input.canonicalUrl } : {}),
+        ...(input.offerId ? { offerId: input.offerId } : {}),
+        at: nowIso,
+      },
+      ...conversionTelemetryStore.recentEvents,
+    ].slice(0, 200);
+    saveConversionTelemetry(conversionTelemetryStore);
+  }
+
   const offer = catalogState.offers.find(
     (o) =>
       (input.offerId && o.id === input.offerId) ||
@@ -835,7 +927,7 @@ export function recordAffiliateLinkEvent(input: {
   );
   const key = offer
     ? getTelemetryKey(offer)
-    : input.targetUrl || input.offerId || '';
+    : input.targetUrl || input.canonicalUrl || input.offerId || '';
   if (!key) return enrichCatalogWithMetrics(catalogState);
 
   const current = telemetryStore[key] ?? {
@@ -846,7 +938,6 @@ export function recordAffiliateLinkEvent(input: {
 
   if (input.eventType === 'click') {
     current.clicks += 1;
-    // Ensure CTR denominator is at least as large as clicks
     current.impressions = Math.max(current.impressions + 1, current.clicks * 8);
   } else if (input.eventType === 'script_use') {
     current.scriptUses += 1;
@@ -855,7 +946,7 @@ export function recordAffiliateLinkEvent(input: {
     current.impressions += 1;
   }
 
-  current.lastEventAt = new Date().toISOString();
+  current.lastEventAt = nowIso;
   telemetryStore[key] = current;
   saveTelemetryStore(telemetryStore);
 

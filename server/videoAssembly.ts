@@ -11,11 +11,13 @@ import {
   type CanonicalVideoFormat,
   type CaptionRenderMode,
   type CaptionStyle,
+  type CtaDecisionMode,
   type FailoverNotice,
   type GeneratedTtsClipAudio,
   type GeminiTtsVoice,
   type GeneratedTtsResult,
   type HookFormula,
+  type OfferDecisionSnapshot,
   type StockSceneRole,
   type VideoAssemblyQaReport,
   type VideoFormat,
@@ -29,6 +31,10 @@ import {
 import { getCaptionColors } from '../src/utils/captionStyle.ts';
 import { formatReadableGeminiError, runWithGeminiFailover } from './gemini.ts';
 import { proxyMediaAsset } from './media.ts';
+import {
+  computeVariant3Timings,
+  validateEndCardReadability,
+} from './offerDecision.ts';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -515,6 +521,7 @@ export async function generatePolishTtsForScript(params: {
   videoFormat?: VideoFormat | CanonicalVideoFormat;
   hookFormula?: HookFormula | CanonicalHookFormula;
   triggersUsed?: string[];
+  ctaMode?: CtaDecisionMode;
   forceRegenerate?: boolean;
   requireStockReady?: boolean;
   clips: Array<{
@@ -563,6 +570,7 @@ export async function generatePolishTtsForScript(params: {
       videoFormat: params.videoFormat,
       hookFormula: params.hookFormula,
       triggersUsed: params.triggersUsed,
+      ctaMode: params.ctaMode,
       requireStockReady: params.requireStockReady,
       nonEmptyClips,
     }).finally(() => {
@@ -580,6 +588,7 @@ export async function generatePolishTtsForScript(params: {
     videoFormat: params.videoFormat,
     hookFormula: params.hookFormula,
     triggersUsed: params.triggersUsed,
+    ctaMode: params.ctaMode,
     requireStockReady: params.requireStockReady,
     nonEmptyClips,
   });
@@ -629,6 +638,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   videoFormat?: VideoFormat | CanonicalVideoFormat;
   hookFormula?: HookFormula | CanonicalHookFormula;
   triggersUsed?: string[];
+  ctaMode?: CtaDecisionMode;
   requireStockReady?: boolean;
   nonEmptyClips: NormalizedTtsClipInput[];
 }): Promise<GeneratedTtsResult> {
@@ -691,12 +701,14 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     videoFormat: params.videoFormat,
     triggersUsed: params.triggersUsed,
     requireStrategyTags: hasExplicitTags,
+    ctaMode: params.ctaMode,
   });
   const preRenderQa = evaluatePreRenderQa({
     clips: qaClipsInput,
     hookFormula: params.hookFormula,
     videoFormat: params.videoFormat,
     triggersUsed: params.triggersUsed,
+    ctaMode: params.ctaMode,
   });
 
   if (!preTtsQa.passed || preRenderQa.status === 'blocked') {
@@ -1276,6 +1288,8 @@ function buildAssSubtitlesContent(params: {
   }>;
   burnCaptions: boolean;
   captionStyle?: CaptionStyle;
+  snapshot?: OfferDecisionSnapshot;
+  preFinalBarDurationSec?: number;
   endCard?: {
     startSec: number;
     endSec: number;
@@ -1284,6 +1298,10 @@ function buildAssSubtitlesContent(params: {
 }): string {
   const events: string[] = [];
   const captionColors = getCaptionColors(params.captionStyle);
+  const safeSnapshot = params.snapshot
+    ? validateEndCardReadability(params.snapshot).sanitized
+    : undefined;
+  const ctaMode: CtaDecisionMode = safeSnapshot?.ctaMode ?? 'category_or_calculator_card';
 
   // Span scene-level headline & sourceLabel across all beats of the same clipIndex so beat cuts never flicker
   const clipSpanEndByIndex = new Map<number, number>();
@@ -1404,50 +1422,107 @@ function buildAssSubtitlesContent(params: {
       }
     }
 
-    // Animated CTA button + pulsing vector arrow on final spoken CTA scene (inside 9:16 safe area)
-    for (const ctaSpan of ctaSpanByIndex.values()) {
-      const cStart = formatAssTime(ctaSpan.startSec);
-      const cEnd = formatAssTime(ctaSpan.endSec);
-      const pillPath = 'm -310 -34 l 310 -34 b 332 -34 332 -34 332 0 b 332 34 332 34 310 34 l -310 34 b -332 34 -332 34 -332 0 b -332 -34 -332 -34 -310 -34';
-      const arrowPath = 'm -14 -14 l 18 0 l -14 14 l -6 -6 l 7 -8 l -7 -8 z';
-      events.push(
-        `Dialogue: 2,${cStart},${cEnd},CtaPillShape,,0,0,0,,{\\an5\\pos(498,1035)\\1c&H0078A812&\\3c&H00D0F3A7&\\bord3\\1a&H1A&\\fad(120,80)\\p1}${pillPath}{\\p0}`,
-      );
-      events.push(
-        `Dialogue: 3,${cStart},${cEnd},CtaPillText,,0,0,0,,{\\an5\\pos(474,1035)\\fad(120,80)\\t(120,420,\\fscx105\\fscy105)\\t(420,760,\\fscx100\\fscy100)}SPRAWDŹ RAPORT-FINANSOWY24.PL`,
-      );
-      events.push(
-        `Dialogue: 4,${cStart},${cEnd},CtaArrowShape,,0,0,0,,{\\an5\\pos(786,1035)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(120,80)\\t(100,450,\\fscx125\\fscy125)\\t(450,820,\\fscx96\\fscy96)\\t(820,1180,\\fscx125\\fscy125)\\p1}${arrowPath}{\\p0}`,
-      );
+    // Variant 3: Pre-final editorial banner bar ("Belka przedfinałowa") ONLY for product_card & category_or_calculator_card,
+    // strictly inside safe zone (x: 64..924, y: 940..1032) above captions & below top headline.
+    if (ctaMode !== 'neutral_cta') {
+      const preFinalSec = Math.max(1.5, Math.min(3.0, params.preFinalBarDurationSec ?? 2.0));
+      for (const ctaSpan of ctaSpanByIndex.values()) {
+        const spanDur = Math.max(0, ctaSpan.endSec - ctaSpan.startSec);
+        if (spanDur < 0.4) continue;
+        const barStartSec = Math.max(ctaSpan.startSec, ctaSpan.endSec - Math.min(preFinalSec, spanDur));
+        const cStart = formatAssTime(barStartSec);
+        const cEnd = formatAssTime(ctaSpan.endSec);
+        const barPath = 'm -390 -44 l 390 -44 l 390 44 l -390 44';
+        const arrowPath = 'm -12 -12 l 16 0 l -12 12 l -5 -5 l 6 -7 l -6 -7 z';
+        const barLabel = escapeAssText(
+          (safeSnapshot?.preFinalBarLabel || safeSnapshot?.displayLabel || 'PORÓWNAJ WARUNKI').toLocaleUpperCase('pl-PL'),
+        );
+        const barValue = escapeAssText(
+          (safeSnapshot?.preFinalBarValue || safeSnapshot?.displayValue || 'RAPORT-FINANSOWY24.PL').toLocaleUpperCase('pl-PL'),
+        );
+        const barLine = barValue && barValue !== barLabel
+          ? `${barLabel}  ·  ${barValue}`
+          : barLabel;
+        const barFs = barLine.length > 38 ? 28 : 32;
+
+        events.push(
+          `Dialogue: 2,${cStart},${cEnd},CtaBarShape,,0,0,0,,{\\an5\\pos(494,986)\\1c&H0016221C&\\3c&H0081D310&\\bord2.5\\1a&H14&\\fad(120,80)\\p1}${barPath}{\\p0}`,
+        );
+        events.push(
+          `Dialogue: 3,${cStart},${cEnd},CtaBarText,,0,0,0,,{\\an5\\pos(466,986)\\fs${barFs}\\fad(120,80)}${barLine}`,
+        );
+        events.push(
+          `Dialogue: 4,${cStart},${cEnd},CtaArrowShape,,0,0,0,,{\\an5\\pos(842,986)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(120,80)\\t(100,450,\\fscx120\\fscy120)\\t(450,820,\\fscx96\\fscy96)\\p1}${arrowPath}{\\p0}`,
+        );
+      }
     }
   }
 
   if (params.endCard && params.endCard.ctaDomainText) {
     const start = formatAssTime(params.endCard.startSec);
     const end = formatAssTime(params.endCard.endSec);
-    const domainUpper = escapeAssText(
-      params.endCard.ctaDomainText.toLocaleUpperCase('pl-PL'),
+    const arrowPath = 'm -15 -15 l 20 0 l -15 15 l -6 -6 l 8 -9 l -8 -9 z';
+
+    const kickerLabel =
+      ctaMode === 'product_card'
+        ? 'OFERTA Z KATALOGU'
+        : ctaMode === 'category_or_calculator_card'
+        ? safeSnapshot?.calculatorId
+          ? 'KALKULATOR FINANSOWY'
+          : 'PORÓWNANIE KATEGORII'
+        : 'PODSUMOWANIE INFORMACJI';
+
+    const titleWrapped = wrapAssHeadlineText(
+      safeSnapshot?.displayLabel || params.endCard.ctaDomainText,
+      20,
     );
-    const domainFontSize = domainUpper.length > 26 ? 68 : 82;
-    const arrowPath = 'm -16 -16 l 22 0 l -16 16 l -7 -7 l 9 -9 l -9 -9 z';
+    const titleLines = titleWrapped.split('\\N').length;
+    const titleFs = titleLines >= 3 ? 46 : titleWrapped.length > 26 ? 52 : 60;
+
+    const valueText = escapeAssText(
+      (safeSnapshot?.displayValue || '').toLocaleUpperCase('pl-PL'),
+    );
+    const benefitWrapped = wrapAssHeadlineText(
+      safeSnapshot?.displayBenefit || 'Sprawdź aktualne zestawienie w porównywarce',
+      30,
+    );
+    const ctaBtnText = escapeAssText(
+      (safeSnapshot?.displayCta || 'SPRAWDŹ AKTUALNE WARUNKI — LINK W OPISIE').toLocaleUpperCase('pl-PL'),
+    );
+    const ctaBtnFs = ctaBtnText.length > 36 ? 30 : 35;
+
+    const cleanCanonicalDisplay =
+      ctaMode === 'neutral_cta'
+        ? 'ŹRÓDŁO: BANKIER.PL'
+        : (safeSnapshot?.canonicalUrl || params.endCard.ctaDomainText)
+            .replace(/^https?:\/\//i, '')
+            .toLocaleUpperCase('pl-PL');
+    const urlFs = cleanCanonicalDisplay.length > 32 ? 32 : cleanCanonicalDisplay.length > 24 ? 38 : 44;
 
     events.push(
-      `Dialogue: 1,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(498,700)\\fad(140,90)}PEŁNE ZESTAWIENIE I KALKULATOR`,
+      `Dialogue: 2,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(494,548)\\fad(140,90)}${kickerLabel}`,
     );
     events.push(
-      `Dialogue: 0,${start},${end},EndCardGlow,,0,0,0,,{\\an5\\pos(498,875)\\fs${domainFontSize}\\blur7\\fad(140,90)}${domainUpper}`,
+      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(494,680)\\fs${titleFs}\\fad(140,90)}${titleWrapped}`,
+    );
+    if (valueText) {
+      events.push(
+        `Dialogue: 2,${start},${end},EndCardMetric,,0,0,0,,{\\an5\\pos(494,826)\\fad(150,90)}${valueText}`,
+      );
+    }
+    events.push(
+      `Dialogue: 2,${start},${end},EndCardBenefit,,0,0,0,,{\\an5\\pos(494,${valueText ? 928 : 865})\\fad(160,90)}${benefitWrapped}`,
     );
     events.push(
-      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(498,875)\\fs${domainFontSize}\\fad(140,90)}${domainUpper}`,
+      `Dialogue: 2,${start},${end},EndCardCtaBtn,,0,0,0,,{\\an5\\pos(470,1134)\\fs${ctaBtnFs}\\fad(160,90)}${ctaBtnText}`,
     );
+    if (ctaMode !== 'neutral_cta') {
+      events.push(
+        `Dialogue: 3,${start},${end},EndCardArrow,,0,0,0,,{\\an5\\pos(820,1134)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(160,90)\\t(120,460,\\fscx125\\fscy125)\\t(460,820,\\fscx96\\fscy96)\\p1}${arrowPath}{\\p0}`,
+      );
+    }
     events.push(
-      `Dialogue: 2,${start},${end},EndCardCtaBtn,,0,0,0,,{\\an5\\pos(464,1152)\\fad(160,90)\\fscx90\\fscy90\\t(80,320,\\fscx106\\fscy106)\\t(320,560,\\fscx100\\fscy100)}KLIKNIJ LINK W KOMENTARZU`,
-    );
-    events.push(
-      `Dialogue: 3,${start},${end},EndCardArrow,,0,0,0,,{\\an5\\pos(770,1152)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(160,90)\\t(120,460,\\fscx128\\fscy128)\\t(460,820,\\fscx96\\fscy96)\\t(820,1180,\\fscx128\\fscy128)\\p1}${arrowPath}{\\p0}`,
-    );
-    events.push(
-      `Dialogue: 1,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(498,1268)\\fad(180,90)}SPRAWDŹ AKTUALNE WARUNKI TERAZ`,
+      `Dialogue: 2,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(494,1274)\\fs${urlFs}\\fad(180,90)}${escapeAssText(cleanCanonicalDisplay)}`,
     );
   }
 
@@ -1460,19 +1535,20 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: SceneHeadline,Anton,58,${captionColors.headlineAss},${captionColors.headlineAss},${captionColors.outlineAss},&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,76,156,0,1
-Style: SourceLabel,Anton,32,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,76,156,0,1
-Style: KaraokeGlow,Anton,90,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,156,560,1
-Style: KaraokeMain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6,2,2,72,156,560,1
-Style: CtaPillShape,Anton,36,&H0078A812,&H0078A812,&H00D0F3A7,&H00000000,0,0,0,0,100,100,0,0,1,3,0,5,72,156,0,1
-Style: CtaPillText,Anton,36,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,1.2,0,1,3.5,1,5,72,156,0,1
-Style: CtaArrowShape,Anton,36,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,156,0,1
-Style: EndCardKicker,Anton,58,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,1.8,0,1,5.5,2,5,72,156,0,1
-Style: EndCardGlow,Anton,82,&H0081D310,&H0081D310,&H0058B910,&H00000000,0,0,0,0,100,100,2,0,1,8,0,5,72,156,0,1
-Style: EndCardDomain,Anton,82,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,2,0,1,7,3,5,72,156,0,1
-Style: EndCardCtaBtn,Anton,44,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,1.5,0,1,4.5,1.5,5,72,156,0,1
-Style: EndCardArrow,Anton,44,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,156,0,1
-Style: EndCardSub,Anton,48,&H0047E0FD,&H0047E0FD,&H00051410,&H80000000,0,0,0,0,100,100,1.4,0,1,5,2,5,72,156,0,1
+Style: SceneHeadline,Anton,58,${captionColors.headlineAss},${captionColors.headlineAss},${captionColors.outlineAss},&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,76,164,0,1
+Style: SourceLabel,Anton,32,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,76,164,0,1
+Style: KaraokeGlow,Anton,90,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,164,560,1
+Style: KaraokeMain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6,2,2,72,164,560,1
+Style: CtaBarShape,Anton,32,&H0016221C,&H0016221C,&H0081D310,&H00000000,0,0,0,0,100,100,0,0,1,2.5,0,5,64,156,0,1
+Style: CtaBarText,Anton,32,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,0.8,0,1,3,1,5,72,164,0,1
+Style: CtaArrowShape,Anton,34,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,164,0,1
+Style: EndCardKicker,Anton,34,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,1.6,0,1,4,1.5,5,72,164,0,1
+Style: EndCardDomain,Anton,60,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,1.4,0,1,5.5,2,5,88,180,0,1
+Style: EndCardMetric,Anton,52,&H0047E0FD,&H0047E0FD,&H00051410,&H90000000,0,0,0,0,100,100,1.2,0,1,5,2,5,88,180,0,1
+Style: EndCardBenefit,Anton,34,&H00E8F5EE,&H00E8F5EE,&H00051410,&H80000000,0,0,0,0,100,100,0.8,0,1,3.5,1.5,5,88,180,0,1
+Style: EndCardCtaBtn,Anton,35,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,1.2,0,1,4,1.5,5,88,180,0,1
+Style: EndCardArrow,Anton,40,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,164,0,1
+Style: EndCardSub,Anton,40,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,1.2,0,1,4.5,1.5,5,88,180,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1565,17 +1641,30 @@ async function generateLowerThirdVignettePng(
     .toFile(outPath);
 }
 
-async function generateBrandCtaEndCardPng(outPath: string): Promise<void> {
+export async function generateBrandCtaEndCardPng(
+  outPath: string,
+  ctaMode: CtaDecisionMode = 'category_or_calculator_card',
+  hasMetricValue = true,
+): Promise<void> {
+  const isNeutral = ctaMode === 'neutral_cta';
+  const strokeMain = isNeutral ? '#64748b' : ctaMode === 'product_card' ? '#34d399' : '#2dd4bf';
+  const cardBg = isNeutral ? '#0f172a' : '#071a16';
+  const btnFill = isNeutral ? '#1e293b' : 'url(#ctaBtn)';
+  const btnStroke = isNeutral ? '#94a3b8' : '#a7f3d0';
+  const metricSlot = hasMetricValue && !isNeutral
+    ? `<rect x="194" y="782" width="600" height="86" rx="14" fill="#0d2f27" stroke="${strokeMain}" stroke-opacity="0.55" stroke-width="2"/>`
+    : '';
+
   const svg = `<svg width="1080" height="1920" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
-        <stop offset="0%" stop-color="#0a191e"/>
-        <stop offset="50%" stop-color="#0b2822"/>
-        <stop offset="100%" stop-color="#09161b"/>
+        <stop offset="0%" stop-color="#09121a"/>
+        <stop offset="50%" stop-color="${isNeutral ? '#111827' : '#0b2822'}"/>
+        <stop offset="100%" stop-color="#081118"/>
       </linearGradient>
-      <radialGradient id="glow" cx="50%" cy="49%" r="52%">
-        <stop offset="0%" stop-color="#10b981" stop-opacity="0.34"/>
-        <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+      <radialGradient id="glow" cx="46%" cy="48%" r="50%">
+        <stop offset="0%" stop-color="${strokeMain}" stop-opacity="${isNeutral ? '0.16' : '0.28'}"/>
+        <stop offset="100%" stop-color="${strokeMain}" stop-opacity="0"/>
       </radialGradient>
       <linearGradient id="ctaBtn" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#12a878"/>
@@ -1584,10 +1673,11 @@ async function generateBrandCtaEndCardPng(outPath: string): Promise<void> {
     </defs>
     <rect width="1080" height="1920" fill="url(#bg)"/>
     <rect width="1080" height="1920" fill="url(#glow)"/>
-    <rect x="64" y="575" width="872" height="780" rx="40" fill="#071a16" fill-opacity="0.96" stroke="#34d399" stroke-opacity="0.92" stroke-width="5"/>
-    <rect x="260" y="620" width="476" height="6" rx="3" fill="#34d399" fill-opacity="0.95"/>
-    <rect x="200" y="998" width="596" height="4" rx="2" fill="#fde047" fill-opacity="0.65"/>
-    <rect x="138" y="1098" width="720" height="108" rx="26" fill="url(#ctaBtn)" stroke="#a7f3d0" stroke-width="4"/>
+    <rect x="64" y="460" width="860" height="880" rx="28" fill="${cardBg}" fill-opacity="0.96" stroke="${strokeMain}" stroke-opacity="0.88" stroke-width="4"/>
+    <rect x="294" y="502" width="400" height="5" rx="2.5" fill="${strokeMain}" fill-opacity="0.9"/>
+    ${metricSlot}
+    <rect x="164" y="1018" width="660" height="2" rx="1" fill="${strokeMain}" fill-opacity="0.35"/>
+    <rect x="104" y="1082" width="780" height="104" rx="18" fill="${btnFill}" stroke="${btnStroke}" stroke-width="3"/>
   </svg>`;
 
   await sharp(Buffer.from(svg)).png().toFile(outPath);
@@ -1597,13 +1687,19 @@ async function createCtaEndCardSegment(params: {
   jobDir: string;
   stamp: number;
   durationSec: number;
+  ctaMode?: CtaDecisionMode;
+  hasMetricValue?: boolean;
   tempFilesToClean: string[];
 }): Promise<string> {
   const bgPath = path.join(params.jobDir, `cta-bg-${params.stamp}.png`);
   const endCardVideoPath = path.join(params.jobDir, `cta-endcard-${params.stamp}.mp4`);
   params.tempFilesToClean.push(bgPath, endCardVideoPath);
 
-  await generateBrandCtaEndCardPng(bgPath);
+  await generateBrandCtaEndCardPng(
+    bgPath,
+    params.ctaMode ?? 'category_or_calculator_card',
+    params.hasMetricValue ?? true,
+  );
   const totalFrames = Math.max(30, Math.round(params.durationSec * 30));
 
   await execFileAsync(
@@ -1941,11 +2037,16 @@ export async function renderFinalShortVideo(params: {
   hookFormula?: HookFormula | CanonicalHookFormula;
   videoFormat?: VideoFormat | CanonicalVideoFormat;
   triggersUsed?: string[];
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
 }): Promise<AssembledVideoResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
   const jobDir = getJobDir(jobId);
   const editingProfile = params.editingProfile ?? 'dynamic_finance_short';
+  const snapshot = params.offerDecisionSnapshot
+    ? validateEndCardReadability(params.offerDecisionSnapshot).sanitized
+    : undefined;
+  const ctaMode: CtaDecisionMode = snapshot?.ctaMode ?? 'category_or_calculator_card';
 
   const orderedClips = [...params.clips].sort((a, b) => a.index - b.index);
   if (orderedClips.length === 0) {
@@ -1990,13 +2091,19 @@ export async function renderFinalShortVideo(params: {
     hookFormula: params.hookFormula,
     videoFormat: params.videoFormat,
     triggersUsed: params.triggersUsed,
+    ctaMode,
   });
   if (preQa.status === 'blocked' || (params.strictQa && preQa.status !== 'pass')) {
     const reasons = [...preQa.errors, ...preQa.warnings].join(' ');
     throw new Error(`QA_BLOCKED: ${reasons || 'Skrypt nie przeszedł kontroli jakości przed montażem.'}`);
   }
 
-  const ctaDomainText = (params.ctaDomainText || 'raport-finansowy24.pl').trim();
+  const ctaDomainText = (
+    (snapshot?.ctaMode === 'neutral_cta' ? 'Źródło: Bankier.pl' : snapshot?.canonicalUrl || params.ctaDomainText) ||
+    'raport-finansowy24.pl'
+  )
+    .replace(/^https?:\/\//i, '')
+    .trim();
   const hasEndCard = Boolean(params.showCtaBannerOnClip3 && ctaDomainText);
 
   const stamp = Date.now();
@@ -2436,16 +2543,17 @@ export async function renderFinalShortVideo(params: {
       estimatedBodyDur = Math.max(0.1, estimatedBodyDur - safeTrans) + normalizedSegments[i].durationSec;
     }
 
-    let endCardDurationSec = 1.75;
+    const variant3Timing = computeVariant3Timings(estimatedBodyDur, ctaMode);
+    let endCardDurationSec = variant3Timing.endCardDurationSec;
     if (hasEndCard) {
-      const approxWithDefault = estimatedBodyDur - 0.18 + endCardDurationSec;
-      if (approxWithDefault < MIN_SHORT_DURATION_SEC) {
+      const approxWithPlan = estimatedBodyDur - 0.18 + endCardDurationSec;
+      if (approxWithPlan < MIN_SHORT_DURATION_SEC) {
         endCardDurationSec = Number(
-          Math.min(3.2, Math.max(1.75, MIN_SHORT_DURATION_SEC + 0.2 - (estimatedBodyDur - 0.18))).toFixed(2),
+          Math.min(5.0, Math.max(endCardDurationSec, MIN_SHORT_DURATION_SEC + 0.25 - (estimatedBodyDur - 0.18))).toFixed(2),
         );
-      } else if (approxWithDefault > MAX_SHORT_DURATION_SEC - 0.15) {
+      } else if (approxWithPlan > MAX_SHORT_DURATION_SEC - 0.15) {
         endCardDurationSec = Number(
-          Math.max(1.35, MAX_SHORT_DURATION_SEC - 0.35 - (estimatedBodyDur - 0.18)).toFixed(2),
+          Math.max(1.8, MAX_SHORT_DURATION_SEC - 0.35 - (estimatedBodyDur - 0.18)).toFixed(2),
         );
       }
     }
@@ -2456,6 +2564,8 @@ export async function renderFinalShortVideo(params: {
         jobDir,
         stamp,
         durationSec: endCardDurationSec,
+        ctaMode,
+        hasMetricValue: Boolean(snapshot?.displayValue),
         tempFilesToClean,
       });
       const endCardProbe = await probeMediaFile(endCardFilePath);
@@ -2702,6 +2812,8 @@ export async function renderFinalShortVideo(params: {
         timings: segmentTimings,
         burnCaptions: params.burnCaptions,
         captionStyle: params.captionStyle,
+        snapshot,
+        preFinalBarDurationSec: variant3Timing.preFinalBarDurationSec,
         endCard: endCardWindow,
       });
       fs.writeFileSync(assPath, assContent, 'utf-8');

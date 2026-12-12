@@ -11,6 +11,9 @@ export interface ComparatorOfferDto {
   targetUrl?: string;
   enabled: boolean;
   highlights: string[];
+  rrsoPercent?: number;
+  bonusPln?: number;
+  updatedAt?: string;
 }
 
 export interface ComparatorCatalogDto {
@@ -69,12 +72,19 @@ function normalizeCategory(value: unknown): string {
   if (raw.includes('konsolid')) return 'kredyty-konsolidacyjne';
   if (raw.includes('gotow') || raw.includes('pozycz')) return 'kredyty-gotowkowe';
   if (raw.includes('lokat') || raw.includes('oszcz')) return 'lokaty';
+  if (raw.includes('firm') || raw.includes('jdg')) return 'konta-firmowe';
   if (raw.includes('konto') || raw.includes('bank')) return 'konta';
+  if (raw.includes('zus')) return 'kalkulator-zus';
+  if (raw.includes('pit') || raw.includes('podat')) return 'kalkulator-pit';
+  if (raw.includes('inflac') || raw.includes('wynagrodz') || raw.includes('plac')) return 'kalkulator-inflacji';
   return raw || 'pozostale';
 }
 
 function inferCategoryFromText(value: string): string {
   const raw = value.toLowerCase();
+  if (/zus|składk|emerytur|emerytal/.test(raw)) return 'kalkulator-zus';
+  if (/\bpit\b|podatk|kwot[ay] woln|skala podatk/.test(raw)) return 'kalkulator-pit';
+  if (/inflac|wynagrodz|płac[ay]|pensj/.test(raw)) return 'kalkulator-inflacji';
   if (/hipote|mieszkan|nieruchom|wibor|wiron|wkład własny|deweloper/.test(raw)) {
     return 'kredyty-hipoteczne';
   }
@@ -84,7 +94,8 @@ function inferCategoryFromText(value: string): string {
   if (/kredyt|pożyczk|rata|prowizj|rrso|stopy procentowe|rpp|nbp/.test(raw)) {
     return 'kredyty-gotowkowe';
   }
-  if (/lokat|oszczęd|depozyt|inflac|kapitał/.test(raw)) return 'lokaty';
+  if (/lokat|oszczęd|depozyt|kapitał/.test(raw)) return 'lokaty';
+  if (/firm|jdg|b2b/.test(raw)) return 'konta-firmowe';
   if (/konto|bankom|blik|premia bank|opłaty bank/.test(raw)) return 'konta';
   return 'pozostale';
 }
@@ -92,9 +103,21 @@ function inferCategoryFromText(value: string): string {
 function landingPath(category: string): string {
   if (category === 'kredyty-hipoteczne') return '/mortgage';
   if (category === 'kredyty-gotowkowe' || category === 'kredyty-konsolidacyjne') return '/loan';
-  if (category === 'konta') return '/bank-accounts';
+  if (category === 'konta' || category === 'konta-firmowe') return '/bank-accounts';
   if (category === 'lokaty') return '/savings';
-  return '/';
+  if (category === 'kalkulator-zus') return '/kalkulator-zus';
+  if (category === 'kalkulator-pit') return '/kalkulator-pit';
+  if (category === 'kalkulator-inflacji') return '/kalkulator-inflacji';
+  return '/savings';
+}
+
+function optionalFiniteNumber(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const parsed = Number(val.replace(',', '.').replace(/[^0-9.-]/g, ''));
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
 }
 
 function mapOffer(raw: unknown, index: number, comparatorBaseUrl: string): ComparatorOfferDto | null {
@@ -106,6 +129,9 @@ function mapOffer(raw: unknown, index: number, comparatorBaseUrl: string): Compa
   const highlights = Array.isArray(item.highlights)
     ? item.highlights.filter((v): v is string => typeof v === 'string').map((v) => text(v, 180)).filter(Boolean).slice(0, 5)
     : [];
+  const rrsoPercent = optionalFiniteNumber(item.rrsoPercent ?? item.rrso ?? item.interestRate);
+  const bonusPln = optionalFiniteNumber(item.bonusPln ?? item.bonus ?? item.premia);
+  const updatedAt = text(item.updatedAt ?? item.updated_at ?? item.lastSyncedAt, 64) || undefined;
   return {
     id: text(item.id ?? item.slug, 100) || `offer-${index + 1}`,
     title,
@@ -115,6 +141,9 @@ function mapOffer(raw: unknown, index: number, comparatorBaseUrl: string): Compa
     ...(safeUrl(item.targetUrl ?? item.url ?? item.href, comparatorBaseUrl) ? { targetUrl: safeUrl(item.targetUrl ?? item.url ?? item.href, comparatorBaseUrl) } : {}),
     enabled: item.enabled !== false && item.active !== false,
     highlights,
+    ...(rrsoPercent !== undefined ? { rrsoPercent } : {}),
+    ...(bonusPln !== undefined ? { bonusPln } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
   };
 }
 

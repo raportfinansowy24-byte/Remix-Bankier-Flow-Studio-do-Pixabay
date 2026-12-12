@@ -44,6 +44,11 @@ export type OfferIntegrationMode =
   | 'comment_only'
   | 'none';
 
+export type CtaDecisionMode =
+  | 'product_card'
+  | 'category_or_calculator_card'
+  | 'neutral_cta';
+
 export type OfferCategory =
   | 'kredyt-gotowkowy'
   | 'kredyt-hipoteczny'
@@ -55,6 +60,78 @@ export type OfferCategory =
   | 'pozyczka-pozabankowa'
   | 'ubezpieczenia'
   | 'pozostale';
+
+export interface UnifiedOfferRecord {
+  id: string;
+  title: string;
+  category: OfferCategory;
+  categoryLabel: string;
+  source: 'comparator' | 'offers-feed' | 'custom';
+  enabled: boolean;
+  canonicalUrl: string;
+  internalTrackingUrl?: string;
+  partnerDomain: string;
+  keyBenefit: string;
+  highlights: string[];
+  newsKeywords: string[];
+  rrsoPercent?: number;
+  bonusPln?: number;
+  isPromoted?: boolean;
+  updatedAt: string;
+  expiresAt: string;
+  sourceVersion: string;
+  confirmedMetrics: boolean;
+}
+
+export interface OfferDecisionSnapshot {
+  id: string;
+  ctaMode: CtaDecisionMode;
+  offerId?: string;
+  categoryId?: string;
+  calculatorId?: string;
+  fitScore: number;
+  thresholdApplied: number;
+  fitReason: string;
+  canonicalUrl: string;
+  internalTrackingUrl?: string;
+  displayLabel: string;
+  displayBenefit: string;
+  displayValue: string;
+  displayCta: string;
+  preFinalBarLabel?: string;
+  preFinalBarValue?: string;
+  sourceVersion: string;
+  source: 'comparator+feed' | 'comparator' | 'offers-feed' | 'registry' | 'manual' | 'fallback';
+  snapshotCreatedAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  isStale: boolean;
+}
+
+export interface OfferSnapshotCandidate {
+  ctaMode: CtaDecisionMode;
+  id: string;
+  offerId?: string;
+  categoryId?: string;
+  calculatorId?: string;
+  label: string;
+  categoryLabel: string;
+  canonicalUrl: string;
+  internalTrackingUrl?: string;
+  displayBenefit: string;
+  displayValue: string;
+  displayCta: string;
+  fitScore: number;
+  fitReason: string;
+  enabled: boolean;
+}
+
+export interface EndCardTimingSpec {
+  bandLabel: '17-19s' | '20-24s' | '25-28s';
+  preFinalBarDurationSec: number;
+  endCardDurationSec: number;
+  targetTotalSec: number;
+}
 
 export interface NewsItem {
   id: string;
@@ -72,8 +149,14 @@ export interface NewsItem {
   offerFit?: {
     score: number;
     status: 'strong' | 'possible' | 'informational';
+    ctaMode?: CtaDecisionMode;
     offerCategory?: OfferCategory;
     offerTitle?: string;
+    categoryId?: string;
+    calculatorId?: string;
+    canonicalUrl?: string;
+    displayLabel?: string;
+    sourceVersion?: string;
     reason: string;
   };
 }
@@ -180,6 +263,15 @@ export interface MatchedOfferResult {
   title: string;
   categoryLabel: string;
   targetUrl: string;
+  canonicalUrl?: string;
+  internalTrackingUrl?: string;
+  ctaMode?: CtaDecisionMode;
+  categoryId?: string;
+  calculatorId?: string;
+  displayValue?: string;
+  displayBenefit?: string;
+  displayCta?: string;
+  snapshotId?: string;
   relevanceScore: number;
   relevanceReason: string;
   clip3BridgeLine: string;
@@ -282,6 +374,7 @@ export interface RetentionQaBareNumber {
 export interface RetentionQaReport {
   passed: boolean;
   status: 'pass' | 'review' | 'blocked';
+  ctaMode?: CtaDecisionMode;
   hookWordCount: number;
   hookHasNumericToken: boolean;
   hookFormula: CanonicalHookFormula | null;
@@ -324,6 +417,8 @@ export interface GeneratedScript {
     }>;
   };
   matchedOffer: MatchedOfferResult | null;
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
+  offerCandidates?: OfferSnapshotCandidate[];
   sceneContinuity?: {
     environmentAnchor: string;
     subjectAndWardrobe: string;
@@ -353,6 +448,11 @@ export interface GeneratedScript {
     sourceTag: string;
     recommendedCategory: string;
     articleTitle: string;
+    ctaMode?: CtaDecisionMode;
+    canonicalUrl?: string;
+    categoryId?: string;
+    calculatorId?: string;
+    snapshotId?: string;
   };
 }
 
@@ -415,6 +515,9 @@ export interface ScriptGenerationRequest {
   sceneCountMode: SceneCountMode;
   offerMode: OfferIntegrationMode;
   lockedOfferId?: string;
+  lockedCategoryId?: string;
+  ctaModeOverride?: CtaDecisionMode;
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
   useSearchGrounding: boolean;
   selectedAssets?: SelectedVisualAssetInput[];
   systemPromptDirective?: string;

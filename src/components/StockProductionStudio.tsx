@@ -92,18 +92,24 @@ export function StockProductionStudio({
         ? c.sourceLabel || script.sourceLabel || 'Źródło: Bankier.pl'
         : undefined,
   }));
+  const resolvedCtaMode =
+    script.offerDecisionSnapshot?.ctaMode ??
+    script.matchedOffer?.ctaMode ??
+    script.conversionContext?.ctaMode;
   const liveRetentionQa = evaluateRetentionQa({
     clips: qaClipsForCheck,
     hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
     videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
     triggersUsed: script.hookAnalysis?.triggersUsed,
     requireStrategyTags: true,
+    ctaMode: resolvedCtaMode,
   });
   const livePreQa = evaluatePreRenderQa({
     clips: qaClipsForCheck,
     hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
     videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
     triggersUsed: script.hookAnalysis?.triggersUsed,
+    ctaMode: resolvedCtaMode,
   });
   const ttsBlockedByQa =
     !liveRetentionQa.passed || livePreQa.status === 'blocked' || script.clips.length < 4;

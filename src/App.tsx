@@ -5,15 +5,19 @@ import {
   type AssembledVideoResult,
   type CaptionRenderMode,
   type CaptionStyle,
+  type CtaDecisionMode,
   type FailoverNotice,
   type GeneratedScript,
   type GeneratedTtsResult,
   type HookFormula,
+  type MatchedOfferResult,
   type MatchedStockVideoClip,
   type NewsItem,
   type OfferCatalogState,
   type OfferCategory,
+  type OfferDecisionSnapshot,
   type OfferIntegrationMode,
+  type OfferSnapshotCandidate,
   type SavedScriptEntry,
   type SceneCountMode,
   type ScriptTtsState,
@@ -665,36 +669,8 @@ function StudioApp() {
     if (!offerId) return;
 
     setOfferMode((prev) => (prev === 'none' ? 'bridge_and_comment' : prev));
-    const chosen = catalog?.offers.find((o) => o.id === offerId);
-    if (chosen && activeEntry) {
-      setScriptHistory((prev) =>
-        prev.map((entry) => {
-          if (entry.id !== activeEntry.id) return entry;
-          const prevMatched = entry.script.matchedOffer;
-          return {
-            ...entry,
-            script: {
-              ...entry.script,
-              matchedOffer: {
-                offerId: chosen.id,
-                title: chosen.title,
-                categoryLabel: chosen.categoryLabel,
-                targetUrl: chosen.targetUrl,
-                relevanceScore: prevMatched?.relevanceScore ?? 95,
-                relevanceReason: `Ręcznie wybrana oferta docelowa: ${chosen.title}`,
-                clip3BridgeLine:
-                  prevMatched?.clip3BridgeLine ||
-                  'Pełne zestawienie i aktualne warunki sprawdzisz na raport finansowy dwadzieścia cztery kropka pl.',
-                pinnedCommentText:
-                  prevMatched?.pinnedCommentText ||
-                  'Sprawdź aktualne warunki w naszym zestawieniu 👉 https://raport-finansowy24.pl',
-                ...(chosen.logoUrl ? { logoUrl: chosen.logoUrl } : {}),
-                ...(chosen.highlights ? { highlights: chosen.highlights } : {}),
-              },
-            },
-          };
-        }),
-      );
+    if (activeEntry) {
+      void handleUpdateOfferSnapshot({ ctaMode: 'product_card', offerId });
     }
   };
 
@@ -727,12 +703,27 @@ function StudioApp() {
     offerId: string,
     eventType: 'click' | 'impression' | 'script_use' = 'click',
     targetUrl?: string,
+    meta?: {
+      ctaMode?: CtaDecisionMode;
+      categoryId?: string;
+      calculatorId?: string;
+      snapshotId?: string;
+      canonicalUrl?: string;
+    },
   ) => {
     try {
       const res = await fetch(`/api/offers/${encodeURIComponent(offerId)}/track`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventType, targetUrl }),
+        body: JSON.stringify({
+          eventType,
+          targetUrl,
+          canonicalUrl: meta?.canonicalUrl || targetUrl,
+          ctaMode: meta?.ctaMode,
+          categoryId: meta?.categoryId,
+          calculatorId: meta?.calculatorId,
+          snapshotId: meta?.snapshotId,
+        }),
       });
       if (res.ok) {
         setCatalog(await res.json());
@@ -842,18 +833,25 @@ function StudioApp() {
       };
     });
 
+    const resolvedCtaMode =
+      targetScript.offerDecisionSnapshot?.ctaMode ??
+      targetScript.matchedOffer?.ctaMode ??
+      targetScript.conversionContext?.ctaMode;
+
     const retentionQa = evaluateRetentionQa({
       clips: normalizedClips,
       hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
       videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
       triggersUsed: targetScript.hookAnalysis?.triggersUsed,
       requireStrategyTags: true,
+      ctaMode: resolvedCtaMode,
     });
     const preQa = evaluatePreRenderQa({
       clips: normalizedClips,
       hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
       videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
       triggersUsed: targetScript.hookAnalysis?.triggersUsed,
+      ctaMode: resolvedCtaMode,
     });
 
     const errors = [...new Set([...retentionQa.errors, ...preQa.errors])];
@@ -940,6 +938,10 @@ function StudioApp() {
 
     const task = (async (): Promise<GeneratedTtsResult | null> => {
       try {
+        const resolvedCtaMode =
+          targetScript.offerDecisionSnapshot?.ctaMode ??
+          targetScript.matchedOffer?.ctaMode ??
+          targetScript.conversionContext?.ctaMode;
         const res = await fetch('/api/tts/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -949,6 +951,7 @@ function StudioApp() {
             videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
             hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
             triggersUsed: targetScript.hookAnalysis?.triggersUsed,
+            ctaMode: resolvedCtaMode,
             forceRegenerate,
             clips: qaGate.normalizedClips.map((c) => ({
               clipIndex: c.index,
@@ -1156,6 +1159,10 @@ function StudioApp() {
         };
       });
 
+      const resolvedCtaMode =
+        targetScript.offerDecisionSnapshot?.ctaMode ??
+        targetScript.matchedOffer?.ctaMode ??
+        targetScript.conversionContext?.ctaMode;
       const res = await fetch('/api/assembly/render', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1165,11 +1172,13 @@ function StudioApp() {
           burnCaptions: true,
           captionMode,
           captionStyle,
-          showCtaBannerOnClip3: true,
+          showCtaBannerOnClip3: resolvedCtaMode !== 'neutral_cta',
           ctaDomainText: 'raport-finansowy24.pl',
           hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
           videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
           triggersUsed: targetScript.hookAnalysis?.triggersUsed,
+          ctaMode: resolvedCtaMode,
+          offerDecisionSnapshot: targetScript.offerDecisionSnapshot,
         }),
       });
       const data = await parseJsonResponse(res);
@@ -1776,12 +1785,17 @@ function StudioApp() {
           index === 1 && patch.onScreenText !== undefined
             ? patch.onScreenText
             : entry.script.hookAnalysis.hookText;
+        const resolvedCtaMode =
+          entry.script.offerDecisionSnapshot?.ctaMode ??
+          entry.script.matchedOffer?.ctaMode ??
+          entry.script.conversionContext?.ctaMode;
         const nextRetentionQa = evaluateRetentionQa({
           clips: updatedClips,
           hookFormula: entry.script.hookFormula ?? entry.script.hookAnalysis.formulaUsed,
           videoFormat: entry.script.videoFormat ?? entry.script.hookAnalysis.formatUsed,
           triggersUsed: entry.script.hookAnalysis.triggersUsed,
           requireStrategyTags: true,
+          ctaMode: resolvedCtaMode,
         });
 
         return {
@@ -1815,6 +1829,178 @@ function StudioApp() {
     }
   };
 
+  const [updatingSnapshot, setUpdatingSnapshot] = useState(false);
+
+  const handleUpdateOfferSnapshot = async (patch: {
+    ctaMode?: CtaDecisionMode;
+    offerId?: string;
+    categoryId?: string;
+  }) => {
+    if (!activeEntry) return;
+    const entryId = activeEntry.id;
+    setUpdatingSnapshot(true);
+    try {
+      const res = await fetch('/api/offers/snapshot-resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          articleTitle: activeEntry.articleTitle || activeEntry.script.scriptTitle,
+          articleSummary:
+            activeEntry.script.groundedFactsSummary || activeNews?.summary || '',
+          articleCategory: activeNews?.category,
+          offerMode,
+          ctaModeOverride: patch.ctaMode,
+          lockedOfferId: patch.offerId,
+          lockedCategoryId: patch.categoryId,
+        }),
+      });
+      const data = await parseJsonResponse(res);
+      if (!res.ok || !data?.snapshot) {
+        throw new Error(data?.error || 'Nie udało się zaktualizować decyzji CTA.');
+      }
+      const nextSnapshot = data.snapshot as OfferDecisionSnapshot;
+      const nextCandidates = (data.candidates || []) as OfferSnapshotCandidate[];
+      const nextCanonicalUrl =
+        nextSnapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
+      let nextLandingPath = '/savings';
+      try {
+        nextLandingPath = new URL(nextCanonicalUrl).pathname || '/savings';
+      } catch {
+        nextLandingPath = '/savings';
+      }
+
+      setScriptHistory((prev) =>
+        prev.map((entry) => {
+          if (entry.id !== entryId) return entry;
+          const prevScript = entry.script;
+          const nextMatchedOffer: MatchedOfferResult | null =
+            nextSnapshot.ctaMode === 'neutral_cta'
+              ? null
+              : {
+                  offerId:
+                    nextSnapshot.offerId ||
+                    nextSnapshot.calculatorId ||
+                    nextSnapshot.categoryId ||
+                    nextSnapshot.id,
+                  title: nextSnapshot.displayLabel,
+                  categoryLabel:
+                    nextSnapshot.ctaMode === 'category_or_calculator_card'
+                      ? 'Kalkulator i kategoria'
+                      : 'Oferta partnerska',
+                  targetUrl: nextCanonicalUrl,
+                  canonicalUrl: nextCanonicalUrl,
+                  internalTrackingUrl: nextSnapshot.internalTrackingUrl,
+                  ctaMode: nextSnapshot.ctaMode,
+                  categoryId: nextSnapshot.categoryId,
+                  calculatorId: nextSnapshot.calculatorId,
+                  displayValue: nextSnapshot.displayValue,
+                  displayBenefit: nextSnapshot.displayBenefit,
+                  displayCta: nextSnapshot.displayCta,
+                  snapshotId: nextSnapshot.id,
+                  relevanceScore: nextSnapshot.fitScore,
+                  relevanceReason: nextSnapshot.fitReason,
+                  clip3BridgeLine:
+                    prevScript.matchedOffer?.clip3BridgeLine ||
+                    nextSnapshot.displayBenefit,
+                  pinnedCommentText:
+                    nextSnapshot.ctaMode === 'category_or_calculator_card'
+                      ? `Policz i porównaj w narzędziu: ${nextSnapshot.displayLabel} 👉 ${nextCanonicalUrl}`
+                      : `Sprawdź szczegóły oferty (${nextSnapshot.displayLabel}) 👉 ${nextCanonicalUrl}`,
+                  ...(prevScript.matchedOffer?.logoUrl &&
+                  nextSnapshot.ctaMode === 'product_card'
+                    ? { logoUrl: prevScript.matchedOffer.logoUrl }
+                    : {}),
+                  ...(nextSnapshot.displayValue
+                    ? {
+                        highlights: [
+                          nextSnapshot.displayValue,
+                          nextSnapshot.displayBenefit,
+                        ],
+                      }
+                    : {}),
+                };
+
+          const nextRetentionQa = evaluateRetentionQa({
+            clips: prevScript.clips,
+            hookFormula:
+              prevScript.hookFormula ?? prevScript.hookAnalysis?.formulaUsed,
+            videoFormat:
+              prevScript.videoFormat ?? prevScript.hookAnalysis?.formatUsed,
+            triggersUsed: prevScript.hookAnalysis?.triggersUsed,
+            requireStrategyTags: true,
+            ctaMode: nextSnapshot.ctaMode,
+          });
+
+          const nextAutomationPack = prevScript.automationPack
+            ? {
+                ...prevScript.automationPack,
+                endScreenAndCards: {
+                  ...prevScript.automationPack.endScreenAndCards,
+                  endScreenCta:
+                    nextSnapshot.ctaMode === 'neutral_cta'
+                      ? 'Obserwuj kanał po codzienne analizy finansowe.'
+                      : `${nextSnapshot.displayCta} — ${nextCanonicalUrl}`,
+                  pinnedComment:
+                    nextSnapshot.ctaMode === 'neutral_cta'
+                      ? 'Napisz w komentarzu, jaki temat finansowy rozebrać w kolejnym odcinku.'
+                      : nextMatchedOffer?.pinnedCommentText || nextCanonicalUrl,
+                },
+                blogPostOutline: {
+                  ...prevScript.automationPack.blogPostOutline,
+                  ctaUrl: nextCanonicalUrl,
+                },
+              }
+            : undefined;
+
+          return {
+            ...entry,
+            script: {
+              ...prevScript,
+              retentionQa: nextRetentionQa,
+              offerDecisionSnapshot: nextSnapshot,
+              offerCandidates:
+                nextCandidates.length > 0
+                  ? nextCandidates
+                  : prevScript.offerCandidates,
+              matchedOffer: nextMatchedOffer,
+              ...(nextAutomationPack ? { automationPack: nextAutomationPack } : {}),
+              conversionContext: {
+                comparatorBaseUrl: 'https://raport-finansowy24.pl',
+                landingPath: nextLandingPath,
+                sourceTag: prevScript.conversionContext?.sourceTag || 'shorts',
+                recommendedCategory:
+                  nextSnapshot.categoryId ||
+                  prevScript.conversionContext?.recommendedCategory ||
+                  'savings',
+                articleTitle:
+                  prevScript.conversionContext?.articleTitle ||
+                  entry.articleTitle ||
+                  prevScript.scriptTitle,
+                ctaMode: nextSnapshot.ctaMode,
+                canonicalUrl: nextCanonicalUrl,
+                categoryId: nextSnapshot.categoryId,
+                calculatorId: nextSnapshot.calculatorId,
+                snapshotId: nextSnapshot.id,
+              },
+            },
+          };
+        }),
+      );
+
+      if (nextSnapshot.ctaMode === 'neutral_cta') {
+        setLockedOfferId('');
+      } else if (nextSnapshot.offerId) {
+        setLockedOfferId(nextSnapshot.offerId);
+      }
+    } catch (err) {
+      setGenError(
+        err instanceof Error ? err.message : 'Nie udało się zaktualizować karty CTA.',
+      );
+    } finally {
+      setUpdatingSnapshot(false);
+    }
+  };
+
   const handleSelectCtaAlternative = (alt: {
     angleLabel: string;
     ctaOnScreenText: string;
@@ -1835,12 +2021,17 @@ function StudioApp() {
               }
             : c,
         );
+        const resolvedCtaMode =
+          entry.script.offerDecisionSnapshot?.ctaMode ??
+          entry.script.matchedOffer?.ctaMode ??
+          entry.script.conversionContext?.ctaMode;
         const nextRetentionQa = evaluateRetentionQa({
           clips: updatedClips,
           hookFormula: entry.script.hookFormula ?? entry.script.hookAnalysis.formulaUsed,
           videoFormat: entry.script.videoFormat ?? entry.script.hookAnalysis.formatUsed,
           triggersUsed: entry.script.hookAnalysis.triggersUsed,
           requireStrategyTags: true,
+          ctaMode: resolvedCtaMode,
         });
         return {
           ...entry,
@@ -2102,9 +2293,13 @@ function StudioApp() {
             onSaveNotebookFallbackDoc={(entry) => void handleSaveNotebookFallbackDoc(entry)}
             onDismissNotebookError={() => setNotebookError(null)}
             onDismissNotebookWarning={() => setNotebookWarning(null)}
-            onTrackAffiliateEvent={(offerId, eventType, targetUrl) =>
-              void handleTrackAffiliateEvent(offerId, eventType, targetUrl)
+            onTrackAffiliateEvent={(offerId, eventType, targetUrl, meta) =>
+              void handleTrackAffiliateEvent(offerId, eventType, targetUrl, meta)
             }
+            onUpdateOfferSnapshot={(patch) => {
+              void handleUpdateOfferSnapshot(patch);
+            }}
+            updatingSnapshot={updatingSnapshot}
             assembledVideo={activeAssembledVideo}
             assembling={activeAssembleStatus.loading}
             assembleError={activeAssembleStatus.error ?? null}
@@ -2149,10 +2344,11 @@ function StudioApp() {
               captionMode={captionMode}
               captionStyle={captionStyle}
               matchedOfferTitle={
+                script?.offerDecisionSnapshot?.displayLabel ??
+                script?.matchedOffer?.title ??
                 (lockedOfferId
                   ? catalog?.offers.find((o) => o.id === lockedOfferId)?.title
                   : null) ??
-                script?.matchedOffer?.title ??
                 previewMatch?.offer?.title ??
                 null
               }

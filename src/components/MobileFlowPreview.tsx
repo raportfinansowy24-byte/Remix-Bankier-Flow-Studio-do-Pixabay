@@ -17,6 +17,7 @@ import {
   type AssembledVideoResult,
   type CaptionRenderMode,
   type CaptionStyle,
+  type CtaDecisionMode,
   type GeneratedScript,
   type MatchedStockVideoClip,
   type ScriptTtsState,
@@ -103,7 +104,15 @@ export function MobileFlowPreview({
   const [downloadingMp4, setDownloadingMp4] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [videoLoadError, setVideoLoadError] = useState(false);
+  const [previewEndCard, setPreviewEndCard] = useState(false);
   const lastAutoSwitchedUrlRef = useRef<string | null>(null);
+
+  const ctaSnapshot = script?.offerDecisionSnapshot;
+  const effectiveCtaMode: CtaDecisionMode =
+    ctaSnapshot?.ctaMode ??
+    script?.matchedOffer?.ctaMode ??
+    script?.conversionContext?.ctaMode ??
+    (script?.matchedOffer ? 'product_card' : 'neutral_cta');
 
   const liveRetentionQa = useMemo(() => {
     if (!script) return null;
@@ -115,9 +124,14 @@ export function MobileFlowPreview({
         videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
         triggersUsed: script.hookAnalysis?.triggersUsed,
         requireStrategyTags: true,
+        ctaMode: effectiveCtaMode,
       })
     );
-  }, [script]);
+  }, [script, effectiveCtaMode]);
+
+  useEffect(() => {
+    setPreviewEndCard(false);
+  }, [scriptEntryId, script?.scriptTitle]);
 
   useEffect(() => {
     setVideoLoadError(false);
@@ -426,9 +440,12 @@ export function MobileFlowPreview({
                   <button
                     key={clip.index}
                     type="button"
-                    onClick={() => onSelectClip(clip.index)}
+                    onClick={() => {
+                      setPreviewEndCard(false);
+                      onSelectClip(clip.index);
+                    }}
                     className={`py-1.5 px-2.5 text-[11px] font-medium rounded-lg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
-                      activeClipIndex === clip.index
+                      !previewEndCard && activeClipIndex === clip.index
                         ? 'bg-white dark:bg-[#0F1623] text-emerald-700 dark:text-emerald-400 font-semibold shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
@@ -436,10 +453,21 @@ export function MobileFlowPreview({
                     S{clip.index} · {clip.startSec}–{clip.endSec}s
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setPreviewEndCard(true)}
+                  className={`py-1.5 px-2.5 text-[11px] font-medium rounded-lg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
+                    previewEndCard
+                      ? 'bg-white dark:bg-[#0F1623] text-emerald-700 dark:text-emerald-400 font-semibold shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Karta końcowa
+                </button>
               </div>
 
               <div className="mx-auto w-full max-w-[276px] aspect-[9/16] rounded-[24px] bg-gradient-to-b from-[#090D16] via-[#0F1623] to-[#090D16] text-white p-4 flex flex-col justify-between relative overflow-hidden ring-1 ring-slate-900/15 dark:ring-white/10 shadow-sm">
-                {activeStockClip?.localPreviewUrl && (
+                {!previewEndCard && activeStockClip?.localPreviewUrl && (
                   <>
                     <video
                       key={activeStockClip.localPreviewUrl}
@@ -454,77 +482,219 @@ export function MobileFlowPreview({
                   </>
                 )}
 
-                <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-200 font-mono tabular-nums pr-5">
-                  <span>
-                    9:16 · 1080p ·{' '}
-                    {activeClip.targetDurationSec ??
-                      (Math.max(2, (activeClip.endSec || 4) - (activeClip.startSec || 0)) || 3.8)}
-                    s
-                  </span>
-                  <span className="flex items-center gap-1 text-slate-200">
-                    <VolumeX className="w-3 h-3" />
-                    {activeClip.index === 1 ? 'Start 0.0s' : 'Karaoke'}
-                  </span>
-                </div>
+                {previewEndCard ? (
+                  (() => {
+                    const cardMode = effectiveCtaMode;
+                    const cardLabel =
+                      ctaSnapshot?.displayLabel ||
+                      script.matchedOffer?.title ||
+                      (cardMode === 'neutral_cta'
+                        ? 'Codzienne analizy finansowe'
+                        : 'Zestawienie raport-finansowy24.pl');
+                    const cardValue =
+                      ctaSnapshot?.displayValue ||
+                      script.matchedOffer?.displayValue ||
+                      '';
+                    const cardBenefit =
+                      ctaSnapshot?.displayBenefit ||
+                      script.matchedOffer?.displayBenefit ||
+                      (cardMode === 'neutral_cta'
+                        ? 'Rzetelne podsumowanie faktów i liczb z polskiego rynku.'
+                        : 'Aktualne warunki i szybkie porównanie w jednym miejscu.');
+                    const cardCta =
+                      ctaSnapshot?.displayCta ||
+                      script.matchedOffer?.displayCta ||
+                      (cardMode === 'neutral_cta'
+                        ? 'Obserwuj kanał po więcej analiz'
+                        : 'Sprawdź na raport-finansowy24.pl');
+                    const canonicalRaw =
+                      ctaSnapshot?.canonicalUrl ||
+                      script.matchedOffer?.canonicalUrl ||
+                      script.conversionContext?.canonicalUrl ||
+                      '';
+                    let canonicalPathDisplay = 'raport-finansowy24.pl';
+                    if (canonicalRaw) {
+                      try {
+                        const parsed = new URL(canonicalRaw);
+                        canonicalPathDisplay = `${parsed.hostname}${parsed.pathname !== '/' ? parsed.pathname : ''}`;
+                      } catch {
+                        canonicalPathDisplay = canonicalRaw;
+                      }
+                    }
+                    const badgeText =
+                      cardMode === 'product_card'
+                        ? 'OFERTA PARTNERSKA'
+                        : cardMode === 'category_or_calculator_card'
+                        ? 'KALKULATOR · KATEGORIA'
+                        : 'PODSUMOWANIE TEMATU';
+                    const accentBorder =
+                      cardMode === 'category_or_calculator_card'
+                        ? 'border-sky-400/70'
+                        : cardMode === 'product_card'
+                        ? 'border-emerald-400/70'
+                        : 'border-slate-500/70';
+                    const ctaBg =
+                      cardMode === 'category_or_calculator_card'
+                        ? 'bg-sky-600'
+                        : cardMode === 'product_card'
+                        ? 'bg-emerald-600'
+                        : 'bg-slate-700';
 
-                {(captionMode === 'headline_plus_karaoke' ||
-                  (activeClip.index === 1 && captionMode !== 'on_screen_only')) &&
-                  activeClip.onScreenText?.trim() && (
-                    <div className="relative z-10 mt-3 pr-7 pl-1 text-center space-y-0.5">
-                      {activeClip.index === 1 && (
-                        <div className="text-[9px] font-mono uppercase tracking-wider text-emerald-300">
-                          t = 0.0s · Baner bez dźwięku
+                    return (
+                      <div className="relative z-10 flex-1 flex flex-col justify-between py-2 pr-7 pl-1">
+                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-300 tabular-nums">
+                          <span>9:16 · Karta końcowa</span>
+                          <span>2.5–5.0s</span>
+                        </div>
+
+                        <div
+                          className={`my-auto rounded-xl bg-slate-900/95 border ${accentBorder} p-3.5 space-y-2.5 shadow-md`}
+                        >
+                          <div className="inline-block rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[9px] font-mono font-semibold tracking-wider text-slate-200">
+                            {badgeText}
+                          </div>
+
+                          <div className="text-sm font-display font-bold leading-snug text-white">
+                            {cardLabel}
+                          </div>
+
+                          {cardValue && (
+                            <div
+                              className={`text-sm font-mono font-bold tabular-nums ${
+                                cardMode === 'category_or_calculator_card'
+                                  ? 'text-sky-300'
+                                  : 'text-emerald-300'
+                              }`}
+                            >
+                              {cardValue}
+                            </div>
+                          )}
+
+                          <p className="text-[11px] leading-snug text-slate-200">
+                            {cardBenefit}
+                          </p>
+
+                          <div
+                            className={`rounded-lg ${ctaBg} px-3 py-2 flex items-center justify-between gap-2 text-[11px] font-bold text-white`}
+                          >
+                            <span className="truncate">{cardCta}</span>
+                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                          </div>
+
+                          <div className="text-[10px] font-mono text-slate-300 truncate">
+                            {cardMode === 'neutral_cta'
+                              ? script.sourceLabel || 'Źródło: Bankier.pl'
+                              : canonicalPathDisplay}
+                          </div>
+                        </div>
+
+                        <div className="text-[10px] font-mono text-slate-400 pb-4">
+                          Wariant 3 · Safe zone OK
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <>
+                    <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-200 font-mono tabular-nums pr-5">
+                      <span>
+                        9:16 · 1080p ·{' '}
+                        {activeClip.targetDurationSec ??
+                          (Math.max(2, (activeClip.endSec || 4) - (activeClip.startSec || 0)) || 3.8)}
+                        s
+                      </span>
+                      <span className="flex items-center gap-1 text-slate-200">
+                        <VolumeX className="w-3 h-3" />
+                        {activeClip.index === 1 ? 'Start 0.0s' : 'Karaoke'}
+                      </span>
+                    </div>
+
+                    {(captionMode === 'headline_plus_karaoke' ||
+                      (activeClip.index === 1 && captionMode !== 'on_screen_only')) &&
+                      activeClip.onScreenText?.trim() && (
+                        <div className="relative z-10 mt-3 pr-7 pl-1 text-center space-y-0.5">
+                          {activeClip.index === 1 && (
+                            <div className="text-[9px] font-mono uppercase tracking-wider text-emerald-300">
+                              t = 0.0s · Baner bez dźwięku
+                            </div>
+                          )}
+                          <div
+                            className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                            style={{ color: captionColors.headlineHex }}
+                          >
+                            {activeClip.onScreenText}
+                          </div>
                         </div>
                       )}
-                      <div
-                        className="inline-block text-sm leading-tight uppercase font-extrabold tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
-                        style={{ color: captionColors.headlineHex }}
-                      >
-                        {activeClip.onScreenText}
+
+                    <div className="relative z-10 mt-auto mb-5 pr-7 space-y-2.5 text-center pl-1">
+                      <div className="text-[10px] font-mono text-emerald-400">
+                        {activeClip.roleLabel}
+                      </div>
+                      {activeClip.index === lastClipIndex &&
+                        effectiveCtaMode !== 'neutral_cta' && (
+                          <div className="mx-auto w-full rounded-md bg-slate-950/90 border border-emerald-400/70 px-2.5 py-1.5 text-left shadow-sm">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold tracking-wide text-white truncate">
+                                {ctaSnapshot?.preFinalBarLabel ||
+                                  ctaSnapshot?.displayLabel ||
+                                  'SPRAWDŹ RAPORT-FINANSOWY24.PL'}
+                              </span>
+                              <ArrowRight className="w-3 h-3 text-emerald-400 shrink-0" />
+                            </div>
+                            {(ctaSnapshot?.preFinalBarValue || ctaSnapshot?.displayValue) && (
+                              <div className="text-[10px] font-mono font-semibold text-emerald-300 truncate tabular-nums">
+                                {ctaSnapshot?.preFinalBarValue || ctaSnapshot?.displayValue}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      {currentChunkView && (
+                        <div
+                          className={`space-y-0.5 text-xl leading-tight ${
+                            captionColors.hasRedGlow ? 'caption-montserrat-glow' : 'caption-neutral-stroke'
+                          }`}
+                        >
+                          {(() => {
+                            let cursor = 0;
+                            return currentChunkView.lines.map((line, lIdx) => (
+                              <div key={lIdx} className="leading-none">
+                                {line.map((word, wIdx) => {
+                                  const isAct = cursor++ === currentChunkView.localActiveIdx;
+                                  return (
+                                    <span key={wIdx}>
+                                      {wIdx > 0 ? ' ' : ''}
+                                      <span
+                                        className={isAct ? '' : 'text-white'}
+                                        style={isAct ? { color: captionColors.activeHex } : undefined}
+                                      >
+                                        {word}
+                                      </span>
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            ));
+                          })()}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="relative z-10 space-y-2 border-t border-slate-700/80 pt-2.5 pr-6">
+                      <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+                        {activeClip.voiceoverPl}
+                      </p>
+                      <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-200"
+                          style={{
+                            width: `${Math.min(100, Math.round((activeClip.endSec / script.totalDurationSec) * 100))}%`,
+                          }}
+                        />
                       </div>
                     </div>
-                  )}
-
-                <div className="relative z-10 mt-auto mb-5 pr-7 space-y-2.5 text-center pl-1">
-                  <div className="text-[10px] font-mono text-emerald-400">
-                    {activeClip.roleLabel}
-                  </div>
-                  {activeClip.index === lastClipIndex && (
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600/95 border border-emerald-200/80 text-[10px] font-bold tracking-wide text-white shadow-sm">
-                      <span>SPRAWDŹ RAPORT-FINANSOWY24.PL</span>
-                      <ArrowRight className="w-3 h-3 text-amber-300 animate-cta-nudge shrink-0" />
-                    </div>
-                  )}
-                  {currentChunkView && (
-                    <div
-                      className={`space-y-0.5 text-xl leading-tight ${
-                        captionColors.hasRedGlow ? 'caption-montserrat-glow' : 'caption-neutral-stroke'
-                      }`}
-                    >
-                      {(() => {
-                        let cursor = 0;
-                        return currentChunkView.lines.map((line, lIdx) => (
-                          <div key={lIdx} className="leading-none">
-                            {line.map((word, wIdx) => {
-                              const isAct = cursor++ === currentChunkView.localActiveIdx;
-                              return (
-                                <span key={wIdx}>
-                                  {wIdx > 0 ? ' ' : ''}
-                                  <span
-                                    className={isAct ? '' : 'text-white'}
-                                    style={isAct ? { color: captionColors.activeHex } : undefined}
-                                  >
-                                    {word}
-                                  </span>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        ));
-                      })()}
-                    </div>
-                  )}
-                </div>
+                  </>
+                )}
 
                 {showSafeZones && (
                   <div className="pointer-events-none absolute inset-0 z-20">
@@ -541,20 +711,6 @@ export function MobileFlowPreview({
                     </div>
                   </div>
                 )}
-
-                <div className="relative z-10 space-y-2 border-t border-slate-700/80 pt-2.5 pr-6">
-                  <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">
-                    {activeClip.voiceoverPl}
-                  </p>
-                  <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 transition-all duration-200"
-                      style={{
-                        width: `${Math.min(100, Math.round((activeClip.endSec / script.totalDurationSec) * 100))}%`,
-                      }}
-                    />
-                  </div>
-                </div>
               </div>
 
               <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed tabular-nums space-y-1">
