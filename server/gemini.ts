@@ -143,8 +143,7 @@ function pruneSlotHistory(slotIndex: number, now: number): number[] {
   return pruned;
 }
 
-function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
-  const globalWait = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
+function getSlotKeyPacingWaitMs(slotIndex: number, now = Date.now()): number {
   const lastSlotAt = lastSlotDispatchAt.get(slotIndex) ?? 0;
   const keyGapWait = Math.max(0, lastSlotAt + MIN_KEY_GAP_MS - now);
   const history = pruneSlotHistory(slotIndex, now);
@@ -152,42 +151,49 @@ function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
     history.length >= MAX_RPM_PER_KEY
       ? Math.max(0, history[0] + RPM_WINDOW_MS - now)
       : 0;
-
-  return Math.max(globalWait, keyGapWait, rpmWait);
+  return Math.max(keyGapWait, rpmWait);
 }
 
-// Reserve dispatch timestamps atomically, but never hold the mutex while
-// sleeping. This prevents concurrent requests from bypassing pacing without
-// letting one exhausted key block healthy keys in the same process.
-let throttleReservationQueue: Promise<number> = Promise.resolve(0);
+function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
+  const globalWait = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
+  return Math.max(globalWait, getSlotKeyPacingWaitMs(slotIndex, now));
+}
+
+// Reserve per-key and global dispatch windows separately. A key waiting on its
+// own RPM reset must not block other healthy keys from using global capacity.
+let keyThrottleReservationQueue: Promise<void> = Promise.resolve();
+let globalThrottleReservationQueue: Promise<void> = Promise.resolve();
 
 export async function acquireSlotThrottle(
   slotIndex: number,
   extraBackoffMs = 0,
 ): Promise<void> {
-  const reservation = throttleReservationQueue.then(() => {
+  const keyReservation = keyThrottleReservationQueue.then(() => {
     const now = Date.now();
-    const pacingWaitMs = getSlotPacingWaitMs(slotIndex, now);
-    const waitMs = Math.max(pacingWaitMs, Math.max(0, extraBackoffMs));
+    const waitMs = Math.max(
+      getSlotKeyPacingWaitMs(slotIndex, now),
+      Math.max(0, extraBackoffMs),
+    );
     const reservedAt = now + waitMs;
-
-    // Record the future reservation immediately so the next concurrent caller
-    // sees it when calculating global, per-key, and rolling RPM limits.
-    lastGlobalDispatchAt = reservedAt;
     lastSlotDispatchAt.set(slotIndex, reservedAt);
     const history = pruneSlotHistory(slotIndex, now);
     history.push(reservedAt);
     slotDispatchHistory.set(slotIndex, history);
     return waitMs;
   });
+  keyThrottleReservationQueue = keyReservation.then(() => undefined, () => undefined);
+  const keyWaitMs = await keyReservation;
+  if (keyWaitMs > 0) await sleep(keyWaitMs);
 
-  // Recover the chain after errors; callers still receive their own rejection.
-  throttleReservationQueue = reservation.then(
-    () => 0,
-    () => 0,
-  );
-  const waitMs = await reservation;
-  if (waitMs > 0) await sleep(waitMs);
+  const globalReservation = globalThrottleReservationQueue.then(() => {
+    const now = Date.now();
+    const waitMs = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
+    lastGlobalDispatchAt = now + waitMs;
+    return waitMs;
+  });
+  globalThrottleReservationQueue = globalReservation.then(() => undefined, () => undefined);
+  const globalWaitMs = await globalReservation;
+  if (globalWaitMs > 0) await sleep(globalWaitMs);
 }
 
 async function processGeminiQueue(): Promise<void> {
