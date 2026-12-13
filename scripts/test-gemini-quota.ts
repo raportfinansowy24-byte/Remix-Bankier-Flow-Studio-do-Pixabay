@@ -14,6 +14,7 @@ assert.equal(daily.quotaKind, 'per_day');
 const zero = extractQuotaDiagnostics('429 RESOURCE_EXHAUSTED quotaValue: 0');
 assert.equal(zero.quotaKind, 'limit_zero');
 assert.equal(isQuotaOrAuthError(new Error('HTTP 400: API key not valid. Please pass a valid API key.')).isAuth, true);
+assert.equal(isQuotaOrAuthError(new Error('HTTP 400: Invalid API key')).isAuth, true);
 
 const names = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'];
 const previous = new Map(names.map((name) => [name, process.env[name]]));
