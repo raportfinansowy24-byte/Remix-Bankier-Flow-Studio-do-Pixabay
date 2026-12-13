@@ -298,7 +298,7 @@ export interface FailoverNotice {
 export interface GeminiModelCooldownInfo {
   model: string;
   scope: 'standard' | 'search';
-  quotaKind: 'per_minute' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
+  quotaKind: 'per_minute' | 'per_token' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
   cooldownRemainingSec: number;
   message?: string;
 }
@@ -448,6 +448,7 @@ export interface GeneratedScript {
   automationPack?: AutomationPack12;
   groundingSources: GroundingSource[];
   groundedFactsSummary: string;
+  groundingStatus?: 'verified' | 'unavailable' | 'not_requested';
   failoverNotice?: FailoverNotice;
   conversionContext?: {
     comparatorBaseUrl: string;
