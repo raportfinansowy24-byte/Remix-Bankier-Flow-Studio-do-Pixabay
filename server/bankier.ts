@@ -639,24 +639,72 @@ export function hasCatalogOrWalletRelevance(title: string, summary = ''): boolea
   return hasStrongDirectAnchor || hasWeakContextualAnchor;
 }
 
+const FACT_NUMBER_WITH_UNIT_RE =
+  /\d+(?:[.,]\d+)?\s*(?:%|proc\.?|p\.p\.?|zł|pln|tys\.?|mln|mld|euro|eur|usd|lat|lata|mies\.?)/gi;
+const FACT_DATE_RE =
+  /\b(?:od\s+\d{1,2}\s+(?:stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|września|października|listopada|grudnia)|od\s+202\d\s*r\.?|w\s+202\d\s*r\.?|202\d\s*r\.?)\b/gi;
+
+function normalizeFactToken(token: string): string {
+  return token
+    .toLowerCase()
+    .replace(/proc\.?/g, '%')
+    .replace(/pln/g, 'zł')
+    .replace(/\s+/g, '')
+    .replace(/,/g, '.');
+}
+
+function extractFactTokens(text: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const match of text.matchAll(FACT_NUMBER_WITH_UNIT_RE)) {
+    tokens.add(normalizeFactToken(match[0]));
+  }
+  for (const match of text.matchAll(FACT_DATE_RE)) {
+    tokens.add(normalizeFactToken(match[0]));
+  }
+  return tokens;
+}
+
+function aiTitleAddsUnsupportedFacts(generatedTitle: string, evidenceText: string): boolean {
+  const titleTokens = extractFactTokens(generatedTitle);
+  if (titleTokens.size === 0) return false;
+  const evidenceTokens = extractFactTokens(evidenceText);
+  return Array.from(titleTokens).some((token) => !evidenceTokens.has(token));
+}
+
+export function validateAiTitleAgainstSource(params: {
+  generatedTitle: string;
+  sourceTitle?: string;
+  evidenceText: string;
+}): string | null {
+  const generatedTitle = params.generatedTitle.trim();
+  const sourceTitle = params.sourceTitle?.trim() || '';
+  if (!generatedTitle) return sourceTitle || null;
+  if (!aiTitleAddsUnsupportedFacts(generatedTitle, params.evidenceText)) {
+    return generatedTitle;
+  }
+  if (sourceTitle && !aiTitleAddsUnsupportedFacts(sourceTitle, params.evidenceText)) {
+    return sourceTitle;
+  }
+  return null;
+}
+
 function estimateNumberSignals(combined: string, facts: string[]) {
-  const matches = [
-    ...combined.matchAll(
-      /\d+(?:[.,]\d+)?\s*(?:%|proc\.?|p\.p\.|(?:zł|pln|tys\.?|mln|mld|euro|eur|usd|lat|lata|mies\.?)(?=\s|$|[.,;:!?)]))/gi,
-    ),
-  ];
-  const uniqueTokens = new Set(matches.map((m) => m[0].toLowerCase().replace(/\s+/g, '')));
-  const hasAnyNumberWithUnit = uniqueTokens.size >= 1 || facts.length >= 1;
+  const combinedTokens = extractFactTokens(combined);
+  const factTokens = new Set<string>();
+  for (const fact of facts) {
+    for (const token of extractFactTokens(fact)) factTokens.add(token);
+  }
+  const hasAnyNumberWithUnit = combinedTokens.size > 0 || factTokens.size > 0;
   const hasMultipleNumbersOrDate =
-    uniqueTokens.size >= 2 ||
-    facts.length >= 2 ||
-    /\b(?:od\s+\d{1,2}\s+(?:stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|września|października|listopada|grudnia)|od\s+202\d\s+r\.?|od\s+nowego\s+roku|wchodzi\s+w\s+życie)\b/i.test(
-      combined,
-    );
+    combinedTokens.size >= 2 || factTokens.size >= 2 || (() => {
+      const result = FACT_DATE_RE.test(combined);
+      FACT_DATE_RE.lastIndex = 0;
+      return result;
+    })();
   return {
     hasAnyNumberWithUnit,
     hasMultipleNumbersOrDate,
-    uniqueNumbersCount: uniqueTokens.size,
+    uniqueNumbersCount: combinedTokens.size,
   };
 }
 
@@ -849,6 +897,7 @@ export function evaluateNewsGate(
 export function revalidateAiNewsCandidate(params: {
   id: string;
   title: string;
+  sourceTitle?: string;
   summary?: string;
   facts?: unknown;
   link?: string;
@@ -861,8 +910,8 @@ export function revalidateAiNewsCandidate(params: {
   minViralScore?: number;
   fallbackViralReason?: string;
 }): NewsItem | null {
-  const title = String(params.title || '').trim();
-  if (!title) return null;
+  const generatedTitle = String(params.title || '').trim();
+  if (!generatedTitle) return null;
 
   const rawSummary = String(params.summary || '').trim();
   const summary = isPlaceholderSummaryText(rawSummary) ? '' : rawSummary;
@@ -873,8 +922,15 @@ export function revalidateAiNewsCandidate(params: {
         .map((f) => f.trim())
         .slice(0, 4)
     : summary
-    ? extractArticleFacts(summary, title)
+    ? extractArticleFacts(summary, generatedTitle)
     : [];
+
+  const title = validateAiTitleAgainstSource({
+    generatedTitle,
+    sourceTitle: params.sourceTitle,
+    evidenceText: [params.sourceTitle || '', summary, ...rawFacts].filter(Boolean).join(' '),
+  });
+  if (!title) return null;
 
   const publishedAt =
     typeof params.publishedAt === 'string' && params.publishedAt.trim()
@@ -1475,9 +1531,16 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów:
       const src = pool[idxNum];
       usedIndexes.add(idxNum);
 
-      const candidateTitle = String(row.title || src.title).trim();
       const hasRealSourceSummary = Boolean(src.summary && !isPlaceholderSummaryText(src.summary));
       const chosenSummary = hasRealSourceSummary ? src.summary : '';
+      const candidateTitle = validateAiTitleAgainstSource({
+        generatedTitle: String(row.title || ''),
+        sourceTitle: src.title,
+        evidenceText: [src.title, chosenSummary, ...(src.articleFacts ?? [])]
+          .filter(Boolean)
+          .join(' '),
+      });
+      if (!candidateTitle) continue;
 
       const combinedFacts =
         src.articleFacts && src.articleFacts.length > 0

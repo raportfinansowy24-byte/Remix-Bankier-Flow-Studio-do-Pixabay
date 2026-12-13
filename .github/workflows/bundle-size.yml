@@ -35,6 +35,9 @@ jobs:
       - name: Type check
         run: bun run lint
 
+      - name: News sieve regression tests
+        run: bun run test:news-sieve
+
       - name: Production build
         run: bun run build
 

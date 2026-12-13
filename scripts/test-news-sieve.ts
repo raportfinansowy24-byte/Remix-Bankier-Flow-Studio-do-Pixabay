@@ -355,6 +355,57 @@ const neutralDecision = resolveOfferDecisionSyncFromCatalog({
 });
 assert.equal(neutralDecision.snapshot.ctaMode, 'neutral_cta');
 
+console.log('8. Testowanie hasVerifiedNumbers i walidacji tytułów AI...');
+const factWithoutNumber = evaluateNewsGate(
+  'Bank wprowadza nową opłatę za prowadzenie konta',
+  'Klienci otrzymają nową tabelę opłat od przyszłego miesiąca.',
+  ['Zmiana dotyczy klientów korzystających z kont osobistych.'],
+  nowIso,
+);
+assert.equal(factWithoutNumber.hasVerifiedNumbers, false);
+
+const factWithNumber = evaluateNewsGate(
+  'Bank podnosi oprocentowanie lokat do 6%',
+  'Nowa lokata będzie oprocentowana na poziomie 6% w skali roku.',
+  ['Oprocentowanie lokaty wynosi 6% w skali roku.'],
+  nowIso,
+);
+assert.equal(factWithNumber.hasVerifiedNumbers, true);
+
+const titleFallback = revalidateAiNewsCandidate({
+  id: 'title-fallback-test',
+  title: 'Bank podnosi opłatę do 999 zł miesięcznie',
+  sourceTitle: 'Bank podnosi opłatę za konto osobiste',
+  summary: 'Bank poinformował o zmianie tabeli opłat za konto osobiste.',
+  facts: ['Zmiana zacznie obowiązywać od maja.'],
+  publishedAt: nowIso,
+  viralScore: 90,
+});
+assert.ok(titleFallback);
+assert.equal(titleFallback.title, 'Bank podnosi opłatę za konto osobiste');
+
+const titleWithSupportedNumber = revalidateAiNewsCandidate({
+  id: 'title-supported-number-test',
+  title: 'Lokata daje 6% w skali roku',
+  sourceTitle: 'Bank podnosi oprocentowanie lokat do 6%',
+  summary: 'Nowa lokata będzie oprocentowana na poziomie 6% w skali roku.',
+  facts: ['Oprocentowanie lokaty wynosi 6% w skali roku.'],
+  publishedAt: nowIso,
+  viralScore: 90,
+});
+assert.ok(titleWithSupportedNumber);
+assert.equal(titleWithSupportedNumber.title, 'Lokata daje 6% w skali roku');
+
+const titleWithoutFallback = revalidateAiNewsCandidate({
+  id: 'title-without-fallback-test',
+  title: 'Bank podnosi opłatę do 999 zł miesięcznie',
+  summary: 'Bank poinformował o zmianie tabeli opłat za konto osobiste.',
+  facts: ['Zmiana dotyczy klientów korzystających z kont osobistych.'],
+  publishedAt: nowIso,
+  viralScore: 90,
+});
+assert.equal(titleWithoutFallback, null);
+
 console.log('\n=== WYNIK TESTÓW REGRESYJNYCH SITA NEWSÓW ===');
 console.log(`PASS: ${passedTitles.length} przypadków | REJECT: ${rejectedTitles.length} przypadków | Spójność ścieżek & CTA: OK`);
 console.log('Przepuszczone przykłady:');
