@@ -2044,6 +2044,13 @@ export function ScriptWorkbench({
                                 key={altIdx}
                                 type="button"
                                 onClick={() => {
+                                  const voiceoverLocked = Boolean(ttsState.result?.fullAudioUrl);
+                                  if (voiceoverLocked) {
+                                    onUpdateClip(1, {
+                                      onScreenText: alt.hookText,
+                                    });
+                                    return;
+                                  }
                                   const parts = clip.voiceoverPl.split('. ');
                                   const rest = parts.length > 1 ? parts.slice(1).join('. ') : clip.voiceoverPl;
                                   const newVoiceover = `${alt.voiceoverOpening} ${rest}`.trim();
@@ -2157,7 +2164,12 @@ export function ScriptWorkbench({
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          Tekst lektora (PL)
+                          Tekst lektora (PL){' '}
+                          {ttsState.result?.fullAudioUrl && (
+                            <span className="ml-1 text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
+                              [Zablokowano 1/1]
+                            </span>
+                          )}
                         </label>
                         <span
                           className={`text-[11px] font-mono tabular-nums ${
@@ -2174,11 +2186,24 @@ export function ScriptWorkbench({
                       <textarea
                         rows={2}
                         value={clip.voiceoverPl}
+                        readOnly={Boolean(ttsState.result?.fullAudioUrl)}
                         onChange={(e) =>
                           onUpdateClip(clip.index, { voiceoverPl: e.target.value })
                         }
-                        className="w-full px-3 py-2 text-xs bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500 resize-none"
+                        title={
+                          ttsState.result?.fullAudioUrl
+                            ? 'Lektor PL został nagrany (1/1) — tekst mówiony jest zablokowany, aby nie ponosić ponownych kosztów ElevenLabs'
+                            : undefined
+                        }
+                        className={`w-full px-3 py-2 text-xs bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500 resize-none ${
+                          ttsState.result?.fullAudioUrl ? 'opacity-75 cursor-not-allowed' : ''
+                        }`}
                       />
+                      {ttsState.result?.fullAudioUrl && clip.index === 1 && (
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">
+                          Audio lektora nagrane (1/1) — napisy na ekranie i karta CTA nadal są edytowalne bez ponownego TTS.
+                        </p>
+                      )}
                       {clipDup && (
                         <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
                           Powtórzone zdanie („{clipDup.sentence}”) — usuń duplikat przed montażem.

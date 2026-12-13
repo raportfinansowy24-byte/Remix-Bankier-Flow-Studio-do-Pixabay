@@ -9,6 +9,7 @@ import {
   Film,
   KeyRound,
   Loader2,
+  Lock,
   RefreshCw,
   Volume2,
 } from 'lucide-react';
@@ -144,26 +145,19 @@ export function StockProductionStudio({
             Studio produkcji 9:16 Full HD (Pixabay + Pexels)
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              1. Skrypt ({script.clips.length} scen)
-            </span>
-            <span aria-hidden="true">·</span>
             <span
               className={`inline-flex items-center gap-1 font-medium ${
-                ttsState.status === 'ready'
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : ttsState.status === 'error'
+                ttsBlockedByQa
                   ? 'text-red-600 dark:text-red-400'
-                  : 'text-slate-700 dark:text-slate-300'
+                  : 'text-emerald-700 dark:text-emerald-400'
               }`}
             >
-              {ttsState.status === 'loading' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : ttsState.status === 'ready' ? (
+              {ttsBlockedByQa ? (
+                <AlertTriangle className="w-3.5 h-3.5" />
+              ) : (
                 <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : null}
-              2. Lektor PL One-Take
+              )}
+              1. Skrypt + QA ({script.clips.length} scen)
             </span>
             <span aria-hidden="true">·</span>
             <span
@@ -180,7 +174,26 @@ export function StockProductionStudio({
               ) : stockState.status === 'ready' ? (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               ) : null}
-              3. Klipy 9:16 ({stockState.clips.length}/{script.clips.length})
+              2. Klipy 9:16 ({stockState.clips.length}/{script.clips.length})
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={`inline-flex items-center gap-1 font-medium ${
+                ttsState.status === 'ready' || ttsState.result?.fullAudioUrl
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : ttsState.status === 'error'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {ttsState.status === 'loading' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : ttsState.result?.fullAudioUrl ? (
+                <Lock className="w-3.5 h-3.5" />
+              ) : ttsState.status === 'ready' ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : null}
+              3. Lektor PL One-Take (1/1)
             </span>
             <span aria-hidden="true">·</span>
             <span
@@ -334,14 +347,16 @@ export function StockProductionStudio({
           {ttsState.error && (
             <div className="flex items-center justify-between gap-2">
               <span>Lektor PL: {ttsState.error}</span>
-              <button
-                type="button"
-                onClick={onRegenerateTts}
-                disabled={!canGenerateTts}
-                className="font-semibold underline whitespace-nowrap disabled:opacity-40 disabled:no-underline"
-              >
-                Ponów lektora
-              </button>
+              {!ttsState.result?.fullAudioUrl && (
+                <button
+                  type="button"
+                  onClick={onRegenerateTts}
+                  disabled={!canGenerateTts}
+                  className="font-semibold underline whitespace-nowrap disabled:opacity-40 disabled:no-underline"
+                >
+                  Wygeneruj lektora (1×)
+                </button>
+              )}
             </div>
           )}
           {downloadError && <div>{downloadError}</div>}
@@ -371,12 +386,18 @@ export function StockProductionStudio({
                   : 'Gemini'}
               </span>
             )}
-            {ttsState.isStale && (
-              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
-                · Tekst zmieniony — odśwież lektora
+            {ttsState.result?.fullAudioUrl && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <Lock className="w-3 h-3 shrink-0" />
+                Zablokowano 1/1 · zapisane audio
               </span>
             )}
           </div>
+          {ttsState.result?.rescuedDurationNote && (
+            <div className="text-[11px] text-emerald-700 dark:text-emerald-400/90 leading-snug">
+              {ttsState.result.rescuedDurationNote}
+            </div>
+          )}
           {ttsState.result?.ttsFallbackNotice && (
             <div
               className="text-[11px] text-amber-700 dark:text-amber-400/90 leading-snug"
@@ -393,7 +414,7 @@ export function StockProductionStudio({
           {ttsState.status === 'loading' && (
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-              Generuję spójną ścieżkę lektora...
+              Generuję spójną ścieżkę lektora (1× po klipach i QA)...
             </span>
           )}
           {ttsState.result?.fullAudioUrl && (
@@ -404,7 +425,7 @@ export function StockProductionStudio({
               className="h-8 max-w-xs w-full"
             />
           )}
-          {(ttsState.isStale || ttsState.status === 'error' || ttsState.status === 'idle' || ttsState.status === 'ready') && (
+          {!ttsState.result?.fullAudioUrl && ttsState.status !== 'loading' && (
             <button
               type="button"
               onClick={onRegenerateTts}
@@ -414,12 +435,12 @@ export function StockProductionStudio({
                   ? 'Popraw błędy QA skryptu przed wygenerowaniem płatnego lektora'
                   : !hasCompleteStockClips
                   ? 'Najpierw muszą być gotowe wszystkie klipy wideo 9:16'
-                  : undefined
+                  : 'Jednorazowe płatne wygenerowanie lektora po pobraniu klipów'
               }
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
-              <RefreshCw className="w-3 h-3" />
-              {ttsState.result ? 'Odśwież lektora' : 'Generuj lektora'}
+              <Volume2 className="w-3 h-3" />
+              Wygeneruj lektora (1×)
             </button>
           )}
         </div>

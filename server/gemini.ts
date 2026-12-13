@@ -20,6 +20,7 @@ import {
   hasConcreteNumericToken,
   normalizeCanonicalHookFormula,
   normalizeCanonicalVideoFormat,
+  RETENTION_QA_HARD_MAX_WORDS,
   RETENTION_QA_MAX_HOOK_WORDS,
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
@@ -1165,7 +1166,7 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
    - ZAKAZ generycznych formułek prawnych typu „dobrze sprawdź”.
    - CTA musi wynikać bezpośrednio z problemu pokazanego w środku skryptu i komunikować jasny PAYOFF na raport-finansowy24.pl (np. policzenie realnego zysku po opłacie w kalkulatorze lub porównanie aktualnych stawek w rankingu).
 4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~19 s LEKTORA -> ~21 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
-   - Łączny budżet słów lektora we wszystkich scenach to optymalnie ~38–46 słów (maksymalnie 49 słów / ~340 znaków łącznie z zapisanymi słownie liczbami i domeną — wtedy polski lektor czyta naturalnie w 19–23 s bez przyspieszania).
+   - Łączny budżet słów lektora we wszystkich scenach to optymalnie 36–44 słów (cel <= 45 słów, twardy limit 52 słowa / ~340 znaków łącznie z zapisanymi słownie liczbami i domeną — wtedy polski lektor czyta naturalnie w 18–22 s bez przyspieszania).
    - ZAKAZ powtarzania któregokolwiek zdania w obrębie jednej sceny lub pomiędzy kolejnymi scenami.
 5. ZASADA ZACHOWANIA VIRALOWOŚCI PRZY OFERTACH:
    - Sceny 1..(N-1) NIE MOGĄ brzmieć jak reklama ani zawierać domeny raport-finansowy24.pl! Dopiero OSTATNIA SCENA ("payoff_cta") realizuje payoff i przejście na raport-finansowy24.pl.
@@ -1299,21 +1300,17 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Formuła hooka ("hookFormula"): ${req.hookFormula === 'auto' ? 'Wybierz jedną z: contrarian | warning | ranking' : normalizeCanonicalHookFormula(req.hookFormula) || 'warning'} (jawnie w polu "hookFormula" jako contrarian | warning | ranking!)
 - Format wideo ("videoFormat"): ${req.videoFormat === 'auto' ? 'Wybierz jeden z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
-	  * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s), OBOWIĄZKOWA konkretna liczba/%/kwota z newsa (z jednostką!), ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
-	  * PIERWSZA KLATKA: musi mieć wyraźny obiekt, kontrast i akcję/motion od pierwszych 0,5–0,7 s — żadnych pustych kadrów, odległych panoram ani stocku bez związku z tezą. Napis hooka ma być krótki, czytelny bez dźwięku i mieścić się w bezpiecznej strefie 9:16.
-	  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat"), mieszają minimum 3 z 6 wyzwalaczy psychologicznych (FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja). KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
-	  * RYTM I RETENCJA: żadna scena treściowa nie może trwać dłużej niż 5,2 s. Co 3–5 s zaplanuj pattern interrupt przez zmianę skali/kadru, kontrastowy obiekt, split screen, ikonę lub zmianę formy napisów; nie używaj dwóch identycznych motywów wizualnych pod rząd. Hook ma być natychmiastowy, a środkowe sceny mają dostarczać dowód, koszt albo konsekwencję zamiast powtarzać tezę.
-	  * KREATYWNOŚĆ I POZYTYWNY DOBÓR: w każdej scenie zaproponuj konkretny, atrakcyjny wizualnie punkt skupienia (ruch dłoni, detal dokumentu, kalkulator, wykres, kontrastowy przedmiot, ludzka reakcja, metafora pieniędzy albo split screen). Dopuszczalne są humor, zaskoczenie, nietypowa metafora, szybki zoom, match cut, animowana ikona i zmiana rytmu — o ile wspierają sens sceny. Zakazy odrzucają tylko materiały sprzeczne z faktem, przypadkowe lub nieczytelne; nie zastępują pomysłu kreatywnego neutralnym stockiem.
-	  * HOUSE STYLE — DOMYŚLNY KIERUNEK ESTETYCZNY: cały Short ma wyglądać jak jeden świadomie zaprojektowany materiał, nie jak losowy zestaw stocków. Zbuduj sekwencję: (1) hook = bliski, kontrastowy i ruchomy detal, (2) problem = ludzka konsekwencja lub napięcie, (3) dowód = dokument, ekran, wykres albo liczba, (4) haczyk = wizualny kontrast lub zmiana perspektywy, (5) payoff = czysta, spokojniejsza plansza CTA. Utrzymuj spójną temperaturę kolorów, światło i skalę; preferuj czerwony akcent aktywny na neutralnym tle, ale pozwól tematowi dobrać własny akcent, jeśli poprawia zrozumienie. Każdy wybór stocka musi mieć funkcję narracyjną i pasować do sąsiednich ujęć.
-	  * Dowód i wiarygodność: ${evidenceDirective}
-	  * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba ${isNeutralCta ? 'poznania pełnego kontekstu' : 'sprawdzenia wyliczeń lub rankingu'}.
+  * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s), OBOWIĄZKOWA konkretna liczba/%/kwota z newsa (z jednostką!), ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat"), mieszają minimum 3 z 6 wyzwalaczy psychologicznych (FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja). KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
+  * Dowód i wiarygodność: ${evidenceDirective}
+  * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba ${isNeutralCta ? 'poznania pełnego kontekstu' : 'sprawdzenia wyliczeń lub rankingu'}.
   * Ostatnia scena ("role": "payoff_cta"): ZAKAZ formułek typu „dobrze sprawdź” — ${
     isNeutralCta
       ? 'domknij materiał neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę” lub „Obserwuj po więcej informacji finansowych”) BEZ wymuszania linku ani karty bankowej.'
       : `daj konkretny PAYOFF wynikający ze scen środkowych i naturalny, krótki mostek do karty (${snapshot.displayLabel}) na "raport finansowy dwadzieścia cztery kropka pl" (w głosie) oraz "raport-finansowy24.pl" (w napisie). Nazwy banków, kwoty premii i dokładne oprocentowanie zostaw przede wszystkim na karcie ekranowej.`
   }
-	  * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.3 słów/sekundę); hook celuj w 1,6–2,4 s, a CTA zostaw 2,8–3,8 s na spokojny odczyt.
-  * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 38–46 słów łącznie (maksymalnie 49 słów / ~340 znaków dla całego Shorta).
+  * Dopasuj długość tekstu "voiceoverPl" każdej sceny dokładnie do "targetDurationSec" (~2.2 słów/sekundę).
+  * CAŁKOWITY BUDŻET LEKTORA (suma "voiceoverPl" wszystkich scen): 36–44 słów łącznie (cel <= 45 słów, twardy limit 52 słowa / ~340 znaków dla całego Shorta).
 - KRYTYCZNE DLA LEKTORA ("voiceoverPl" i "fullVoiceoverPl"): Zapisuj WSZYSTKIE liczby, kwoty, procenty oraz domenę SŁOWNIE wraz z jednostką w odpowiedniej polskiej odmianie (np. "jeden i osiem dziesiątych procenta opłaty", "sto tysięcy złotych limitu"${isNeutralCta ? '' : ', "raport finansowy dwadzieścia cztery kropka pl"'}). Zero "https://" w tekście mówionym!
 - ŹRÓDŁO FAKTÓW ("sourceLabel") I KONTEKST POLSKI:
   * Ustaw główne pole "sourceLabel" na zwięzłą etykietę źródła faktów z Bankier.pl (np. "Źródło: Bankier.pl / dane ZUS" gdy temat dotyczy emerytur/ZUS/składek/waloryzacji albo "Źródło: Bankier.pl"). Fakty i liczby newsa pochodzą wyłącznie z Bankier.pl — nigdy nie zastępuj ich danymi z porównywarki.
@@ -1728,12 +1725,12 @@ Zasady spójności z zamrożonym snapshotem:
       .length;
 
   // Rewrite overly long model output semantically instead of mechanically truncating sentences.
-  // Allow up to 58 words / 410 chars directly without spending an extra round-trip (Retention QA hard cap is 64 words).
+  // Keep voiceover safely under 46 words / 340 chars before ElevenLabs TTS (hard QA cap is 52 words).
   const initialVoiceoverWords = countVoiceoverWords(parsed);
   const initialVoiceoverChars = countVoiceoverChars(parsed);
-  const semanticVoiceoverTargetWords = 58;
-  const semanticVoiceoverTargetChars = 410;
-  const semanticMaxAcceptableWords = 64;
+  const semanticVoiceoverTargetWords = 46;
+  const semanticVoiceoverTargetChars = 340;
+  const semanticMaxAcceptableWords = 52;
   if (
     Date.now() - generationStartedAt < 45_000 &&
     (initialVoiceoverWords > semanticVoiceoverTargetWords ||
@@ -1850,18 +1847,18 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       };
     };
 
-    await runSemanticRewritePass('semantic short-script rewrite', '40–48', 350);
+    await runSemanticRewritePass('semantic short-script rewrite', '38–45', 330);
     let compactWordCount = countVoiceoverWords(parsed);
     let compactCharCount = countVoiceoverChars(parsed);
 
     if (
       Date.now() - generationStartedAt < 48_000 &&
-      (compactWordCount > semanticMaxAcceptableWords || compactCharCount > 430)
+      (compactWordCount > semanticMaxAcceptableWords || compactCharCount > 365)
     ) {
       console.warn(
         `[Script QA] Po 1. przejściu scenariusz ma ${compactWordCount} słów (${compactCharCount} znaków) — uruchamiam szybką korektę docelową.`,
       );
-      await runSemanticRewritePass('semantic tight pass-2', '38–46', 330);
+      await runSemanticRewritePass('semantic tight pass-2', '36–43', 310);
       compactWordCount = countVoiceoverWords(parsed);
       compactCharCount = countVoiceoverChars(parsed);
     }
@@ -2273,7 +2270,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
 
     const currentTotalWords = retentionQa.totalVoiceoverWords;
     const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA i Pre-Render QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
-OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: 54 słowa łącznie, max 5–7 słów na scenę!).
+OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: ${RETENTION_QA_HARD_MAX_WORDS} słowa łącznie, max 4–6 słów na scenę!).
 
 WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}

@@ -552,6 +552,8 @@ export interface GeneratedTtsResult {
   ttsFallbackNotice?: string;
   speedAdjusted?: boolean;
   speedFactor?: number;
+  locked?: boolean;
+  rescuedDurationNote?: string;
   failoverNotice?: FailoverNotice;
 }
 

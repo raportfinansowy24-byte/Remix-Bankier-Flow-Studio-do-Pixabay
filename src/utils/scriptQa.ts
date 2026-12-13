@@ -9,10 +9,9 @@ import {
 } from '../types.ts';
 
 export const RETENTION_QA_MAX_HOOK_WORDS = 14;
-export const RETENTION_QA_MAX_HOOK_SEC = 2.4;
-export const RETENTION_QA_MAX_BODY_SCENE_SEC = 5.2;
-export const RETENTION_QA_TARGET_WORDS = 49;
-export const RETENTION_QA_HARD_MAX_WORDS = 64;
+export const RETENTION_QA_TARGET_WORDS = 45;
+export const RETENTION_QA_HARD_MAX_WORDS = 52;
+export const RETENTION_QA_HARD_MAX_CHARS = 395;
 
 export interface SceneWordLimit {
   idealMaxWords: number;
@@ -43,7 +42,7 @@ export function countSpokenWords(text: string): number {
 export function estimatePolishSpeechSec(text: string): number {
   const words = countSpokenWords(text);
   if (words === 0) return 0;
-  return Number((words / 2.45).toFixed(1));
+  return Number((words / 2.3).toFixed(1));
 }
 
 function normalizeSentenceForDedup(raw: string): string {
@@ -327,15 +326,6 @@ export function evaluateRetentionQa(params: {
   if (!firstClip) {
     errors.push('Brak sceny 1 (hooka) w skrypcie.');
   } else {
-    const hookDurationSec = Number(firstClip.targetDurationSec || 0);
-    if (hookDurationSec > RETENTION_QA_MAX_HOOK_SEC) {
-      errors.push(
-        `Hook w Scenie 1 trwa ${hookDurationSec.toFixed(1)} s (maksymalnie ${RETENTION_QA_MAX_HOOK_SEC.toFixed(1)} s, aby zatrzymać scrollowanie).`,
-      );
-    }
-    if (firstClip.role && String(firstClip.role).toLowerCase() !== 'hook') {
-      errors.push('Pierwsza scena musi mieć rolę „hook”, aby planner i renderer nie zgubiły otwarcia.');
-    }
     if (hookWordCount > RETENTION_QA_MAX_HOOK_WORDS) {
       errors.push(
         `Hook w Scenie 1 ma ${hookWordCount} słów (twardy limit to ${RETENTION_QA_MAX_HOOK_WORDS} słów dla 0–2s).`,
@@ -370,24 +360,22 @@ export function evaluateRetentionQa(params: {
     (sum, clip) => sum + countSpokenWords(clip.voiceoverPl || ''),
     0,
   );
-
-  const bodyScenesOverPacingLimit = ordered.filter((clip, index) => {
-    const isCta = index === ordered.length - 1 || String(clip.role || '').toLowerCase() === 'payoff_cta';
-    return !isCta && Number(clip.targetDurationSec || 0) > RETENTION_QA_MAX_BODY_SCENE_SEC;
-  });
-  if (bodyScenesOverPacingLimit.length > 0) {
-    errors.push(
-      `Wykryto ${bodyScenesOverPacingLimit.length} zbyt długą scenę treściową (limit ${RETENTION_QA_MAX_BODY_SCENE_SEC.toFixed(1)} s). Dodaj przebitkę, zmianę kadru albo podziel scenę, aby utrzymać rytm.`,
-    );
-  }
-
+  const totalVoiceoverChars = ordered
+    .map((clip) => (clip.voiceoverPl || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' ').length;
   if (totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS) {
     errors.push(
-      `Łączna liczba słów lektora (${totalVoiceoverWords}) przekracza twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów dla Shorta 17–28s.`,
+      `Łączna liczba słów lektora (${totalVoiceoverWords}) przekracza twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów przed TTS dla Shorta 17–28s.`,
     );
   } else if (totalVoiceoverWords > RETENTION_QA_TARGET_WORDS) {
     warnings.push(
-      `Łączna liczba słów lektora (${totalVoiceoverWords}) przekracza zalecany cel ${RETENTION_QA_TARGET_WORDS} słów (optymalnie 38–46 słów).`,
+      `Łączna liczba słów lektora (${totalVoiceoverWords}) przekracza zalecany cel ${RETENTION_QA_TARGET_WORDS} słów (optymalnie 36–44 słów).`,
+    );
+  }
+  if (totalVoiceoverChars > RETENTION_QA_HARD_MAX_CHARS) {
+    errors.push(
+      `Łączna długość tekstu lektora (${totalVoiceoverChars} znaków) przekracza bezpieczny limit ${RETENTION_QA_HARD_MAX_CHARS} znaków przed TTS.`,
     );
   }
 

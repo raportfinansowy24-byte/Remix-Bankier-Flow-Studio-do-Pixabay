@@ -26,6 +26,7 @@ import {
   evaluatePreRenderQa,
   evaluateRetentionQa,
   normalizeVoiceoverForKaraokeDisplay,
+  RETENTION_QA_HARD_MAX_CHARS,
   RETENTION_QA_HARD_MAX_WORDS,
 } from '../src/utils/scriptQa.ts';
 import { getCaptionColors } from '../src/utils/captionStyle.ts';
@@ -41,6 +42,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSEMBLY_DATA_DIR = path.join(__dirname, '..', 'data', 'video-assembly');
 const FONTS_DIR = path.join(__dirname, '..', 'public', 'fonts');
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;
+const PAID_TTS_JOB_TTL_MS = 24 * 60 * 60 * 1000;
 const STALE_INTERMEDIATE_TTL_MS = 30 * 60 * 1000;
 const OFFER_MEDIA_CACHE_DIR = path.join(ASSEMBLY_DATA_DIR, 'offer-media-cache');
 const OFFER_MEDIA_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -153,7 +155,11 @@ export function cleanupExpiredAssemblyJobs(): void {
       if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
       const fullPath = path.join(ASSEMBLY_DATA_DIR, entry.name);
       const stat = fs.statSync(fullPath);
-      if (now - stat.mtimeMs > JOB_TTL_MS) {
+      const hasPaidTts =
+        fs.existsSync(path.join(fullPath, TTS_META_FILENAME)) ||
+        fs.existsSync(path.join(fullPath, TTS_LOCK_FILENAME));
+      const ttlMs = hasPaidTts ? PAID_TTS_JOB_TTL_MS : JOB_TTL_MS;
+      if (now - stat.mtimeMs > ttlMs) {
         fs.rmSync(fullPath, { recursive: true, force: true });
         continue;
       }
@@ -460,6 +466,7 @@ async function getAudioMaxVolumeDb(filePath: string): Promise<number> {
 }
 
 const TTS_META_FILENAME = 'tts-meta.json';
+const TTS_LOCK_FILENAME = 'tts-lock.json';
 const ttsGenerationInFlight = new Map<string, Promise<GeneratedTtsResult>>();
 
 interface StoredTtsMeta {
@@ -467,6 +474,133 @@ interface StoredTtsMeta {
   voice: GeminiTtsVoice;
   createdAt: string;
   result: GeneratedTtsResult;
+}
+
+export interface RescuedAudioResult {
+  durationSec: number;
+  speedAdjusted: boolean;
+  speedFactor: number;
+  rescuedDurationNote?: string;
+}
+
+/**
+ * Zero-waste protection for already-generated (paid) TTS audio:
+ * never discard audio for minor duration overage above 25.6 s.
+ * Stage 1 removes internal/trailing pauses; Stage 2 applies gentle atempo (<= 1.22x).
+ */
+export async function rescuePaidAudioDuration(
+  fullPath: string,
+  targetMaxSec = 25.6,
+): Promise<RescuedAudioResult> {
+  const initialProbe = await probeMediaFile(fullPath);
+  const initialDur = initialProbe.durationSec;
+  if (initialDur <= 0 || initialDur <= targetMaxSec) {
+    return {
+      durationSec: initialDur,
+      speedAdjusted: false,
+      speedFactor: 1,
+    };
+  }
+
+  const dir = path.dirname(fullPath);
+  const base = path.basename(fullPath, path.extname(fullPath));
+  const compactedPath = path.join(dir, `${base}-rescue-sil-${Date.now()}.wav`);
+  let workingDur = initialDur;
+
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i',
+        fullPath,
+        '-af',
+        'silenceremove=start_periods=1:start_duration=0.03:start_threshold=-34dB:stop_periods=-1:stop_duration=0.10:stop_threshold=-31dB,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        compactedPath,
+      ],
+      { timeout: 45_000 },
+    );
+    const compactedProbe = await probeMediaFile(compactedPath);
+    if (compactedProbe.durationSec > 0.5 && compactedProbe.durationSec < workingDur) {
+      fs.renameSync(compactedPath, fullPath);
+      workingDur = compactedProbe.durationSec;
+    }
+  } catch (err) {
+    console.warn(
+      '[TTS Rescue] Pominięto etap redukcji pauz FFmpeg:',
+      err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180),
+    );
+  } finally {
+    try {
+      fs.rmSync(compactedPath, { force: true });
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+
+  if (workingDur <= targetMaxSec) {
+    const note = `Skondensowano pauzy płatnego nagrania (${initialDur.toFixed(1)}s → ${workingDur.toFixed(1)}s), aby zmieścić się w limicie bez ponownego wywołania ElevenLabs.`;
+    console.info(`[TTS Rescue] ${note}`);
+    return {
+      durationSec: workingDur,
+      speedAdjusted: false,
+      speedFactor: 1,
+      rescuedDurationNote: note,
+    };
+  }
+
+  const desiredTargetSec = Math.max(18, targetMaxSec - 0.3);
+  const rawTempo = workingDur / desiredTargetSec;
+  const speedFactor = Number(Math.min(1.22, Math.max(1.01, rawTempo)).toFixed(3));
+  const tempoPath = path.join(dir, `${base}-rescue-tempo-${Date.now()}.wav`);
+
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i',
+        fullPath,
+        '-af',
+        `atempo=${speedFactor.toFixed(4)},loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000`,
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        tempoPath,
+      ],
+      { timeout: 45_000 },
+    );
+    const tempoProbe = await probeMediaFile(tempoPath);
+    if (tempoProbe.durationSec > 0.5) {
+      fs.renameSync(tempoPath, fullPath);
+      workingDur = tempoProbe.durationSec;
+    }
+  } catch (err) {
+    console.warn(
+      '[TTS Rescue] Pominięto etap atempo FFmpeg:',
+      err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180),
+    );
+  } finally {
+    try {
+      fs.rmSync(tempoPath, { force: true });
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+
+  const note = `Uratowano płatne audio bez ponownego TTS (${initialDur.toFixed(1)}s → ${workingDur.toFixed(1)}s, tempo ${speedFactor.toFixed(2)}x).`;
+  console.info(`[TTS Rescue] ${note}`);
+  return {
+    durationSec: workingDur,
+    speedAdjusted: true,
+    speedFactor,
+    rescuedDurationNote: note,
+  };
 }
 
 interface NormalizedTtsClipInput {
@@ -564,15 +698,32 @@ function writeCachedTtsResult(
   result: GeneratedTtsResult,
 ): void {
   try {
+    const lockedResult: GeneratedTtsResult = { ...result, locked: true };
     const meta: StoredTtsMeta = {
       signature,
       voice,
       createdAt: new Date().toISOString(),
-      result,
+      result: lockedResult,
     };
     fs.writeFileSync(
       path.join(jobDir, TTS_META_FILENAME),
       JSON.stringify(meta, null, 2),
+      'utf-8',
+    );
+    fs.writeFileSync(
+      path.join(jobDir, TTS_LOCK_FILENAME),
+      JSON.stringify(
+        {
+          locked: true,
+          jobId: lockedResult.jobId,
+          ttsProvider: lockedResult.ttsProvider || 'unknown',
+          voice,
+          totalDurationSec: lockedResult.totalDurationSec,
+          lockedAt: meta.createdAt,
+        },
+        null,
+        2,
+      ),
       'utf-8',
     );
   } catch {
@@ -640,38 +791,23 @@ export async function generatePolishTtsForScript(params: {
   }
 
   const signature = computeTtsSignature(voice, nonEmptyClips);
-  if (!params.forceRegenerate) {
-    const cached = readValidCachedTtsResult(jobDir, signature);
-    if (cached) {
-      console.info(
-        `[TTS] Ponownie użyto już nagranego lektora z dysku (jobId=${jobId}, clips=${cached.clips.length}, duration=${cached.totalDurationSec}s).`,
-      );
-      return cached;
-    }
-    const inFlightKey = `${jobId}:${signature}`;
-    const existingPromise = ttsGenerationInFlight.get(inFlightKey);
-    if (existingPromise) {
-      return existingPromise;
-    }
-    const runPromise = runGeneratePolishTtsForScriptInternal({
-      jobId,
-      jobDir,
-      voice,
-      signature,
-      videoFormat: params.videoFormat,
-      hookFormula: params.hookFormula,
-      triggersUsed: params.triggersUsed,
-      ctaMode: params.ctaMode,
-      requireStockReady: params.requireStockReady,
-      nonEmptyClips,
-    }).finally(() => {
-      ttsGenerationInFlight.delete(inFlightKey);
-    });
-    ttsGenerationInFlight.set(inFlightKey, runPromise);
-    return runPromise;
+
+  // HARD 1-TTS-PER-SHORT LOCK: if valid audio was already generated for this jobId,
+  // ALWAYS return it from disk (even if forceRegenerate=true or script/CTA text changed).
+  const lockedCached = readValidCachedTtsResult(jobDir);
+  if (lockedCached) {
+    console.info(
+      `[TTS Lock 1/1] Zwracam zapisane audio z dysku bez wywołania płatnego TTS (jobId=${jobId}, clips=${lockedCached.clips.length}, duration=${lockedCached.totalDurationSec}s).`,
+    );
+    return { ...lockedCached, locked: true };
   }
 
-  return runGeneratePolishTtsForScriptInternal({
+  const existingPromise = ttsGenerationInFlight.get(jobId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const runPromise = runGeneratePolishTtsForScriptInternal({
     jobId,
     jobDir,
     voice,
@@ -682,7 +818,11 @@ export async function generatePolishTtsForScript(params: {
     ctaMode: params.ctaMode,
     requireStockReady: params.requireStockReady,
     nonEmptyClips,
+  }).finally(() => {
+    ttsGenerationInFlight.delete(jobId);
   });
+  ttsGenerationInFlight.set(jobId, runPromise);
+  return runPromise;
 }
 
 function hasVerifiedStockClipsForTts(
@@ -808,11 +948,18 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   }
 
   const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
-  const voiceoverWordCount = combinedScriptText.trim().split(/\s+/).filter(Boolean).length;
+  const collapsedSpeechText = combinedScriptText.replace(/\s+/g, ' ').trim();
+  const voiceoverWordCount = collapsedSpeechText.split(' ').filter(Boolean).length;
+  const voiceoverCharCount = collapsedSpeechText.length;
   const maxVoiceoverWords = RETENTION_QA_HARD_MAX_WORDS;
   if (voiceoverWordCount > maxVoiceoverWords) {
     throw new Error(
-      `QA_BLOCKED: Tekst lektora ma ${voiceoverWordCount} słów, a limit dla shorta wynosi ${maxVoiceoverWords}. Wygeneruj krótszy scenariusz zamiast przyspieszać lektora.`,
+      `QA_BLOCKED: Tekst lektora ma ${voiceoverWordCount} słów, a limit przed TTS wynosi ${maxVoiceoverWords} słów. Skróć scenariusz zanim wywołamy płatnego lektora.`,
+    );
+  }
+  if (voiceoverCharCount > RETENTION_QA_HARD_MAX_CHARS) {
+    throw new Error(
+      `QA_BLOCKED: Tekst lektora ma ${voiceoverCharCount} znaków (limit przed TTS: ${RETENTION_QA_HARD_MAX_CHARS} znaków). Skróć scenariusz zanim wywołamy płatnego lektora.`,
     );
   }
 
@@ -992,6 +1139,10 @@ async function runGeneratePolishTtsForScriptInternal(params: {
       rawPath,
       '-af',
       'silenceremove=start_periods=1:start_duration=0.04:start_threshold=-36dB:stop_periods=-1:stop_duration=0.16:stop_threshold=-34dB,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
       fullPath,
     ]);
   } catch {
@@ -1000,17 +1151,10 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     fs.rmSync(rawPath, { force: true });
   }
 
-  const fullProbe = await probeMediaFile(fullPath);
-  // Keep natural voiceover pacing; cap raw audio at 26.0s so body + transitions + 1.45s EndCard fit safely inside 28s
-  const maxVoiceoverDurationSec = 26;
-  if (fullProbe.durationSec > maxVoiceoverDurationSec) {
-    throw new Error(
-      `QA_BLOCKED: Audio lektora ma ${fullProbe.durationSec.toFixed(1)} s, a maksymalny bezpieczny limit dla Shorta z kartą końcową wynosi ${maxVoiceoverDurationSec} s. Scenariusz wymaga regeneracji — lektor nie będzie przyspieszany.`,
-    );
-  }
-  const totalDur = fullProbe.durationSec > 0 ? fullProbe.durationSec : 18;
+  const rescue = await rescuePaidAudioDuration(fullPath, 25.6);
+  const totalDur = rescue.durationSec > 0 ? rescue.durationSec : 18;
   console.info(
-    `[TTS] Gotowe: provider=${ttsProvider || 'unknown'}, duration=${totalDur.toFixed(2)}s${ttsFallbackNotice ? ', fallbackFrom=elevenlabs' : ''}.`,
+    `[TTS] Gotowe: provider=${ttsProvider || 'unknown'}, duration=${totalDur.toFixed(2)}s${rescue.speedAdjusted ? ` (atempo ${rescue.speedFactor}x)` : ''}${ttsFallbackNotice ? ', fallbackFrom=elevenlabs' : ''}.`,
   );
   const generatedClips: GeneratedTtsClipAudio[] = [];
 
@@ -1033,6 +1177,13 @@ async function runGeneratePolishTtsForScriptInternal(params: {
       totalDurationSec: totalDur,
       isOneTake: true,
       splitMode: 'single',
+      locked: true,
+      ...(rescue.speedAdjusted
+        ? { speedAdjusted: true, speedFactor: rescue.speedFactor }
+        : {}),
+      ...(rescue.rescuedDurationNote
+        ? { rescuedDurationNote: rescue.rescuedDurationNote }
+        : {}),
       ...(ttsProvider ? { ttsProvider } : {}),
       ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
       ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
@@ -1105,9 +1256,26 @@ async function runGeneratePolishTtsForScriptInternal(params: {
 
     const segMaxDb = await getAudioMaxVolumeDb(clipOutPath);
     if (!Number.isFinite(segMaxDb) || segMaxDb <= -42) {
-      throw new Error(
-        `QA_BLOCKED: Wycięty segment audio lektora dla Sceny ${clip.clipIndex} (${startSec.toFixed(2)}s–${endSec.toFixed(2)}s) jest wyciszony (${segMaxDb} dB).`,
-      );
+      // Never discard an already-paid recording if a scene slice fell inside a short breath gap:
+      // widen the slice slightly so the scene receives audible speech context.
+      const wideStart = Math.max(0, startSec - 0.25);
+      const wideEnd = Math.min(totalDur, endSec + 0.25);
+      const wideDur = Math.max(0.4, wideEnd - wideStart);
+      const wideFadeOutStart = Math.max(0.05, wideDur - 0.015);
+      await execFileAsync('ffmpeg', [
+        '-y',
+        '-i',
+        fullPath,
+        '-af',
+        `atrim=start=${wideStart.toFixed(3)}:end=${wideEnd.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.015,afade=t=out:st=${wideFadeOutStart.toFixed(3)}:d=0.015`,
+        clipOutPath,
+      ]);
+      const wideDb = await getAudioMaxVolumeDb(clipOutPath);
+      if (!Number.isFinite(wideDb) || wideDb <= -42) {
+        throw new Error(
+          `QA_BLOCKED: Wycięty segment audio lektora dla Sceny ${clip.clipIndex} (${startSec.toFixed(2)}s–${endSec.toFixed(2)}s) jest wyciszony (${wideDb} dB).`,
+        );
+      }
     }
 
     const segProbe = await probeMediaFile(clipOutPath);
@@ -1128,6 +1296,13 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     totalDurationSec: totalDur,
     isOneTake: true,
     splitMode: allMatchedSilence ? 'silence' : 'proportional',
+    locked: true,
+    ...(rescue.speedAdjusted
+      ? { speedAdjusted: true, speedFactor: rescue.speedFactor }
+      : {}),
+    ...(rescue.rescuedDurationNote
+      ? { rescuedDurationNote: rescue.rescuedDurationNote }
+      : {}),
     ...(ttsProvider ? { ttsProvider } : {}),
     ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
@@ -2334,8 +2509,8 @@ export async function renderFinalShortVideo(params: {
 
   let rawBodyDur = calcJoinedBodyDur(clipPreps);
 
-  const minEndCardReserve = hasEndCard ? 1.45 : 0;
-  const maxBodyCap = MAX_SHORT_DURATION_SEC - 0.28 - minEndCardReserve;
+  const minEndCardReserve = hasEndCard ? 1.35 : 0;
+  const maxBodyCap = MAX_SHORT_DURATION_SEC - 0.25 - minEndCardReserve;
   let audioTempo = 1.0;
 
   if (rawBodyDur > maxBodyCap && usedVoiceover) {
@@ -2343,12 +2518,12 @@ export async function renderFinalShortVideo(params: {
     for (let idx = 0; idx < clipPreps.length; idx++) {
       const prep = clipPreps[idx];
       if (!prep.ttsPath) continue;
-      prep.preRollMs = idx > 0 ? 45 : 0;
-      prep.tailPadSec = 0.08;
-      const preRollSec = prep.preRollMs / 1000;
+      prep.preRollMs = 0;
+      prep.tailPadSec = 0.02;
+      const preRollSec = 0;
       prep.baseSegDur =
         prep.trimmedTtsDur > 0
-          ? Math.max(1.5, preRollSec + prep.trimmedTtsDur + prep.tailPadSec)
+          ? Math.max(1.35, preRollSec + prep.trimmedTtsDur + prep.tailPadSec)
           : prep.baseSegDur;
     }
     rawBodyDur = calcJoinedBodyDur(clipPreps);
@@ -2359,17 +2534,12 @@ export async function renderFinalShortVideo(params: {
     const fixedOverhead = Math.max(0, rawBodyDur - totalSpokenRaw);
     const availableSpokenBudget = Math.max(6.0, maxBodyCap - fixedOverhead);
     const neededTempo = totalSpokenRaw > availableSpokenBudget ? totalSpokenRaw / availableSpokenBudget : 1.0;
-    const maxImperceptibleTempo = 1.08;
+    const maxSafeRescueTempo = 1.22;
 
-    if (neededTempo > maxImperceptibleTempo) {
-      throw new Error(
-        `QA_BLOCKED: Montaż z lektorem wymaga ${rawBodyDur.toFixed(1)} s przy limicie ${maxBodyCap.toFixed(1)} s (wymagałoby przyspieszenia ${neededTempo.toFixed(2)}x powyżej bezpiecznego progu ${maxImperceptibleTempo}x). Wygeneruj krótszy scenariusz.`,
-      );
-    }
     if (neededTempo > 1.0) {
-      audioTempo = Math.min(maxImperceptibleTempo, neededTempo);
+      audioTempo = Math.min(maxSafeRescueTempo, neededTempo);
       console.info(
-        `[Video QA] Delikatne wyrównanie tempa na granicy budżetu: ${audioTempo.toFixed(3)}x (${rawBodyDur.toFixed(2)}s -> <=${maxBodyCap.toFixed(2)}s).`,
+        `[Video QA] Ochrona płatnego audio przy montażu: tempo ${audioTempo.toFixed(3)}x (${rawBodyDur.toFixed(2)}s -> <=${maxBodyCap.toFixed(2)}s).`,
       );
     }
   }
@@ -2669,7 +2839,7 @@ export async function renderFinalShortVideo(params: {
         );
       } else if (approxWithPlan > MAX_SHORT_DURATION_SEC - 0.15) {
         endCardDurationSec = Number(
-          Math.max(1.8, MAX_SHORT_DURATION_SEC - 0.35 - (estimatedBodyDur - 0.18)).toFixed(2),
+          Math.max(1.25, MAX_SHORT_DURATION_SEC - 0.25 - (estimatedBodyDur - 0.18)).toFixed(2),
         );
       }
     }

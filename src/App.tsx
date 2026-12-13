@@ -871,22 +871,17 @@ function StudioApp() {
     explicitJobId?: string,
     options?: { forceRegenerate?: boolean; stockClipsCount?: number },
   ): Promise<GeneratedTtsResult | null> => {
-    const forceRegenerate = Boolean(options?.forceRegenerate);
     const existingPromise = ttsInFlightRef.current[entryId];
-    if (existingPromise && !forceRegenerate) {
+    if (existingPromise) {
       return existingPromise;
     }
 
     const currentState = ttsStateByEntry[entryId];
     const historyEntry = scriptHistory.find((item) => item.id === entryId);
     const cachedClientTts = currentState?.result ?? historyEntry?.ttsResult ?? null;
-    if (
-      !forceRegenerate &&
-      !currentState?.isStale &&
-      cachedClientTts?.fullAudioUrl &&
-      cachedClientTts.clips.length > 0
-    ) {
-      return cachedClientTts;
+    // Hard 1-TTS-per-Short lock: once audio exists, NEVER call ElevenLabs/TTS again for this entry.
+    if (cachedClientTts?.fullAudioUrl && cachedClientTts.clips.length > 0) {
+      return { ...cachedClientTts, locked: true };
     }
 
     const qaGate = validateScriptForPaidTts(targetScript);
@@ -952,7 +947,7 @@ function StudioApp() {
             hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
             triggersUsed: targetScript.hookAnalysis?.triggersUsed,
             ctaMode: resolvedCtaMode,
-            forceRegenerate,
+            forceRegenerate: false,
             clips: qaGate.normalizedClips.map((c) => ({
               clipIndex: c.index,
               text: c.voiceoverPl,
@@ -1290,9 +1285,7 @@ function StudioApp() {
       getJobIdForEntry(activeEntry.id);
 
     let ttsRes: GeneratedTtsResult | null =
-      !activeTtsState.isStale &&
-      activeTtsState.result?.fullAudioUrl &&
-      activeTtsState.result.clips.length > 0
+      activeTtsState.result?.fullAudioUrl && activeTtsState.result.clips.length > 0
         ? activeTtsState.result
         : null;
 
@@ -1774,16 +1767,25 @@ function StudioApp() {
 
   const handleUpdateClip = (index: number, patch: Partial<StockSceneClip>) => {
     if (!activeScriptId) return;
+    const hasLockedTts = Boolean(
+      ttsStateByEntry[activeScriptId]?.result?.fullAudioUrl ||
+        scriptHistory.find((item) => item.id === activeScriptId)?.ttsResult?.fullAudioUrl,
+    );
+    const sanitizedPatch: Partial<StockSceneClip> = hasLockedTts
+      ? (({ voiceoverPl: _ignoredVoiceover, ...rest }) => rest)(patch)
+      : patch;
+    if (Object.keys(sanitizedPatch).length === 0) return;
+
     setScriptHistory((prev) =>
       prev.map((entry) => {
         if (entry.id !== activeScriptId) return entry;
         const updatedClips = entry.script.clips.map((c) =>
-          c.index === index ? { ...c, ...patch } : c,
+          c.index === index ? { ...c, ...sanitizedPatch } : c,
         );
         const firstClip = updatedClips.find((c) => c.index === 1) ?? updatedClips[0];
         const updatedHookText =
-          index === 1 && patch.onScreenText !== undefined
-            ? patch.onScreenText
+          index === 1 && sanitizedPatch.onScreenText !== undefined
+            ? sanitizedPatch.onScreenText
             : entry.script.hookAnalysis.hookText;
         const resolvedCtaMode =
           entry.script.offerDecisionSnapshot?.ctaMode ??
@@ -1820,13 +1822,6 @@ function StudioApp() {
         };
       }),
     );
-    if (patch.voiceoverPl !== undefined) {
-      setTtsStateByEntry((prev) => {
-        const curr = prev[activeScriptId];
-        if (!curr?.result) return prev;
-        return { ...prev, [activeScriptId]: { ...curr, isStale: true } };
-      });
-    }
   };
 
   const [updatingSnapshot, setUpdatingSnapshot] = useState(false);
@@ -1860,31 +1855,6 @@ function StudioApp() {
       }
       const nextSnapshot = data.snapshot as OfferDecisionSnapshot;
       const nextCandidates = (data.candidates || []) as OfferSnapshotCandidate[];
-      const previousSnapshot = activeEntry.script.offerDecisionSnapshot;
-      const ctaContentChanged = Boolean(
-        previousSnapshot &&
-          (previousSnapshot.ctaMode !== nextSnapshot.ctaMode ||
-            previousSnapshot.displayLabel !== nextSnapshot.displayLabel ||
-            previousSnapshot.displayBenefit !== nextSnapshot.displayBenefit ||
-            previousSnapshot.displayCta !== nextSnapshot.displayCta ||
-            previousSnapshot.canonicalUrl !== nextSnapshot.canonicalUrl ||
-            previousSnapshot.logoUrl !== nextSnapshot.logoUrl),
-      );
-      if (ctaContentChanged) {
-        setTtsStateByEntry((prev) => {
-          const current = prev[entryId];
-          if (!current?.result?.fullAudioUrl) return prev;
-          return {
-            ...prev,
-            [entryId]: {
-              ...current,
-              isStale: true,
-              status: 'ready',
-              error: 'Zmieniono treść CTA — lektor zostanie odświeżony przed montażem.',
-            },
-          };
-        });
-      }
       const nextCanonicalUrl =
         nextSnapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
       let nextLandingPath = '/savings';
@@ -2032,6 +2002,10 @@ function StudioApp() {
     clip3BridgeLine: string;
   }) => {
     if (!activeScriptId) return;
+    const hasLockedTts = Boolean(
+      ttsStateByEntry[activeScriptId]?.result?.fullAudioUrl ||
+        scriptHistory.find((item) => item.id === activeScriptId)?.ttsResult?.fullAudioUrl,
+    );
     setScriptHistory((prev) =>
       prev.map((entry) => {
         if (entry.id !== activeScriptId) return entry;
@@ -2041,7 +2015,7 @@ function StudioApp() {
             ? {
                 ...c,
                 onScreenText: alt.ctaOnScreenText,
-                voiceoverPl: alt.ctaVoiceoverPl,
+                ...(hasLockedTts ? {} : { voiceoverPl: alt.ctaVoiceoverPl }),
               }
             : c,
         );
@@ -2074,11 +2048,6 @@ function StudioApp() {
         };
       }),
     );
-    setTtsStateByEntry((prev) => {
-      const curr = prev[activeScriptId];
-      if (!curr?.result) return prev;
-      return { ...prev, [activeScriptId]: { ...curr, isStale: true } };
-    });
   };
 
   const handleDeleteHistoryEntry = (id: string) => {
@@ -2334,7 +2303,7 @@ function StudioApp() {
               void matchStockForEntry(activeEntry.id, activeEntry.script);
             }}
             onRegenerateTts={() => {
-              if (!activeEntry) return;
+              if (!activeEntry || activeTtsState.result?.fullAudioUrl) return;
               void generateTtsForEntry(
                 activeEntry.id,
                 activeEntry.script,
@@ -2343,7 +2312,7 @@ function StudioApp() {
                   activeTtsState.result?.jobId ||
                   getJobIdForEntry(activeEntry.id),
                 {
-                  forceRegenerate: Boolean(activeTtsState.result?.fullAudioUrl),
+                  forceRegenerate: false,
                   stockClipsCount: activeStockState.clips.length,
                 },
               );
