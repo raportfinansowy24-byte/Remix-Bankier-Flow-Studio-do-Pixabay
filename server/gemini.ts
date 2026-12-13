@@ -571,6 +571,7 @@ export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boo
     raw.includes('UNAUTHENTICATED') ||
     raw.includes('PERMISSION_DENIED') ||
     raw.includes('API_KEY_INVALID') ||
+    /invalid\\s+(google\\s+)?api[ _-]?key/i.test(raw) ||
     raw.toLowerCase().includes('api key not valid') ||
     raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED');
   return { match: isQuota || isAuth, isQuota, isAuth, raw };
