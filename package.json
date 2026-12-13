@@ -16,6 +16,7 @@
     "test:supabase-config": "tsx scripts/test-supabase-config.ts",
     "test:retention-qa": "tsx scripts/test-retention-qa.ts",
     "test:gemini-throttle": "tsx scripts/test-gemini-throttle.ts",
+    "test:gemini-quota": "tsx scripts/test-gemini-quota.ts",
     "test:tts-protection": "tsx scripts/test-tts-protection.ts"
   },
   "dependencies": {

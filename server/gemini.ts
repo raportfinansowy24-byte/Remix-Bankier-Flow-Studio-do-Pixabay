@@ -70,7 +70,7 @@ class GeminiQueueFullError extends Error {
 }
 
 export type GeminiCallScope = 'standard' | 'search';
-export type GeminiQuotaKind = 'per_minute' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
+export type GeminiQuotaKind = 'per_minute' | 'per_token' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
 
 export interface GeminiFailoverOptions {
   scope?: GeminiCallScope;
@@ -83,7 +83,6 @@ export interface GeminiFailoverOptions {
 }
 
 const QUOTA_COOLDOWN_MS = 60_000;
-const DAILY_QUOTA_COOLDOWN_MS = 30 * 60_000;
 const LIMIT_ZERO_COOLDOWN_MS = 6 * 60 * 60_000;
 // Per-project daily limits can return retryDelay values of several hours.
 // Cooldowns are strictly scoped per (slotIndex, model, scope) so one model never blocks another.
@@ -507,7 +506,7 @@ export function logGeminiKeyPoolStartupSummary(force = false): void {
     return;
   }
   const slotSummary = pool
-    .map((slot) => `${slot.envName}(...${slot.keySuffix})`)
+    .map((slot) => slot.envName)
     .join(', ');
   console.info(
     `[Gemini Pool] Załadowano ${pool.length} unikalnych kluczy API: ${slotSummary}`,
@@ -515,7 +514,7 @@ export function logGeminiKeyPoolStartupSummary(force = false): void {
   if (duplicates.length > 0) {
     console.warn(
       `[Gemini Pool][UWAGA] Wykryto duplikaty wartości kluczy (pominięto w puli): ${duplicates
-        .map((d) => `${d.duplicateEnvName}==${d.primaryEnvName}(...${d.keySuffix})`)
+        .map((d) => `${d.duplicateEnvName}==${d.primaryEnvName}`)
         .join(', ')}`,
     );
   }
@@ -572,6 +571,7 @@ export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boo
     raw.includes('UNAUTHENTICATED') ||
     raw.includes('PERMISSION_DENIED') ||
     raw.includes('API_KEY_INVALID') ||
+    /invalid\s+(google\s+)?api[ _-]?key/i.test(raw) ||
     raw.toLowerCase().includes('api key not valid') ||
     raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED');
   return { match: isQuota || isAuth, isQuota, isAuth, raw };
@@ -581,6 +581,7 @@ function isInvalidApiKeyError(raw: string): boolean {
   return (
     raw.includes('API_KEY_INVALID') ||
     raw.includes('UNAUTHENTICATED') ||
+    /invalid\s+(google\s+)?api[ _-]?key/i.test(raw) ||
     raw.toLowerCase().includes('api key not valid') ||
     raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED')
   );
@@ -630,7 +631,7 @@ interface QuotaDiagnostics {
   readableMessage: string;
 }
 
-function extractQuotaDiagnostics(
+export function extractQuotaDiagnostics(
   raw: string,
   isAuthError = false,
 ): QuotaDiagnostics {
@@ -718,7 +719,9 @@ function extractQuotaDiagnostics(
     quotaKind = 'limit_zero';
   } else if (/PerDay|GenerateRequestsPerDay|RequestsPerDay/i.test(combinedText)) {
     quotaKind = 'per_day';
-  } else if (/PerMinute|GenerateRequestsPerMinute|RequestsPerMinute/i.test(combinedText)) {
+  } else if (/PerToken|TokensPerMinute|InputTokensPerModel|OutputTokensPerModel|TPM/i.test(combinedText)) {
+    quotaKind = 'per_token';
+  } else if (/PerMinute|GenerateRequestsPerMinute|RequestsPerMinute|RPM/i.test(combinedText)) {
     quotaKind = 'per_minute';
   }
 
@@ -743,6 +746,8 @@ function formatQuotaKindLabelPl(kind: GeminiQuotaKind): string {
       return 'limit=0 (model niedostępny w tej puli/koncie)';
     case 'per_day':
       return 'wyczerpany limit dzienny (PerDay)';
+    case 'per_token':
+      return 'limit tokenów (TPM)';
     case 'per_minute':
       return 'chwilowy limit minutowy (PerMinute)';
     case 'auth':
@@ -765,7 +770,9 @@ function parseQuotaCooldownDurationMs(
     diag.quotaKind === 'limit_zero'
       ? LIMIT_ZERO_COOLDOWN_MS
       : diag.quotaKind === 'per_day'
-      ? DAILY_QUOTA_COOLDOWN_MS
+      ? MAX_QUOTA_COOLDOWN_MS
+      : diag.quotaKind === 'per_token'
+      ? QUOTA_COOLDOWN_MS
       : scope === 'search'
       ? SEARCH_QUOTA_COOLDOWN_MS
       : QUOTA_COOLDOWN_MS;
@@ -1219,33 +1226,40 @@ ${req.articleUrl ? `Link: ${req.articleUrl}` : ''}
 Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które zwiększą wiarygodność zwięzłego, ~20-sekundowego wideo.`;
 
     try {
-      const groundingResult = await runWithGeminiFailover(
-        `Weryfikacja faktów Google Search dla: „${req.articleTitle.slice(0, 80)}”`,
-        (ai) =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: factPrompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          }),
-        {
-          model: 'gemini-4-hydrogen',
-          scope: 'search',
-          skipIfAllCooling: true,
-          timeoutMs: 7_500,
-          maxTransientRetries: 0,
-        },
-      );
+      const groundingOperation = (model: string) =>
+        runWithGeminiFailover(
+          `Weryfikacja faktów Google Search dla: „${req.articleTitle.slice(0, 80)}”`,
+          (ai) =>
+            ai.models.generateContent({
+              model,
+              contents: factPrompt,
+              config: {
+                tools: [{ googleSearch: {} }],
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            }),
+          {
+            model,
+            scope: 'search',
+            skipIfAllCooling: true,
+            timeoutMs: 7_500,
+            maxTransientRetries: 0,
+          },
+        );
+      let groundingResult: Awaited<ReturnType<typeof groundingOperation>>;
+      try {
+        groundingResult = await groundingOperation('gemini-4-hydrogen');
+      } catch (primaryGroundingError) {
+        if (!shouldFallbackToLiteModel(primaryGroundingError)) throw primaryGroundingError;
+        console.warn('[Gemini Search Grounding] Model główny niedostępny — próba modelu zapasowego gemini-3.1-flash-lite.');
+        groundingResult = await groundingOperation('gemini-3.1-flash-lite');
+      }
 
       if (groundingResult.failoverNotice) {
         latestFailoverNotice = groundingResult.failoverNotice;
       }
 
       const groundingResponse = groundingResult.data;
-      groundedFactsSummary = (groundingResponse.text ?? '').trim();
-
       const chunks =
         groundingResponse.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
       for (const chunk of chunks) {
@@ -1256,8 +1270,11 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
           });
         }
       }
+      if (groundingSources.length > 0) {
+        groundedFactsSummary = (groundingResponse.text ?? '').trim();
+      }
     } catch (groundingErr) {
-      // Fail-open: Search Grounding has its own stricter quota; proceed directly with script generation
+      // Continue drafting, but leave grounding status explicitly unavailable; never label ungrounded text as verified.
       console.warn(
         '[Gemini Search Grounding] Pominięto weryfikację Search Grounding — kontynuacja generowania skryptu:',
         groundingErr instanceof Error ? groundingErr.message : String(groundingErr),
@@ -2427,6 +2444,7 @@ ${JSON.stringify(
     ...(normalizedAutomationPack ? { automationPack: normalizedAutomationPack } : {}),
     groundingSources,
     groundedFactsSummary,
+    groundingStatus: !req.useSearchGrounding ? 'not_requested' : groundingSources.length > 0 ? 'verified' : 'unavailable',
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
 }

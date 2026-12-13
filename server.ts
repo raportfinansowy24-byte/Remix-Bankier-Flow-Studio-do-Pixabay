@@ -164,7 +164,24 @@ async function bootstrap() {
   });
 
   app.get('/api/quota-status', (_req, res) => {
-    res.json(getGeminiQuotaStatus());
+    const status = getGeminiQuotaStatus();
+    // Browser widget receives anonymized health only; never expose environment
+    // variable names, key suffixes, or provider error messages.
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...status,
+      keys: status.keys.map((key, index) => ({
+        ...key,
+        envName: `Klucz Gemini ${index + 1}`,
+        label: `Klucz Gemini ${index + 1}`,
+        keySuffix: undefined,
+        lastError: undefined,
+        searchLastError: undefined,
+        modelCooldowns: key.modelCooldowns?.map(({ scope, quotaKind, cooldownRemainingSec }) => ({
+          model: 'model', scope, quotaKind, cooldownRemainingSec,
+        })),
+      })),
+    });
   });
 
   app.get('/api/comparator/status', async (_req, res) => {

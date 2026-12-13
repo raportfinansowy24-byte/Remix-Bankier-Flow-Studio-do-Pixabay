@@ -47,6 +47,9 @@ jobs:
       - name: Gemini throttle concurrency regression test
         run: bun run test:gemini-throttle
 
+      - name: Gemini quota classification and key-pool regression tests
+        run: bun run test:gemini-quota
+
       - name: Install FFmpeg for audio regression fixtures
         run: |
           sudo apt-get update
