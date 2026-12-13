@@ -14,7 +14,8 @@
     "test:news-sieve": "tsx scripts/test-news-sieve.ts",
     "test:video-assembly-smoke": "tsx scripts/test-video-assembly-smoke.ts",
     "test:supabase-config": "tsx scripts/test-supabase-config.ts",
-    "test:retention-qa": "tsx scripts/test-retention-qa.ts"
+    "test:retention-qa": "tsx scripts/test-retention-qa.ts",
+    "test:tts-protection": "tsx scripts/test-tts-protection.ts"
   },
   "dependencies": {
     "@google/genai": "^3.4.0",
@@ -45,7 +46,7 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
-    "tailwindcss": "^4.3.3",
+    "tailwindcss": "^4.4.1",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
