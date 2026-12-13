@@ -22,7 +22,7 @@ assert.equal(good.passed, true, `Dobry skrypt nie powinien być zablokowany: ${g
 const slowHook = evaluateRetentionQa({
   ...base,
   clips: [
-    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Sześćdziesiąt tysięcy złotych to kwota, która może znacząco zmienić Twoje miesięczne finanse osobiste?', onScreenText: '60 000 zł' },
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Sześćdziesiąt tysięcy złotych to kwota, która może znacząco zmienić Twoje miesięczne finanse osobiste i wpłynąć na długoterminowe bezpieczeństwo całego domowego budżetu?', onScreenText: '60 000 zł' },
     { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'To propozycja.', onScreenText: 'Propozycja' },
     { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT raport-finansowy24.pl' },
   ],
