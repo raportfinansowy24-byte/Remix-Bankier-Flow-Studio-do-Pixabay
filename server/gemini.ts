@@ -156,24 +156,43 @@ function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
   return Math.max(globalWait, keyGapWait, rpmWait);
 }
 
+// Reserve dispatch slots through one process-wide mutex. Without this lock,
+// concurrent Live API connections can all observe the same available slot and
+// dispatch together, bypassing both the per-key and global pacing windows.
+let throttleReservationQueue: Promise<void> = Promise.resolve();
+
 export async function acquireSlotThrottle(
   slotIndex: number,
   extraBackoffMs = 0,
 ): Promise<void> {
-  const waitMs = Math.min(
-    MAX_PACING_WAIT_MS,
-    Math.max(getSlotPacingWaitMs(slotIndex), extraBackoffMs),
-  );
-  if (waitMs > 0) {
-    await sleep(waitMs);
-  }
+  const reservation = throttleReservationQueue.then(async () => {
+    const backoffUntil = Date.now() + Math.max(0, extraBackoffMs);
 
-  const now = Date.now();
-  lastGlobalDispatchAt = now;
-  lastSlotDispatchAt.set(slotIndex, now);
-  const history = pruneSlotHistory(slotIndex, now);
-  history.push(now);
-  slotDispatchHistory.set(slotIndex, history);
+    // Re-check after every wait. A single capped sleep is not sufficient:
+    // MAX_PACING_WAIT_MS limits each sleep chunk, not the pacing requirement.
+    while (true) {
+      const now = Date.now();
+      const pacingWaitMs = getSlotPacingWaitMs(slotIndex, now);
+      const backoffWaitMs = Math.max(0, backoffUntil - now);
+      const waitMs = Math.max(pacingWaitMs, backoffWaitMs);
+      if (waitMs <= 0) break;
+      await sleep(Math.min(MAX_PACING_WAIT_MS, waitMs));
+    }
+
+    const dispatchedAt = Date.now();
+    lastGlobalDispatchAt = dispatchedAt;
+    lastSlotDispatchAt.set(slotIndex, dispatchedAt);
+    const history = pruneSlotHistory(slotIndex, dispatchedAt);
+    history.push(dispatchedAt);
+    slotDispatchHistory.set(slotIndex, history);
+  });
+
+  // Keep the reservation chain usable even if a future implementation throws.
+  throttleReservationQueue = reservation.then(
+    () => undefined,
+    () => undefined,
+  );
+  await reservation;
 }
 
 async function processGeminiQueue(): Promise<void> {
@@ -2358,16 +2377,8 @@ ${JSON.stringify(
     }
   }
 
-  if (!fullQa.passed && Date.now() - generationStartedAt < 62_000) {
-    try {
-      await runRetentionQaRepairPass('retention-qa-repair-2');
-    } catch (repairErr) {
-      console.warn(
-        '[Retention QA] Auto-naprawa AI #2 nie powiodła się:',
-        repairErr instanceof Error ? repairErr.message : String(repairErr),
-      );
-    }
-  }
+  // One bounded AI repair pass only. A second full generation materially
+  // increases quota pressure when the upstream model is already degraded.
 
   if (!fullQa.passed) {
     throw new Error(`QA_BLOCKED: ${fullQa.combinedErrors.join(' ')}`);
