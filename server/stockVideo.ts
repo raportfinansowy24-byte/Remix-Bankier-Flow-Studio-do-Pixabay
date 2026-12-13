@@ -470,10 +470,10 @@ const HARD_BLOCKED_VISUAL_TERMS = [
 
 const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
   hook: [
-    'counting euro banknotes hands',
-    'calculator financial bills desk',
+    'counting Polish zloty banknotes hands',
+    'PLN banknotes calculator financial desk',
     'worried businessman laptop office',
-    'coins stack saving money',
+    'Polish coins stack saving money',
   ],
   fact: [
     'business analytics chart laptop',
@@ -483,14 +483,14 @@ const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
   ],
   context: [
     'modern office glass building',
-    'coins jar saving money',
+    'Polish coins jar saving money',
     'accountant paperwork calculator',
-    'european city business district',
+    'Polish city business district',
   ],
   proof: [
-    'coins stack glass jar',
+    'Polish coins stack glass jar',
     'house keys wooden table',
-    'euro cash counting desk',
+    'PLN cash counting desk',
     'business graph screen closeup',
   ],
   payoff_cta: [
@@ -889,7 +889,7 @@ Tytuł filmu: "${params.script.scriptTitle}"${reservedNote}
 
 ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
 1. ZERO POWTÓRZEŃ: Każda scena MUSI otrzymać INNY "candidateKey"! Nigdy nie przypisuj tego samego klipu do dwóch różnych scen.
-2. ZASADA REPREZENTACJI: Nie odrzucaj i nie preferuj kandydatów na podstawie rasy, koloru skóry, pochodzenia, religii, wieku, płci ani wyglądu osób. Oceniaj wyłącznie miejsce, symbole, walutę, język widocznego interfejsu, adekwatność finansową i jakość kadru. Gdy dostępne są równorzędne ujęcia, preferuj neutralne lub polsko-europejskie realia.
+2. ZASADA REPREZENTACJI I KREATYWNEGO WYBORU: Nie odrzucaj i nie preferuj kandydatów na podstawie rasy, koloru skóry, pochodzenia, religii, wieku, płci ani wyglądu osób. Oceniaj wyłącznie miejsce, symbole, walutę, język widocznego interfejsu, adekwatność finansową i jakość kadru. Premiuj kandydata, który ma wyraźny focal point, ruch, emocję, kontrast, ciekawy detal albo czytelną metaforę wspierającą scenę. Gdy dostępne są równorzędne ujęcia, preferuj neutralne lub polsko-europejskie realia.
 3. TWARDE ODRZUCENIE OFF-TOPIC (ustaw "rejectAllInScene": true oraz "relevanceScore" <= 4, jeśli WSZYSCY kandydaci danej sceny mają którąkolwiek z tych wad):
    - Sceny religijne lub kulturowo niepowiązane z finansami (np. modlitwa, czytanie Koranu/Biblii, meczet, kościół) przy temacie gospodarki/banków/stóp %.
    - Ekrany smartfonów/tabletów z wyraźnym obcym interfejsem aplikacji lub angielskim tekstem niezwiązanym z finansami (np. Pinterest, sklepy, zagraniczne social media).
@@ -902,7 +902,7 @@ ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
    - 8–10: Idealne lub bardzo mocne ujęcie finansowe/biznesowe/życiowe spójne z tekstem lektora.
    - 6–7: Akceptowalne, neutralne ujęcie biurowe/miejskie/finansowe bez błędów.
    - 1–5: Nietrafione lub niezgodne z wykluczeniami — system automatycznie odrzuci i dopyta bezpieczne frazy finansowe!
-4. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru.
+4. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru, ale nie odrzucaj dynamicznego lub odważnego kadru tylko dlatego, że nie jest neutralny — jeśli ma silny punkt skupienia i zostawia czytelne miejsce na napisy.
 5. SPÓJNOŚĆ JĘZYKOWA I WALUTOWA: Czytaj treść sceny dosłownie. Nie uznawaj euro za odpowiednik złotówek i nie uznawaj dowolnego formularza za dokument emerytalny.
 6. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
 
