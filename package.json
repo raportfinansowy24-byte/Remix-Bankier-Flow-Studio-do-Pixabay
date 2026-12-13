@@ -14,7 +14,8 @@
     "test:news-sieve": "tsx scripts/test-news-sieve.ts",
     "test:video-assembly-smoke": "tsx scripts/test-video-assembly-smoke.ts",
     "test:supabase-config": "tsx scripts/test-supabase-config.ts",
-    "test:retention-qa": "tsx scripts/test-retention-qa.ts"
+    "test:retention-qa": "tsx scripts/test-retention-qa.ts",
+    "test:tts-protection": "tsx scripts/test-tts-protection.ts"
   },
   "dependencies": {
     "@google/genai": "^3.4.0",

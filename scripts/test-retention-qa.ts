@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  evaluateRetentionQa,
-  RETENTION_QA_MAX_HOOK_SEC,
-  RETENTION_QA_MAX_BODY_SCENE_SEC,
-} from '../src/utils/scriptQa.ts';
+import { evaluateRetentionQa, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
 
 const base = {
   hookFormula: 'warning',
@@ -26,23 +22,23 @@ assert.equal(good.passed, true, `Dobry skrypt nie powinien być zablokowany: ${g
 const slowHook = evaluateRetentionQa({
   ...base,
   clips: [
-    { index: 1, role: 'hook', targetDurationSec: RETENTION_QA_MAX_HOOK_SEC + 0.1, voiceoverPl: 'Sześćdziesiąt tysięcy złotych?', onScreenText: '60 000 zł' },
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Sześćdziesiąt tysięcy złotych to kwota, która może znacząco zmienić Twoje miesięczne finanse osobiste?', onScreenText: '60 000 zł' },
     { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'To propozycja.', onScreenText: 'Propozycja' },
     { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT raport-finansowy24.pl' },
   ],
 });
 assert.equal(slowHook.passed, false);
-assert.ok(slowHook.errors.some((error) => error.includes('Hook w Scenie 1 trwa')));
+assert.ok(slowHook.errors.some((error) => error.includes(`twardy limit to ${RETENTION_QA_MAX_HOOK_WORDS} słów`)));
 
-const slowBody = evaluateRetentionQa({
+const excessiveScript = evaluateRetentionQa({
   ...base,
   clips: [
     { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Sześćdziesiąt tysięcy złotych?', onScreenText: '60 000 zł' },
-    { index: 2, role: 'fact', targetDurationSec: RETENTION_QA_MAX_BODY_SCENE_SEC + 0.1, voiceoverPl: 'To propozycja, nie obowiązujące prawo.', onScreenText: 'Propozycja' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: Array(30).fill('To propozycja finansowa wymagająca dokładnej analizy').join(' '), onScreenText: 'Propozycja' },
     { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT raport-finansowy24.pl' },
   ],
 });
-assert.equal(slowBody.passed, false);
-assert.ok(slowBody.errors.some((error) => error.includes('zbyt długą scenę')));
+assert.equal(excessiveScript.passed, false);
+assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
 console.log('retention QA tests: 3/3 passed');

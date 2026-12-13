@@ -38,6 +38,14 @@ jobs:
       - name: News sieve regression tests
         run: bun run test:news-sieve
 
+      - name: Install FFmpeg for audio regression fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+
+      - name: TTS protection and zero-waste audio rescue regression tests
+        run: bun run test:tts-protection
+
       - name: Production build
         run: bun run build
 
