@@ -97,7 +97,6 @@ const MIN_KEY_GAP_MS = 2_000;
 const RPM_WINDOW_MS = 60_000;
 const MAX_RPM_PER_KEY = 10;
 const FAILOVER_BACKOFF_MS = 350;
-const MAX_PACING_WAIT_MS = 20_000;
 const MAX_QUEUE_SIZE = 24;
 
 interface ModelCooldownRecord {
