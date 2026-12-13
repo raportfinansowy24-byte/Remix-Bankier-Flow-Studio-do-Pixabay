@@ -38,6 +38,9 @@ jobs:
       - name: News sieve regression tests
         run: bun run test:news-sieve
 
+      - name: TTS protection and zero-waste audio rescue regression tests
+        run: bun run test:tts-protection
+
       - name: Production build
         run: bun run build
 
