@@ -83,7 +83,6 @@ export interface GeminiFailoverOptions {
 }
 
 const QUOTA_COOLDOWN_MS = 60_000;
-const DAILY_QUOTA_COOLDOWN_MS = 30 * 60_000;
 const LIMIT_ZERO_COOLDOWN_MS = 6 * 60 * 60_000;
 // Per-project daily limits can return retryDelay values of several hours.
 // Cooldowns are strictly scoped per (slotIndex, model, scope) so one model never blocks another.
@@ -1246,7 +1245,7 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
             maxTransientRetries: 0,
           },
         );
-      let groundingResult;
+      let groundingResult: Awaited<ReturnType<typeof groundingOperation>>;
       try {
         groundingResult = await groundingOperation('gemini-4-hydrogen');
       } catch (primaryGroundingError) {
