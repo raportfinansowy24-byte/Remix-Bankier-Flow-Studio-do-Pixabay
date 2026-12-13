@@ -97,7 +97,6 @@ const MIN_KEY_GAP_MS = 2_000;
 const RPM_WINDOW_MS = 60_000;
 const MAX_RPM_PER_KEY = 10;
 const FAILOVER_BACKOFF_MS = 350;
-const MAX_PACING_WAIT_MS = 20_000;
 const MAX_QUEUE_SIZE = 24;
 
 interface ModelCooldownRecord {
@@ -143,8 +142,7 @@ function pruneSlotHistory(slotIndex: number, now: number): number[] {
   return pruned;
 }
 
-function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
-  const globalWait = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
+function getSlotKeyPacingWaitMs(slotIndex: number, now = Date.now()): number {
   const lastSlotAt = lastSlotDispatchAt.get(slotIndex) ?? 0;
   const keyGapWait = Math.max(0, lastSlotAt + MIN_KEY_GAP_MS - now);
   const history = pruneSlotHistory(slotIndex, now);
@@ -152,28 +150,49 @@ function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
     history.length >= MAX_RPM_PER_KEY
       ? Math.max(0, history[0] + RPM_WINDOW_MS - now)
       : 0;
-
-  return Math.max(globalWait, keyGapWait, rpmWait);
+  return Math.max(keyGapWait, rpmWait);
 }
+
+function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
+  const globalWait = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
+  return Math.max(globalWait, getSlotKeyPacingWaitMs(slotIndex, now));
+}
+
+// Reserve per-key and global dispatch windows separately. A key waiting on its
+// own RPM reset must not block other healthy keys from using global capacity.
+let keyThrottleReservationQueue: Promise<void> = Promise.resolve();
+let globalThrottleReservationQueue: Promise<void> = Promise.resolve();
 
 export async function acquireSlotThrottle(
   slotIndex: number,
   extraBackoffMs = 0,
 ): Promise<void> {
-  const waitMs = Math.min(
-    MAX_PACING_WAIT_MS,
-    Math.max(getSlotPacingWaitMs(slotIndex), extraBackoffMs),
-  );
-  if (waitMs > 0) {
-    await sleep(waitMs);
-  }
+  const keyReservation = keyThrottleReservationQueue.then(() => {
+    const now = Date.now();
+    const waitMs = Math.max(
+      getSlotKeyPacingWaitMs(slotIndex, now),
+      Math.max(0, extraBackoffMs),
+    );
+    const reservedAt = now + waitMs;
+    lastSlotDispatchAt.set(slotIndex, reservedAt);
+    const history = pruneSlotHistory(slotIndex, now);
+    history.push(reservedAt);
+    slotDispatchHistory.set(slotIndex, history);
+    return waitMs;
+  });
+  keyThrottleReservationQueue = keyReservation.then(() => undefined, () => undefined);
+  const keyWaitMs = await keyReservation;
+  if (keyWaitMs > 0) await sleep(keyWaitMs);
 
-  const now = Date.now();
-  lastGlobalDispatchAt = now;
-  lastSlotDispatchAt.set(slotIndex, now);
-  const history = pruneSlotHistory(slotIndex, now);
-  history.push(now);
-  slotDispatchHistory.set(slotIndex, history);
+  const globalReservation = globalThrottleReservationQueue.then(() => {
+    const now = Date.now();
+    const waitMs = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
+    lastGlobalDispatchAt = now + waitMs;
+    return waitMs;
+  });
+  globalThrottleReservationQueue = globalReservation.then(() => undefined, () => undefined);
+  const globalWaitMs = await globalReservation;
+  if (globalWaitMs > 0) await sleep(globalWaitMs);
 }
 
 async function processGeminiQueue(): Promise<void> {
@@ -2358,16 +2377,8 @@ ${JSON.stringify(
     }
   }
 
-  if (!fullQa.passed && Date.now() - generationStartedAt < 62_000) {
-    try {
-      await runRetentionQaRepairPass('retention-qa-repair-2');
-    } catch (repairErr) {
-      console.warn(
-        '[Retention QA] Auto-naprawa AI #2 nie powiodła się:',
-        repairErr instanceof Error ? repairErr.message : String(repairErr),
-      );
-    }
-  }
+  // One bounded AI repair pass only. A second full generation materially
+  // increases quota pressure when the upstream model is already degraded.
 
   if (!fullQa.passed) {
     throw new Error(`QA_BLOCKED: ${fullQa.combinedErrors.join(' ')}`);

@@ -38,10 +38,22 @@ jobs:
       - name: News sieve regression tests
         run: bun run test:news-sieve
 
+      - name: Retention QA regression tests
+        run: bun run test:retention-qa
+
+      - name: Supabase configuration regression tests
+        run: bun run test:supabase-config
+
+      - name: Gemini throttle concurrency regression test
+        run: bun run test:gemini-throttle
+
       - name: Install FFmpeg for audio regression fixtures
         run: |
           sudo apt-get update
           sudo apt-get install --yes ffmpeg
+
+      - name: Video assembly FFmpeg/libass smoke test
+        run: bun run test:video-assembly-smoke
 
       - name: TTS protection and zero-waste audio rescue regression tests
         run: bun run test:tts-protection
