@@ -3348,6 +3348,20 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
     }
   }
 
+  if (assembledVideo) {
+    const pubMeta = readPublisherMeta(jobId);
+    if (pubMeta?.driveWebViewLink) {
+      assembledVideo = {
+        ...assembledVideo,
+        driveFileId: pubMeta.driveFileId,
+        driveWebViewLink: pubMeta.driveWebViewLink,
+        driveFolderUrl: pubMeta.driveFolderUrl,
+        driveMetadataFileId: pubMeta.driveMetadataFileId,
+        driveSyncedAt: pubMeta.driveSyncedAt,
+      };
+    }
+  }
+
   let ttsResult: GeneratedTtsResult | null = readValidCachedTtsResult(jobDir);
   let ttsFullAudioUrl: string | null = ttsResult?.fullAudioUrl || null;
   let ttsDurationSec = ttsResult?.totalDurationSec || 0;
@@ -3432,3 +3446,165 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
     renderStatus,
   };
 }
+
+const PUBLISHER_META_FILENAME = 'publisher-meta.json';
+
+export interface PublisherPublishAck {
+  publishedAt: string;
+  platform?: string;
+  publishedUrl?: string;
+  notes?: string;
+}
+
+export interface PublisherContextMeta {
+  title?: string;
+  scriptTitle?: string;
+  articleTitle?: string;
+  articleUrl?: string;
+  fullVoiceoverPl?: string;
+  socialMeta?: unknown;
+  pinnedComment?: string;
+  offerUrl?: string;
+  ctaMode?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  driveFolderUrl?: string;
+  driveMetadataFileId?: string;
+  driveSyncedAt?: string;
+  published?: PublisherPublishAck;
+  updatedAt?: string;
+}
+
+export interface DiskPublisherShort {
+  jobId: string;
+  filename: string;
+  downloadPath: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  width: number;
+  height: number;
+  renderedAt: string;
+  meta: PublisherContextMeta | null;
+}
+
+export function resolveExistingJobDir(rawJobId: string): string | null {
+  const cleaned = String(rawJobId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(cleaned)) return null;
+  const rootResolved = path.resolve(ASSEMBLY_DATA_DIR);
+  const full = path.resolve(ASSEMBLY_DATA_DIR, cleaned);
+  if (!full.startsWith(rootResolved + path.sep)) return null;
+  if (!fs.existsSync(full)) return null;
+  return full;
+}
+
+export function readPublisherMeta(rawJobId: string): PublisherContextMeta | null {
+  const jobDir = resolveExistingJobDir(rawJobId);
+  if (!jobDir) return null;
+  const metaPath = path.join(jobDir, PUBLISHER_META_FILENAME);
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as PublisherContextMeta;
+  } catch {
+    return null;
+  }
+}
+
+export function savePublisherMeta(
+  rawJobId: string,
+  patch: Partial<PublisherContextMeta>,
+  createDirIfMissing = false,
+): PublisherContextMeta | null {
+  const cleaned = String(rawJobId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(cleaned)) return null;
+  const jobDir = createDirIfMissing
+    ? getJobDir(cleaned)
+    : resolveExistingJobDir(cleaned);
+  if (!jobDir) return null;
+
+  const existing = readPublisherMeta(cleaned) ?? {};
+  const merged: PublisherContextMeta = {
+    ...existing,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(
+    path.join(jobDir, PUBLISHER_META_FILENAME),
+    JSON.stringify(merged, null, 2),
+    'utf-8',
+  );
+  return merged;
+}
+
+export function listDiskShortsForPublisher(): DiskPublisherShort[] {
+  ensureAssemblyRoot();
+  const items: DiskPublisherShort[] = [];
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true });
+  } catch {
+    return items;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(entry.name)) continue;
+
+    const jobId = entry.name;
+    const jobDir = resolveExistingJobDir(jobId);
+    if (!jobDir) continue;
+
+    let assembledMeta: Partial<AssembledVideoResult> | null = null;
+    const renderMetaPath = path.join(jobDir, 'render-meta.json');
+    if (fs.existsSync(renderMetaPath)) {
+      try {
+        assembledMeta = JSON.parse(
+          fs.readFileSync(renderMetaPath, 'utf-8'),
+        ) as Partial<AssembledVideoResult>;
+      } catch {
+        assembledMeta = null;
+      }
+    }
+
+    let filename = assembledMeta?.filename
+      ? path.basename(assembledMeta.filename)
+      : '';
+    if (!filename || !fs.existsSync(path.join(jobDir, filename))) {
+      try {
+        const files = fs
+          .readdirSync(jobDir)
+          .filter((name) => /^short-916-.*\.mp4$/i.test(name))
+          .map((name) => {
+            const st = fs.statSync(path.join(jobDir, name));
+            return { name, mtimeMs: st.mtimeMs, size: st.size };
+          })
+          .filter((f) => f.size > 0)
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        filename = files[0]?.name || '';
+      } catch {
+        filename = '';
+      }
+    }
+
+    if (!filename) continue;
+    const mp4Path = resolveJobFilePath(jobId, filename);
+    if (!mp4Path) continue;
+    const st = fs.statSync(mp4Path);
+    if (st.size <= 0) continue;
+
+    items.push({
+      jobId,
+      filename,
+      downloadPath: `/api/publisher/shorts/${encodeURIComponent(jobId)}/download`,
+      durationSec: Number(assembledMeta?.durationSec || 0),
+      fileSizeBytes: Number(assembledMeta?.fileSizeBytes || st.size),
+      width: Number(assembledMeta?.width || 1080),
+      height: Number(assembledMeta?.height || 1920),
+      renderedAt: assembledMeta?.renderedAt || new Date(st.mtimeMs).toISOString(),
+      meta: readPublisherMeta(jobId),
+    });
+  }
+
+  return items.sort((a, b) => b.renderedAt.localeCompare(a.renderedAt));
+}
+

@@ -134,3 +134,87 @@ export async function recordPipelineEvent(input: {
   });
   if (error) throw new Error(`Supabase short_pipeline_events: ${error.message}`);
 }
+
+export interface SupabaseShortJobRow {
+  id: string;
+  status: string;
+  title?: string | null;
+  article_title?: string | null;
+  article_url?: string | null;
+  article_category?: string | null;
+  short_metadata?: Record<string, unknown> | null;
+  output_url?: string | null;
+  output_filename?: string | null;
+  duration_seconds?: number | null;
+  file_size_bytes?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export async function listCompletedShortsFromSupabase(
+  limit = 50,
+): Promise<SupabaseShortJobRow[]> {
+  const db = getSupabase();
+  if (!db) return [];
+  try {
+    const { data, error } = await db
+      .from('short_jobs')
+      .select('*')
+      .eq('status', 'completed')
+      .limit(limit);
+    if (error || !Array.isArray(data)) return [];
+    return (data as SupabaseShortJobRow[]).sort((a, b) => {
+      const aDate = String(a.updated_at || a.created_at || '');
+      const bDate = String(b.updated_at || b.created_at || '');
+      return bDate.localeCompare(aDate);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function updateShortMetadataInSupabase(
+  jobId: string,
+  metadataPatch: Record<string, unknown>,
+): Promise<void> {
+  const db = getSupabase();
+  if (!db) return;
+  try {
+    const { data: existingRow } = await db
+      .from('short_jobs')
+      .select('id, short_metadata')
+      .eq('id', jobId)
+      .maybeSingle();
+
+    const prevMeta =
+      existingRow &&
+      typeof existingRow.short_metadata === 'object' &&
+      existingRow.short_metadata !== null
+        ? (existingRow.short_metadata as Record<string, unknown>)
+        : {};
+
+    const nextMeta = { ...prevMeta, ...metadataPatch };
+
+    if (existingRow) {
+      await db
+        .from('short_jobs')
+        .update({ short_metadata: nextMeta })
+        .eq('id', jobId);
+    } else {
+      await db.from('short_jobs').upsert(
+        {
+          id: jobId,
+          source: 'bankier-flow-studio',
+          status: 'completed',
+          progress: 100,
+          step: 'completed',
+          short_metadata: nextMeta,
+        },
+        { onConflict: 'id' },
+      );
+    }
+  } catch {
+    // Non-fatal Supabase metadata sync
+  }
+}
+

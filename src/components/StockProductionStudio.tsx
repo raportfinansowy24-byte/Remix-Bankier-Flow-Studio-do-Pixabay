@@ -1,16 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   Check,
   CheckCircle2,
+  CloudUpload,
+  Copy,
   Download,
   ExternalLink,
   Film,
+  FolderOpen,
   KeyRound,
   Loader2,
   Lock,
   RefreshCw,
+  Server,
   Volume2,
 } from 'lucide-react';
 import {
@@ -24,6 +28,7 @@ import {
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
 import { CAPTION_STYLE_OPTIONS } from '../utils/captionStyle.ts';
 import { evaluatePreRenderQa, evaluateRetentionQa } from '../utils/scriptQa.ts';
+import { GoogleSignInButton } from './GoogleSignInButton.tsx';
 
 interface StockProductionStudioProps {
   script: GeneratedScript;
@@ -41,6 +46,12 @@ interface StockProductionStudioProps {
   onAssembleVideo: () => void;
   activeClipIndex: number;
   onSelectClip: (index: number) => void;
+  driveUserEmail?: string | null;
+  uploadingMp4ToDrive?: boolean;
+  driveMp4Error?: string | null;
+  onConnectGoogleDrive?: () => void;
+  onUploadMp4ToDrive?: () => void;
+  onClearDriveMp4Error?: () => void;
 }
 
 function sanitizeSlug(raw: string): string {
@@ -77,9 +88,60 @@ export function StockProductionStudio({
   onAssembleVideo,
   activeClipIndex,
   onSelectClip,
+  driveUserEmail,
+  uploadingMp4ToDrive = false,
+  driveMp4Error = null,
+  onConnectGoogleDrive,
+  onUploadMp4ToDrive,
+  onClearDriveMp4Error,
 }: StockProductionStudioProps) {
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [copiedAgentInfo, setCopiedAgentInfo] = useState(false);
+  const [publisherStatus, setPublisherStatus] = useState<{
+    apiKeyConfigured: boolean;
+    readyShortsCount: number;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/publisher/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setPublisherStatus({
+          apiKeyConfigured: Boolean(data.apiKeyConfigured),
+          readyShortsCount: Number(data.readyShortsCount ?? 0),
+        });
+      })
+      .catch(() => {
+        // Non-fatal status probe
+      });
+    return () => {
+      active = false;
+    };
+  }, [assembledVideo?.jobId]);
+
+  const currentOrigin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+
+  const copyAgentConfigSnippet = async () => {
+    const snippet = [
+      `Base URL: ${currentOrigin}`,
+      `List ready Shorts (GET): ${currentOrigin}/api/publisher/shorts`,
+      `Download MP4 (GET): ${currentOrigin}/api/publisher/shorts/{jobId}/download`,
+      `Acknowledge published (POST): ${currentOrigin}/api/publisher/shorts/{jobId}/ack`,
+      `Auth Header: Authorization: Bearer <PUBLISHER_API_KEY>`,
+      `Google Drive Folder: srypty/Gotowe_Shorty_MP4`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedAgentInfo(true);
+      window.setTimeout(() => setCopiedAgentInfo(false), 2000);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
 
   const slug = sanitizeSlug(script.scriptTitle);
   const qaClipsForCheck = script.clips.map((c) => ({
@@ -240,25 +302,49 @@ export function StockProductionStudio({
           )}
 
           {assembledVideo?.videoUrl && (
-            <button
-              type="button"
-              onClick={() =>
-                void triggerDownload(
-                  'final-mp4',
-                  assembledVideo.videoUrl,
-                  `short-916-${slug}.mp4`,
-                )
-              }
-              disabled={downloadingKey === 'final-mp4'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {downloadingKey === 'final-mp4' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Download className="w-3.5 h-3.5" />
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void triggerDownload(
+                    'final-mp4',
+                    assembledVideo.videoUrl,
+                    `short-916-${slug}.mp4`,
+                  )
+                }
+                disabled={downloadingKey === 'final-mp4'}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {downloadingKey === 'final-mp4' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                Pobierz gotowy Short 9:16 (.mp4)
+              </button>
+
+              {onUploadMp4ToDrive && (
+                <button
+                  type="button"
+                  onClick={onUploadMp4ToDrive}
+                  disabled={uploadingMp4ToDrive}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {uploadingMp4ToDrive ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                  ) : (
+                    <CloudUpload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  {uploadingMp4ToDrive
+                    ? 'Wysyłam MP4 na Dysk...'
+                    : assembledVideo.driveWebViewLink
+                    ? 'Wyślij ponownie na Dysk'
+                    : driveUserEmail
+                    ? 'Wyślij MP4 na Dysk Google'
+                    : 'Połącz Google i wyślij MP4'}
+                </button>
               )}
-              Pobierz gotowy Short 9:16 (.mp4)
-            </button>
+            </>
           )}
 
           <button
@@ -335,9 +421,9 @@ export function StockProductionStudio({
           </div>
         )}
 
-      {/* Assembly / TTS / Download Errors */}
-      {(assembleError || ttsState.error || downloadError) && (
-        <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-lg text-xs text-red-800 dark:text-red-300 space-y-1">
+      {/* Assembly / TTS / Download / Drive MP4 Errors */}
+      {(assembleError || ttsState.error || downloadError || driveMp4Error) && (
+        <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-lg text-xs text-red-800 dark:text-red-300 space-y-1.5">
           {assembleError && (
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -360,6 +446,58 @@ export function StockProductionStudio({
             </div>
           )}
           {downloadError && <div>{downloadError}</div>}
+          {driveMp4Error && (
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>Dysk Google (MP4): {driveMp4Error}</span>
+              </div>
+              {onClearDriveMp4Error && (
+                <button
+                  type="button"
+                  onClick={onClearDriveMp4Error}
+                  className="font-bold hover:underline shrink-0"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Drive MP4 Sync Success Banner */}
+      {assembledVideo?.driveWebViewLink && (
+        <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 rounded-lg text-xs text-emerald-950 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span>
+              Gotowy Short (.mp4 + JSON publikacji) zapisany w folderze{' '}
+              <strong>srypty/Gotowe_Shorty_MP4</strong> na Dysku Google.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={assembledVideo.driveWebViewLink}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-semibold underline"
+            >
+              Otwórz MP4 na Dysku
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            {assembledVideo.driveFolderUrl && (
+              <a
+                href={assembledVideo.driveFolderUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 underline"
+              >
+                Folder Gotowe_Shorty_MP4
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
         </div>
       )}
 
@@ -558,6 +696,102 @@ export function StockProductionStudio({
           )}
         </div>
       )}
+
+      {/* Publishing Agent Handoff Panel (Google Drive + Bearer API) */}
+      <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-3.5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                Dostęp dla agenta publikującego (Dysk Google + API)
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Gotowe shorty 9:16 (.mp4) trafiają jednocześnie na Dysk Google i do API serwera.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyAgentConfigSnippet()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            {copiedAgentInfo ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-600" />
+                Skopiowano dla agenta
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                Kopiuj endpointy API
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                <FolderOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                1. Dysk Google (folder odbiorczy)
+              </span>
+              {driveUserEmail ? (
+                <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  Połączono ({driveUserEmail})
+                </span>
+              ) : (
+                <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                  Wymaga logowania Google
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              Folder <code className="font-mono font-semibold">srypty/Gotowe_Shorty_MP4</code> otrzymuje gotowe{' '}
+              <code className="font-mono">.mp4</code> oraz plik <code className="font-mono">_publikacja.json</code> (tytuł, opis, tagi, komentarz).
+            </p>
+            {!driveUserEmail && onConnectGoogleDrive && (
+              <div className="pt-1">
+                <GoogleSignInButton
+                  onClick={onConnectGoogleDrive}
+                  label="Połącz konto Google"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                2. API dla agenta (Bearer Token)
+              </span>
+              {publisherStatus && (
+                <span
+                  className={`text-[10px] font-semibold ${
+                    publisherStatus.apiKeyConfigured
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {publisherStatus.apiKeyConfigured
+                    ? `Aktywne · gotowych MP4: ${publisherStatus.readyShortsCount}`
+                    : 'Ustaw PUBLISHER_API_KEY'}
+                </span>
+              )}
+            </div>
+            <div className="font-mono text-[10.5px] text-slate-600 dark:text-slate-300 space-y-0.5 break-all">
+              <div>GET /api/publisher/shorts</div>
+              <div>GET /api/publisher/shorts/:jobId/download</div>
+              <div>POST /api/publisher/shorts/:jobId/ack</div>
+            </div>
+            <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+              Nagłówek: <code className="font-mono">Authorization: Bearer &lt;PUBLISHER_API_KEY&gt;</code>
+            </p>
+          </div>
+        </div>
+      </div>
 
       {/* Warnings from Stock Matching */}
       {stockState.warnings.length > 0 && (

@@ -598,6 +598,11 @@ export interface AssembledVideoResult {
   hasCaptions: boolean;
   renderedAt: string;
   qaReport?: VideoAssemblyQaReport;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  driveFolderUrl?: string;
+  driveMetadataFileId?: string;
+  driveSyncedAt?: string;
 }
 
 export const BANKIER_CATEGORIES: ReadonlyArray<{

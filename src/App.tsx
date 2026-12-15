@@ -59,8 +59,11 @@ const ScriptWorkbench = lazy(() =>
 const loadAuthModule = () => import('./utils/auth.ts');
 import {
   buildDriveAssetFilename,
+  DriveApiError,
   saveGoogleDocForNotebookLmFallback,
+  uploadAssembledShortToGoogleDrive,
   uploadScriptBundleToGoogleDrive,
+  type DriveMp4UploadResult,
   type DriveUploadResult,
 } from './utils/drive.ts';
 import {
@@ -263,6 +266,12 @@ function StudioApp() {
   >({});
   const [stockStateByEntry, setStockStateByEntry] = useState<
     Record<string, StockMatchState>
+  >({});
+  const [uploadingMp4ToDriveByEntry, setUploadingMp4ToDriveByEntry] = useState<
+    Record<string, boolean>
+  >({});
+  const [driveMp4ErrorByEntry, setDriveMp4ErrorByEntry] = useState<
+    Record<string, string | null>
   >({});
   const ttsInFlightRef = useRef<Record<string, Promise<GeneratedTtsResult | null>>>({});
   const stockInFlightRef = useRef<Record<string, Promise<MatchedStockVideoClip[] | null>>>({});
@@ -1112,6 +1121,128 @@ function StudioApp() {
     return task;
   };
 
+  const syncDriveLinkToServer = async (
+    jobId: string,
+    driveResult: DriveMp4UploadResult,
+  ): Promise<void> => {
+    try {
+      await fetch(`/api/assembly/job/${encodeURIComponent(jobId)}/drive-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          driveFileId: driveResult.videoFileId,
+          driveWebViewLink: driveResult.videoWebViewLink,
+          driveFolderUrl: driveResult.shortsFolderWebViewLink,
+          driveMetadataFileId: driveResult.metadataFileId,
+          driveSyncedAt: driveResult.syncedAt,
+        }),
+      });
+    } catch {
+      // Non-fatal Drive metadata sync
+    }
+  };
+
+  const uploadShortVideoToDriveForEntry = async (
+    entryId: string,
+    assembledVideo: AssembledVideoResult,
+    targetScript: GeneratedScript,
+    articleTitle?: string,
+    articleUrl?: string,
+    interactiveAuth = false,
+  ): Promise<DriveMp4UploadResult | null> => {
+    setDriveMp4ErrorByEntry((prev) => ({ ...prev, [entryId]: null }));
+    setUploadingMp4ToDriveByEntry((prev) => ({ ...prev, [entryId]: true }));
+
+    try {
+      const { getCachedDriveToken, signInWithGoogleDrive, clearCachedDriveToken } =
+        await loadAuthModule();
+      let token = getCachedDriveToken();
+      if (!token) {
+        if (!interactiveAuth) {
+          return null;
+        }
+        const authRes = await signInWithGoogleDrive();
+        token = authRes.accessToken;
+        setDriveUserEmail(authRes.user.email ?? 'Połączono');
+      }
+
+      let result: DriveMp4UploadResult;
+      try {
+        result = await uploadAssembledShortToGoogleDrive({
+          accessToken: token,
+          assembledVideo,
+          script: targetScript,
+          articleTitle,
+          articleUrl,
+        });
+      } catch (firstErr) {
+        const is401 =
+          (firstErr instanceof DriveApiError && firstErr.status === 401) ||
+          (firstErr instanceof Error && firstErr.message.includes('401'));
+        if (is401) {
+          clearCachedDriveToken();
+          if (!interactiveAuth) {
+            throw new Error(
+              'Sesja Google wygasła podczas automatycznej wysyłki MP4. Kliknij „Połącz Google i wyślij MP4”.',
+            );
+          }
+          const refreshed = await signInWithGoogleDrive();
+          setDriveUserEmail(refreshed.user.email ?? 'Połączono');
+          result = await uploadAssembledShortToGoogleDrive({
+            accessToken: refreshed.accessToken,
+            assembledVideo,
+            script: targetScript,
+            articleTitle,
+            articleUrl,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      const drivePatch = {
+        driveFileId: result.videoFileId,
+        driveWebViewLink: result.videoWebViewLink,
+        driveFolderUrl: result.shortsFolderWebViewLink,
+        driveMetadataFileId: result.metadataFileId,
+        driveSyncedAt: result.syncedAt,
+      };
+
+      setAssembledVideosByEntry((prev) => {
+        const current = prev[entryId] ?? assembledVideo;
+        return {
+          ...prev,
+          [entryId]: { ...current, ...drivePatch },
+        };
+      });
+      setScriptHistory((prev) =>
+        prev.map((item) =>
+          item.id === entryId
+            ? {
+                ...item,
+                assembledVideo: item.assembledVideo
+                  ? { ...item.assembledVideo, ...drivePatch }
+                  : { ...assembledVideo, ...drivePatch },
+              }
+            : item,
+        ),
+      );
+      void syncDriveLinkToServer(assembledVideo.jobId, result);
+      return result;
+    } catch (err) {
+      setDriveMp4ErrorByEntry((prev) => ({
+        ...prev,
+        [entryId]:
+          err instanceof Error
+            ? err.message
+            : 'Nie udało się wysłać pliku MP4 na Dysk Google.',
+      }));
+      return null;
+    } finally {
+      setUploadingMp4ToDriveByEntry((prev) => ({ ...prev, [entryId]: false }));
+    }
+  };
+
   const assembleShortVideoForEntry = async (
     entryId: string,
     targetScript: GeneratedScript,
@@ -1121,6 +1252,7 @@ function StudioApp() {
     if (stockClips.length === 0) return null;
 
     const jobId = getJobIdForEntry(entryId);
+    const historyMeta = scriptHistory.find((item) => item.id === entryId);
     setAssemblingByEntry((prev) => ({
       ...prev,
       [entryId]: { loading: true },
@@ -1158,6 +1290,15 @@ function StudioApp() {
         targetScript.offerDecisionSnapshot?.ctaMode ??
         targetScript.matchedOffer?.ctaMode ??
         targetScript.conversionContext?.ctaMode;
+      const offerUrl =
+        targetScript.offerDecisionSnapshot?.canonicalUrl ||
+        targetScript.matchedOffer?.canonicalUrl ||
+        targetScript.matchedOffer?.targetUrl ||
+        targetScript.conversionContext?.canonicalUrl;
+      const pinnedComment =
+        targetScript.automationPack?.endScreenAndCards?.pinnedComment ||
+        targetScript.matchedOffer?.pinnedCommentText;
+
       const res = await fetch('/api/assembly/render', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1174,6 +1315,17 @@ function StudioApp() {
           triggersUsed: targetScript.hookAnalysis?.triggersUsed,
           ctaMode: resolvedCtaMode,
           offerDecisionSnapshot: targetScript.offerDecisionSnapshot,
+          publisherContext: {
+            title: targetScript.socialMeta?.youtubeShorts?.title || targetScript.scriptTitle,
+            scriptTitle: targetScript.scriptTitle,
+            articleTitle: historyMeta?.articleTitle || targetScript.scriptTitle,
+            articleUrl: historyMeta?.articleUrl,
+            fullVoiceoverPl: targetScript.fullVoiceoverPl,
+            socialMeta: targetScript.socialMeta,
+            pinnedComment,
+            offerUrl,
+            ctaMode: resolvedCtaMode,
+          },
         }),
       });
       const data = await parseJsonResponse(res);
@@ -1222,6 +1374,20 @@ function StudioApp() {
         ...prev,
         [entryId]: { loading: false },
       }));
+
+      // Automatically back up finished 9:16 MP4 + publishing metadata to Google Drive if authenticated
+      const { getCachedDriveToken } = await loadAuthModule();
+      if (getCachedDriveToken() && !assembled.driveFileId) {
+        void uploadShortVideoToDriveForEntry(
+          entryId,
+          assembled,
+          targetScript,
+          historyMeta?.articleTitle,
+          historyMeta?.articleUrl,
+          false,
+        );
+      }
+
       return assembled;
     } catch (err) {
       setAssemblingByEntry((prev) => ({
@@ -2319,6 +2485,27 @@ function StudioApp() {
             }}
             onAssembleVideo={() => {
               void handleAssembleActiveEntry();
+            }}
+            uploadingMp4ToDrive={
+              activeEntry ? Boolean(uploadingMp4ToDriveByEntry[activeEntry.id]) : false
+            }
+            driveMp4Error={
+              activeEntry ? driveMp4ErrorByEntry[activeEntry.id] ?? null : null
+            }
+            onUploadMp4ToDrive={() => {
+              if (!activeEntry || !activeAssembledVideo) return;
+              void uploadShortVideoToDriveForEntry(
+                activeEntry.id,
+                activeAssembledVideo,
+                activeEntry.script,
+                activeEntry.articleTitle,
+                activeEntry.articleUrl,
+                true,
+              );
+            }}
+            onClearDriveMp4Error={() => {
+              if (!activeEntry) return;
+              setDriveMp4ErrorByEntry((prev) => ({ ...prev, [activeEntry.id]: null }));
             }}
               />
             </Suspense>

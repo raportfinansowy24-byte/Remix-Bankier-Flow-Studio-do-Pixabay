@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -63,10 +64,15 @@ import {
 import {
   generatePolishTtsForScript,
   inspectAssemblyJob,
+  listDiskShortsForPublisher,
+  readPublisherMeta,
   readRenderJobStatus,
   renderFinalShortVideo,
+  resolveExistingJobDir,
   resolveJobFilePath,
+  savePublisherMeta,
   writeRenderJobStatus,
+  type PublisherContextMeta,
   type RenderClipSpec,
 } from './server/videoAssembly.ts';
 import {
@@ -77,8 +83,10 @@ import {
 } from './server/manus.ts';
 import {
   getSupabaseStatus,
+  listCompletedShortsFromSupabase,
   persistPipelineRun,
   persistShortJob,
+  updateShortMetadataInSupabase,
 } from './server/supabase.ts';
 import type {
   CanonicalHookFormula,
@@ -827,6 +835,17 @@ async function bootstrap() {
         videoFormat?: VideoFormat | CanonicalVideoFormat;
         triggersUsed?: string[];
         offerDecisionSnapshot?: OfferDecisionSnapshot;
+        publisherContext?: {
+          title?: string;
+          scriptTitle?: string;
+          articleTitle?: string;
+          articleUrl?: string;
+          fullVoiceoverPl?: string;
+          socialMeta?: unknown;
+          pinnedComment?: string;
+          offerUrl?: string;
+          ctaMode?: string;
+        };
       };
 
       if (!body.jobId) {
@@ -850,6 +869,30 @@ async function bootstrap() {
         return;
       }
 
+      const pubCtx = body.publisherContext;
+      if (pubCtx) {
+        savePublisherMeta(
+          body.jobId,
+          {
+            ...(pubCtx.title ? { title: String(pubCtx.title).slice(0, 240) } : {}),
+            ...(pubCtx.scriptTitle ? { scriptTitle: String(pubCtx.scriptTitle).slice(0, 240) } : {}),
+            ...(pubCtx.articleTitle ? { articleTitle: String(pubCtx.articleTitle).slice(0, 240) } : {}),
+            ...(pubCtx.articleUrl ? { articleUrl: String(pubCtx.articleUrl).slice(0, 500) } : {}),
+            ...(pubCtx.fullVoiceoverPl ? { fullVoiceoverPl: String(pubCtx.fullVoiceoverPl).slice(0, 4000) } : {}),
+            ...(pubCtx.socialMeta ? { socialMeta: pubCtx.socialMeta } : {}),
+            ...(pubCtx.pinnedComment ? { pinnedComment: String(pubCtx.pinnedComment).slice(0, 1000) } : {}),
+            ...(pubCtx.offerUrl ? { offerUrl: String(pubCtx.offerUrl).slice(0, 500) } : {}),
+            ...(pubCtx.ctaMode ? { ctaMode: String(pubCtx.ctaMode).slice(0, 64) } : {}),
+          },
+          true,
+        );
+      }
+
+      const sharedShortMetadata: Record<string, unknown> = {
+        ...(body.offerDecisionSnapshot ? { offerDecisionSnapshot: body.offerDecisionSnapshot } : {}),
+        ...(pubCtx ? { publisherContext: pubCtx } : {}),
+      };
+
       writeRenderJobStatus(body.jobId, {
         status: 'queued',
         updatedAt: new Date().toISOString(),
@@ -857,7 +900,10 @@ async function bootstrap() {
       void persistShortJob({
         id: body.jobId,
         status: 'queued',
-        ...(body.offerDecisionSnapshot ? { shortMetadata: { offerDecisionSnapshot: body.offerDecisionSnapshot } } : {}),
+        title: pubCtx?.title || pubCtx?.scriptTitle,
+        articleTitle: pubCtx?.articleTitle,
+        articleUrl: pubCtx?.articleUrl,
+        ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
       })
         .catch((error) => console.warn('[Supabase] Nie zapisano kolejki renderowania:', error));
 
@@ -866,7 +912,14 @@ async function bootstrap() {
           status: 'running',
           updatedAt: new Date().toISOString(),
         });
-        void persistShortJob({ id: body.jobId!, status: 'processing' })
+        void persistShortJob({
+          id: body.jobId!,
+          status: 'processing',
+          title: pubCtx?.title || pubCtx?.scriptTitle,
+          articleTitle: pubCtx?.articleTitle,
+          articleUrl: pubCtx?.articleUrl,
+          ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
+        })
           .catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
         try {
           const result = await renderFinalShortVideo({
@@ -908,11 +961,14 @@ async function bootstrap() {
           void persistShortJob({
             id: body.jobId!,
             status: 'completed',
+            title: pubCtx?.title || pubCtx?.scriptTitle,
+            articleTitle: pubCtx?.articleTitle,
+            articleUrl: pubCtx?.articleUrl,
             outputUrl: resolvedOutputUrl,
             outputFilename: typeof assembledRecord.filename === 'string' ? assembledRecord.filename : undefined,
             durationSeconds: resolvedDurationSeconds,
             fileSizeBytes: typeof assembledRecord.fileSizeBytes === 'number' ? assembledRecord.fileSizeBytes : undefined,
-            ...(body.offerDecisionSnapshot ? { shortMetadata: { offerDecisionSnapshot: body.offerDecisionSnapshot } } : {}),
+            ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
           }).catch((error) => console.warn('[Supabase] Nie zapisano zakończenia renderowania:', error));
           return result;
         } catch (err) {
@@ -922,7 +978,14 @@ async function bootstrap() {
             error: msg,
             updatedAt: new Date().toISOString(),
           });
-          void persistShortJob({ id: body.jobId!, status: 'failed', error: msg })
+          void persistShortJob({
+            id: body.jobId!,
+            status: 'failed',
+            title: pubCtx?.title || pubCtx?.scriptTitle,
+            articleTitle: pubCtx?.articleTitle,
+            articleUrl: pubCtx?.articleUrl,
+            error: msg,
+          })
             .catch((error) => console.warn('[Supabase] Nie zapisano błędu renderowania:', error));
         }
       })();
@@ -973,6 +1036,362 @@ async function bootstrap() {
     }
     res.sendFile(filePath);
   });
+
+  app.post('/api/assembly/job/:jobId/drive-link', async (req, res) => {
+    const jobId = String(req.params.jobId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) {
+      res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji montażu (jobId).' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      driveFileId?: unknown;
+      driveWebViewLink?: unknown;
+      driveFolderUrl?: unknown;
+      driveMetadataFileId?: unknown;
+      driveSyncedAt?: unknown;
+    };
+
+    const driveFileId =
+      typeof body.driveFileId === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(body.driveFileId)
+        ? body.driveFileId
+        : undefined;
+    const isAllowedGoogleUrl = (value: unknown): value is string =>
+      typeof value === 'string' &&
+      value.length <= 500 &&
+      /^https:\/\/(?:drive|docs)\.google\.com\//i.test(value);
+
+    const driveWebViewLink = isAllowedGoogleUrl(body.driveWebViewLink)
+      ? body.driveWebViewLink
+      : undefined;
+    const driveFolderUrl = isAllowedGoogleUrl(body.driveFolderUrl)
+      ? body.driveFolderUrl
+      : undefined;
+    const driveMetadataFileId =
+      typeof body.driveMetadataFileId === 'string' &&
+      /^[a-zA-Z0-9_-]{8,128}$/.test(body.driveMetadataFileId)
+        ? body.driveMetadataFileId
+        : undefined;
+    const driveSyncedAt =
+      typeof body.driveSyncedAt === 'string' && body.driveSyncedAt.length <= 64
+        ? body.driveSyncedAt
+        : new Date().toISOString();
+
+    if (!driveFileId || !driveWebViewLink) {
+      res.status(400).json({ error: 'Wymagane prawidłowe pola driveFileId i driveWebViewLink.' });
+      return;
+    }
+
+    const patch: Partial<PublisherContextMeta> = {
+      driveFileId,
+      driveWebViewLink,
+      ...(driveFolderUrl ? { driveFolderUrl } : {}),
+      ...(driveMetadataFileId ? { driveMetadataFileId } : {}),
+      driveSyncedAt,
+    };
+
+    if (resolveExistingJobDir(jobId)) {
+      savePublisherMeta(jobId, patch, false);
+    }
+    await updateShortMetadataInSupabase(jobId, { drive: patch });
+    res.json({ ok: true, jobId });
+  });
+
+  const requirePublisherApiKey: express.RequestHandler = (req, res, next) => {
+    const configuredKey = (process.env.PUBLISHER_API_KEY || '').trim();
+    if (!configuredKey) {
+      res.status(503).json({
+        error:
+          'Brak konfiguracji PUBLISHER_API_KEY po stronie serwera. Ustaw zmienną PUBLISHER_API_KEY (AI Studio Secrets / Railway Variables).',
+      });
+      return;
+    }
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^\s*Bearer\s+(.+)\s*$/i);
+    const provided = match?.[1]?.trim() || '';
+    if (!provided) {
+      res.status(401).json({
+        error: 'Wymagany nagłówek Authorization: Bearer <PUBLISHER_API_KEY>.',
+      });
+      return;
+    }
+    const expectedHash = crypto.createHash('sha256').update(configuredKey).digest();
+    const providedHash = crypto.createHash('sha256').update(provided).digest();
+    if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
+      res.status(401).json({
+        error: 'Nieprawidłowy klucz Bearer PUBLISHER_API_KEY.',
+      });
+      return;
+    }
+    next();
+  };
+
+  const resolvePublicBaseUrl = (req: express.Request): string => {
+    const configuredUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(configuredUrl)) {
+      return configuredUrl;
+    }
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const proto = forwardedProto === 'https' ? 'https' : req.protocol || 'http';
+    const host = req.get('host') || `localhost:${PORT}`;
+    return `${proto}://${host}`;
+  };
+
+  app.get('/api/publisher/status', async (_req, res) => {
+    const diskShorts = listDiskShortsForPublisher();
+    const supaShorts = await listCompletedShortsFromSupabase(50);
+    const mergedIds = new Set<string>([
+      ...diskShorts.map((s) => s.jobId),
+      ...supaShorts.map((s) => s.id),
+    ]);
+    res.json({
+      ok: true,
+      apiKeyConfigured: Boolean((process.env.PUBLISHER_API_KEY || '').trim()),
+      activeDiskShortsCount: diskShorts.length,
+      readyShortsCount: mergedIds.size,
+      endpoints: {
+        list: '/api/publisher/shorts',
+        download: '/api/publisher/shorts/:jobId/download',
+        ack: '/api/publisher/shorts/:jobId/ack',
+      },
+    });
+  });
+
+  app.get('/api/publisher/shorts', requirePublisherApiKey, async (req, res) => {
+    const includePublished =
+      req.query.includePublished === '1' || req.query.includePublished === 'true';
+    const baseUrl = resolvePublicBaseUrl(req);
+    const diskShorts = listDiskShortsForPublisher();
+    const supaShorts = await listCompletedShortsFromSupabase(100);
+
+    type CombinedShort = {
+      jobId: string;
+      title: string | null;
+      articleTitle: string | null;
+      articleUrl: string | null;
+      filename: string | null;
+      availableOnDisk: boolean;
+      downloadUrl: string | null;
+      driveFileId: string | null;
+      driveUrl: string | null;
+      driveFolderUrl: string | null;
+      durationSec: number | null;
+      fileSizeBytes: number | null;
+      width: number;
+      height: number;
+      renderedAt: string | null;
+      published: {
+        publishedAt: string;
+        platform?: string;
+        publishedUrl?: string;
+        notes?: string;
+      } | null;
+      metadata: {
+        fullVoiceoverPl: string | null;
+        socialMeta: unknown;
+        pinnedComment: string | null;
+        offerUrl: string | null;
+        ctaMode: string | null;
+      };
+    };
+
+    const byId = new Map<string, CombinedShort>();
+
+    for (const row of supaShorts) {
+      const sm =
+        row.short_metadata && typeof row.short_metadata === 'object'
+          ? (row.short_metadata as Record<string, unknown>)
+          : {};
+      const pubCtx =
+        sm.publisherContext && typeof sm.publisherContext === 'object'
+          ? (sm.publisherContext as Record<string, unknown>)
+          : {};
+      const driveMeta =
+        sm.drive && typeof sm.drive === 'object'
+          ? (sm.drive as Record<string, unknown>)
+          : {};
+      const pubAck =
+        sm.published && typeof sm.published === 'object'
+          ? (sm.published as {
+              publishedAt?: unknown;
+              platform?: unknown;
+              publishedUrl?: unknown;
+              notes?: unknown;
+            })
+          : null;
+
+      byId.set(row.id, {
+        jobId: row.id,
+        title:
+          (typeof row.title === 'string' && row.title) ||
+          (typeof pubCtx.title === 'string' && pubCtx.title) ||
+          (typeof pubCtx.scriptTitle === 'string' && pubCtx.scriptTitle) ||
+          null,
+        articleTitle:
+          (typeof row.article_title === 'string' && row.article_title) ||
+          (typeof pubCtx.articleTitle === 'string' && pubCtx.articleTitle) ||
+          null,
+        articleUrl:
+          (typeof row.article_url === 'string' && row.article_url) ||
+          (typeof pubCtx.articleUrl === 'string' && pubCtx.articleUrl) ||
+          null,
+        filename: typeof row.output_filename === 'string' ? row.output_filename : null,
+        availableOnDisk: false,
+        downloadUrl: null,
+        driveFileId: typeof driveMeta.driveFileId === 'string' ? driveMeta.driveFileId : null,
+        driveUrl:
+          typeof driveMeta.driveWebViewLink === 'string'
+            ? driveMeta.driveWebViewLink
+            : null,
+        driveFolderUrl:
+          typeof driveMeta.driveFolderUrl === 'string' ? driveMeta.driveFolderUrl : null,
+        durationSec:
+          typeof row.duration_seconds === 'number' ? row.duration_seconds : null,
+        fileSizeBytes:
+          typeof row.file_size_bytes === 'number' ? row.file_size_bytes : null,
+        width: 1080,
+        height: 1920,
+        renderedAt: row.updated_at || row.created_at || null,
+        published:
+          pubAck && typeof pubAck.publishedAt === 'string'
+            ? {
+                publishedAt: pubAck.publishedAt,
+                ...(typeof pubAck.platform === 'string' ? { platform: pubAck.platform } : {}),
+                ...(typeof pubAck.publishedUrl === 'string'
+                  ? { publishedUrl: pubAck.publishedUrl }
+                  : {}),
+                ...(typeof pubAck.notes === 'string' ? { notes: pubAck.notes } : {}),
+              }
+            : null,
+        metadata: {
+          fullVoiceoverPl:
+            typeof pubCtx.fullVoiceoverPl === 'string' ? pubCtx.fullVoiceoverPl : null,
+          socialMeta: pubCtx.socialMeta ?? null,
+          pinnedComment:
+            typeof pubCtx.pinnedComment === 'string' ? pubCtx.pinnedComment : null,
+          offerUrl: typeof pubCtx.offerUrl === 'string' ? pubCtx.offerUrl : null,
+          ctaMode: typeof pubCtx.ctaMode === 'string' ? pubCtx.ctaMode : null,
+        },
+      });
+    }
+
+    for (const disk of diskShorts) {
+      const prev = byId.get(disk.jobId);
+      const m = disk.meta;
+      byId.set(disk.jobId, {
+        jobId: disk.jobId,
+        title: m?.title || m?.scriptTitle || prev?.title || null,
+        articleTitle: m?.articleTitle || prev?.articleTitle || null,
+        articleUrl: m?.articleUrl || prev?.articleUrl || null,
+        filename: disk.filename,
+        availableOnDisk: true,
+        downloadUrl: `${baseUrl}${disk.downloadPath}`,
+        driveFileId: m?.driveFileId || prev?.driveFileId || null,
+        driveUrl: m?.driveWebViewLink || prev?.driveUrl || null,
+        driveFolderUrl: m?.driveFolderUrl || prev?.driveFolderUrl || null,
+        durationSec: disk.durationSec || prev?.durationSec || null,
+        fileSizeBytes: disk.fileSizeBytes || prev?.fileSizeBytes || null,
+        width: disk.width || 1080,
+        height: disk.height || 1920,
+        renderedAt: disk.renderedAt || prev?.renderedAt || null,
+        published: m?.published || prev?.published || null,
+        metadata: {
+          fullVoiceoverPl:
+            m?.fullVoiceoverPl || prev?.metadata.fullVoiceoverPl || null,
+          socialMeta: m?.socialMeta ?? prev?.metadata.socialMeta ?? null,
+          pinnedComment: m?.pinnedComment || prev?.metadata.pinnedComment || null,
+          offerUrl: m?.offerUrl || prev?.metadata.offerUrl || null,
+          ctaMode: m?.ctaMode || prev?.metadata.ctaMode || null,
+        },
+      });
+    }
+
+    const allShorts = Array.from(byId.values()).sort((a, b) =>
+      String(b.renderedAt || '').localeCompare(String(a.renderedAt || '')),
+    );
+    const filtered = includePublished
+      ? allShorts
+      : allShorts.filter((item) => !item.published?.publishedAt);
+
+    res.json({
+      ok: true,
+      count: filtered.length,
+      includePublished,
+      shorts: filtered,
+    });
+  });
+
+  app.get(
+    '/api/publisher/shorts/:jobId/download',
+    requirePublisherApiKey,
+    async (req, res) => {
+      const jobId = String(req.params.jobId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) {
+        res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji (jobId).' });
+        return;
+      }
+
+      const inspection = await inspectAssemblyJob(jobId);
+      const filename = inspection.assembledVideo?.filename;
+      const filePath = filename ? resolveJobFilePath(jobId, filename) : null;
+
+      if (!filePath || !filename) {
+        const pubMeta = readPublisherMeta(jobId);
+        res.status(404).json({
+          error:
+            'Plik MP4 dla tego jobId nie jest dostępny na dysku serwera (mógł wygasnąć).',
+          ...(pubMeta?.driveWebViewLink ? { driveUrl: pubMeta.driveWebViewLink } : {}),
+        });
+        return;
+      }
+
+      res.download(filePath, path.basename(filename));
+    },
+  );
+
+  app.post(
+    '/api/publisher/shorts/:jobId/ack',
+    requirePublisherApiKey,
+    async (req, res) => {
+      const jobId = String(req.params.jobId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) {
+        res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji (jobId).' });
+        return;
+      }
+      const body = (req.body ?? {}) as {
+        platform?: unknown;
+        publishedUrl?: unknown;
+        notes?: unknown;
+      };
+
+      const platform =
+        typeof body.platform === 'string' && body.platform.trim()
+          ? body.platform.trim().slice(0, 64)
+          : undefined;
+      const publishedUrl =
+        typeof body.publishedUrl === 'string' &&
+        body.publishedUrl.trim().length <= 500 &&
+        /^https?:\/\//i.test(body.publishedUrl.trim())
+          ? body.publishedUrl.trim()
+          : undefined;
+      const notes =
+        typeof body.notes === 'string' && body.notes.trim()
+          ? body.notes.trim().slice(0, 500)
+          : undefined;
+
+      const published = {
+        publishedAt: new Date().toISOString(),
+        ...(platform ? { platform } : {}),
+        ...(publishedUrl ? { publishedUrl } : {}),
+        ...(notes ? { notes } : {}),
+      };
+
+      if (resolveExistingJobDir(jobId)) {
+        savePublisherMeta(jobId, { published }, false);
+      }
+      await updateShortMetadataInSupabase(jobId, { published });
+      res.json({ ok: true, jobId, published });
+    },
+  );
 
   app.post('/api/notebooklm/export', async (req, res) => {
     const body = (req.body ?? {}) as {
