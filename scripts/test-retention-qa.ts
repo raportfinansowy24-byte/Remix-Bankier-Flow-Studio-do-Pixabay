@@ -52,6 +52,21 @@ assert.equal(
   `Odmieniony, konkretny hook powinien przejść QA: ${inflectedConcreteHook.errors.join('; ')}`,
 );
 
+const consequenceAndStakeHook = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Warunek obniży Twój zysk?', onScreenText: 'Warunek obniży Twój zysk?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Promocyjna stawka dotyczy tylko części środków.', onScreenText: 'Stawka tylko dla części środków' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Porównaj lokaty na raport-finansowy24.pl.', onScreenText: 'Porównaj lokaty — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(
+  consequenceAndStakeHook.passed,
+  true,
+  `Hook ze skutkiem i finansową stawką powinien przejść QA: ${consequenceAndStakeHook.errors.join('; ')}`,
+);
+
 const noForcedTriggers = evaluateRetentionQa({
   ...base,
   triggersUsed: [],
@@ -67,6 +82,17 @@ assert.equal(
   `Skrypt nie powinien wymuszać triggerów, gdy żaden nie pasuje: ${noForcedTriggers.errors.join('; ')}`,
 );
 assert.equal(noForcedTriggers.triggersCount, 0);
+
+const conditionOnlyHook = evaluateRetentionQa({
+  ...base,
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Warunki lokaty?', onScreenText: 'Warunki lokaty?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Promocja ma dodatkowe ograniczenia.', onScreenText: 'Dodatkowe ograniczenia' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Porównaj aktualne lokaty na raport-finansowy24.pl.', onScreenText: 'Ranking lokat — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(conditionOnlyHook.passed, false, 'Samo ogólne „warunki lokaty” nie stanowi konkretnej stawki');
+assert.ok(conditionOnlyHook.errors.some((error) => error.includes('sprawdzalną stawkę')));
 
 const genericHook = evaluateRetentionQa({
   ...base,
@@ -101,4 +127,4 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 7/7 passed');
+console.log('retention QA tests: 9/9 passed');

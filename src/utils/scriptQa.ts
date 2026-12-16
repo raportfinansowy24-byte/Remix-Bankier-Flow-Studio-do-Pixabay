@@ -443,22 +443,24 @@ export function evaluateRetentionQa(params: {
 function hasConcreteHookSignal(raw: string): boolean {
   if (hasConcreteNumericToken(raw)) return true;
   const tokens = String(raw || '').toLocaleLowerCase('pl-PL').match(/\p{L}+/gu) || [];
-  const concreteStems = [
-    'kara',
-    'strac',
-    'zysk',
-    'podwyż',
-    'spad',
-    'rośn',
-    'rosn',
-    'malej',
-    'koszt',
-    'obniż',
-    'warun',
-    'utrat',
-    'znik',
+  const consequenceStems = [
+    'strac', 'utrac', 'znik', 'zyska', 'zje', 'pochłon', 'pochlon', 'uderz',
+    'obciąż', 'obciaz', 'podwyż', 'spad', 'rośn', 'rosn', 'malej', 'obniż',
+    'zwiększ', 'zwieksz', 'zmniejsz', 'wzroś', 'wzros', 'zapłac', 'zaplac',
   ];
-  return tokens.some((token) => concreteStems.some((stem) => token.startsWith(stem)));
+  const financialStakeStems = [
+    'budżet', 'budzet', 'zysk', 'rata', 'opłat', 'oplat', 'portfel', 'wypłat',
+    'wyplat', 'oszczęd', 'oszczed', 'dochód', 'dochod', 'kwot', 'odset',
+    'pieniądz', 'pieniadz', 'kapitał', 'kapital', 'saldo', 'podatek', 'kredyt',
+    'lokat', 'konto', 'cena', 'koszt', 'inflac',
+  ];
+  const hasConsequence = tokens.some((token) =>
+    consequenceStems.some((stem) => token.startsWith(stem)),
+  );
+  const hasFinancialStake = tokens.some((token) =>
+    financialStakeStems.some((stem) => token.startsWith(stem)),
+  );
+  return hasConsequence && hasFinancialStake;
 }
 
 function normalizeCaptionText(raw: string): string {
