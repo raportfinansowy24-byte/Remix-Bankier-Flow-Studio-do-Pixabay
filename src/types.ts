@@ -384,6 +384,7 @@ export interface RetentionQaReport {
   ctaMode?: CtaDecisionMode;
   hookWordCount: number;
   hookHasNumericToken: boolean;
+  hookHasConcreteSignal: boolean;
   hookFormula: CanonicalHookFormula | null;
   videoFormat: CanonicalVideoFormat | null;
   triggersCount: number;

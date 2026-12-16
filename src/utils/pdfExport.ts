@@ -335,7 +335,7 @@ export async function buildScriptPdfBlob(params: {
   // 3. Strategy Compliance Note
   const complianceText =
     `Ocena zgodności ze strategią: ${script.hookAnalysis.viralComplianceNote} ` +
-    `[Hook: ${script.hookAnalysis.wordCount} słów · konkretna liczba: ${
+    `[Hook: ${script.hookAnalysis.wordCount} słów · liczba (opcjonalna): ${
       script.hookAnalysis.hasConcreteNumber ? 'Tak' : 'Nie'
     }]`;
   const complianceLines = splitLines(complianceText, contentW - 18, 8.6, 'normal');

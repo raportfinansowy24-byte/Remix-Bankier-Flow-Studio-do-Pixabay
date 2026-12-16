@@ -1161,8 +1161,8 @@ function strengthenGeneratedHookText(raw: string, maxChars = 180): string {
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem retencji wideo dla raport-finansowy24.pl.
 Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4–8 krótkich scenach, domyślnie 8 dynamicznych ujęć pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
 
-METRYKI DOCELOWE RETENCJI:
-- Retencja po 3 s >= 60%, średni czas oglądania bliski 100%, 5+ komentarzy / 1000 wyświetleń oraz wysokointencyjne kliknięcia w raport-finansowy24.pl.
+POMIAR RETENCJI (HIPOTEZY, NIE GWARANCJE):
+- Projektuj materiały tak, by jasno i szybko dostarczały obiecaną wartość. Retencję po 3 s, obejrzenia, ponowne odtworzenia, udostępnienia, zapisy, komentarze i kliknięcia traktuj jako wyniki do pomiaru na własnym kanale — nie jako gwarantowane progi ani obietnice algorytmu.
 
 BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
 1. RUCH WYŁĄCZNIE NA raport-finansowy24.pl: Każde działanie, scenariusz, opis, CTA, przypięty komentarz, karta, wpis na bloga i materiał kieruje ruch wyłącznie na raport-finansowy24.pl (bez żadnych innych domen ani subdomen w treściach dla widzów).
@@ -1181,11 +1181,14 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
      * "warning" (Mistake Warning — ostrzeżenie przed konkretnym kosztem/błędem),
      * "ranking" (List Tease / Ranking — zapowiedź rankingu lub listy konkretnych liczb).
    - Limit długości hooka: **max 10–14 słów** (do 2 sekund lektora i błyskawicznego odczytu bez dźwięku).
-   - OBOWIĄZKOWA konkretna liczba, procent lub kwota w Scenie 1 pochodząca z artykułu źródłowego!
+   - Otwórz konkretną stawką dla widza: użyj zweryfikowanej liczby, jeśli naturalnie wzmacnia hook, albo jasno nazwanej konsekwencji, błędu lub konfliktu. Nie wciskaj liczby na siłę.
    - ZAKAZ REDUNDANCJI W OTWARCIU: Nigdy nie powtarzaj tej samej informacji w dwóch sąsiednich zdaniach otwierających (np. ZAKAZ pisania „całkowicie bez podatku” i zaraz potem „wtedy podatek wyniesie zero procent”). Drugie zdanie musi otwierać lukę ciekawości albo pokazywać haczyk!
 2. ŚRODEK (SCENY ROZWIJAJĄCE):
    - Scenariusz musi realizować dokładnie jeden z 5 formatów (jawnie otagowany w "videoFormat"): "edukacja_rozrywka" | "ostrzezenie_przed_bledem" | "ranking_porownanie" | "przed_po" | "obalanie_mitu".
-   - Wymuś miksowanie MINIMUM 3 z 6 wyzwalaczy psychologicznych ("hookAnalysis.triggersUsed"): FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja.
+   - Wybierz maksymalnie 3 adekwatne wyzwalacze psychologiczne ("hookAnalysis.triggersUsed"): FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja. Zwróć pustą listę, jeśli żaden nie pasuje naturalnie. Nie upychaj ich; bez presji, sztucznego strachu i nieuzasadnionego social proof.
+   - JEDNA OŚ NARRACYJNA: ustal jedno pytanie lub obietnicę hooka. Każda następna scena dodaje przyczynę, dowód, konsekwencję albo odpowiedź na to samo pytanie. Odrzuć poboczne liczby i fakty, które nie pomagają go rozwiązać.
+   - PROGRESJA I MIKRO-PAYOFFY: każda scena wnosi nową informację lub widoczny dowód; nie parafrazuj poprzedniej. Buduj zrozumiałą sekwencję hook → rozwinięcie → dowód/zwrot → payoff. Zmiana kadru, napisu lub grafiki ma podkreślać nową treść; nie narzucaj sztywnego rytmu cięć.
+   - DOMKNIJ OBIETNICĘ PRZED CTA: odpowiedź, obliczenie albo praktyczny wniosek ma być zrozumiały przed prośbą o kliknięcie. Nie ukrywaj payoffu tylko po to, by wymusić obejrzenie do końca.
    - ZAKAZ GOŁYCH LICZB I SUCHYCH FAKTÓW: Każda liczba w treści i napisach (opłata, limit, oprocentowanie, wiek) MUSI mieć JAWNĄ JEDNOSTKĘ (%, zł, PLN, lat, mies.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk), np. „opłata 1,8% rocznie — ten koszt zjada część zysku” zamiast suchego „opłata wynosi 1,8”.
    - Buduj napięcie pod komentarze (pokaż realny haczyk, np. warunek hossy albo limitu, jako dylemat widza).
 3. PRZEJŚCIE DO CTA (OSTATNIA SCENA "payoff_cta"):
@@ -1336,8 +1339,8 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Formuła hooka ("hookFormula"): ${req.hookFormula === 'auto' ? 'Wybierz jedną z: contrarian | warning | ranking' : normalizeCanonicalHookFormula(req.hookFormula) || 'warning'} (jawnie w polu "hookFormula" jako contrarian | warning | ranking!)
 - Format wideo ("videoFormat"): ${req.videoFormat === 'auto' ? 'Wybierz jeden z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
-  * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s), OBOWIĄZKOWA konkretna liczba/%/kwota z newsa (z jednostką!), ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
-  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat"), mieszają minimum 3 z 6 wyzwalaczy psychologicznych (FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja). KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
+  * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s); użyj liczby z newsa, jeśli jest naturalna, w przeciwnym razie konkretnej konsekwencji lub stawki dla widza. Hook ma tworzyć uczciwe pytanie, na które film odpowie. ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat") wokół tej samej obietnicy. Użyj maksymalnie 3 adekwatnych wyzwalaczy psychologicznych, jeśli pasują naturalnie; nie dopisuj metadanych o wyzwalaczach, których treść faktycznie nie realizuje. Każda scena wnosi nowy krok, dowód lub mikro-payoff, a nie niezwiązany fakt. KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
   * Dowód i wiarygodność: ${evidenceDirective}
   * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba ${isNeutralCta ? 'poznania pełnego kontekstu' : 'sprawdzenia wyliczeń lub rankingu'}.
   * Ostatnia scena ("role": "payoff_cta"): ZAKAZ formułek typu „dobrze sprawdź” — ${
@@ -1354,7 +1357,7 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
   * Cały kontekst osadzaj w realiach polskich (PLN, NBP, ZUS, KNF, MF, polskie banki), bez dolarów czy amerykańskich odniesień, chyba że news wprost dotyczy USA/USD.
 - Tryb decyzji CTA (ZAMROŻONY SNAPSHOT): ${snapshot.ctaMode} (integracja: ${req.offerMode})
 - Warianty hooka i CTA:
-  * Wygeneruj dokładnie 3 warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy, z konkretną liczbą i jednostką z newsa; pamiętaj o zapisie słownym w "voiceoverOpening").
+  * Wygeneruj dokładnie 3 różniące się kątem warianty w "hookAnalysis.hookAlternatives" (≤14 słów każdy; liczba z jednostką, jeśli naturalna, w przeciwnym razie konkretna stawka/konsekwencja; pamiętaj o zapisie słownym w "voiceoverOpening"). Każdy ma być zgodny z faktami, a nie tylko bardziej sensacyjny.
   * Wygeneruj dokładnie 3 warianty w "ctaAlternatives" dla ostatniej sceny zgodne z trybem ${snapshot.ctaMode}${isNeutralCta ? ' (neutralne domknięcia informacyjne bez linków afiliacyjnych)' : ` (prowadzące na raport-finansowy24.pl dla: ${snapshot.displayLabel})`} z zapisem słownym w "ctaVoiceoverPl".
 
 === 12 PUNKTÓW AUTOMATYZACJI (WYMAGANE POLA "socialMeta" ORAZ "automationPack" — ZWIĘŹLE!) ===
@@ -2237,18 +2240,18 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     normalizeCanonicalVideoFormat(req.videoFormat) ??
     'edukacja_rozrywka';
 
-  let normalizedTriggers = Array.isArray(parsed.hookAnalysis?.triggersUsed)
-    ? parsed.hookAnalysis.triggersUsed.map((t) => String(t || '').trim()).filter(Boolean)
+  const seenTriggers = new Set<string>();
+  const normalizedTriggers = Array.isArray(parsed.hookAnalysis?.triggersUsed)
+    ? parsed.hookAnalysis.triggersUsed
+        .map((t) => String(t || '').trim())
+        .filter((trigger) => {
+          const key = trigger.toLocaleLowerCase('pl-PL');
+          if (!key || seenTriggers.has(key)) return false;
+          seenTriggers.add(key);
+          return true;
+        })
+        .slice(0, 3)
     : [];
-  if (normalizedTriggers.length < 3) {
-    const fallbackTriggers = ['luka ciekawości', 'interes własny', 'konkretna wartość do działania'];
-    for (const trig of fallbackTriggers) {
-      if (normalizedTriggers.length >= 3) break;
-      if (!normalizedTriggers.some((x) => x.toLowerCase() === trig.toLowerCase())) {
-        normalizedTriggers.push(trig);
-      }
-    }
-  }
 
   const evaluateFullScriptQa = (clipsToCheck: typeof finalClips) => {
     const rQa = evaluateRetentionQa({
@@ -2312,7 +2315,8 @@ WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 
 ZASADY NAPRAWY:
-- Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}), OBOWIĄZKOWO konkretna liczba z jednostką (%, zł, PLN) z faktów newsa. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera haczyk lub lukę ciekawości).
+- Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką, gdy naturalnie wzmacnia hook, albo konkretnej, opartej na faktach stawki/konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera lukę ciekawości).
+- Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. Usuń poboczne liczby/fakty, zamiast wciskać je dla tempa; odpowiedź/payoff ma paść przed prośbą CTA.
 - Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
 - ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
 - Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników i ZERO CTA / nazwy raport-finansowy24.pl przed ostatnią sceną!

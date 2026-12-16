@@ -63,8 +63,8 @@ import { GoogleSignInButton } from './GoogleSignInButton.tsx';
 import {
   countSpokenWords,
   estimatePolishSpeechSec,
-  evaluateRetentionQa,
   findDuplicateVoiceoverSentences,
+  getLiveRetentionQaReport,
   getSceneWordLimits,
   RETENTION_QA_HARD_MAX_WORDS,
   RETENTION_QA_MAX_HOOK_WORDS,
@@ -282,16 +282,16 @@ export function ScriptWorkbench({
 
   const liveRetentionQa = useMemo(() => {
     if (!script) return null;
-    return (
-      script.retentionQa ??
-      evaluateRetentionQa({
+    return getLiveRetentionQaReport(
+      script.retentionQa,
+      {
         clips: script.clips,
         hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
         videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
         triggersUsed: script.hookAnalysis?.triggersUsed,
         requireStrategyTags: true,
         ctaMode: effectiveCtaMode,
-      })
+      },
     );
   }, [script, effectiveCtaMode]);
 
@@ -808,7 +808,7 @@ export function ScriptWorkbench({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Zasady strategii: hook ≤14 słów bez dźwięku · konkretna liczba · brak reklamy w scenach 1–N-1 · CTA raport-finansowy24.pl
+            Zasady strategii: hook ≤14 słów i konkretna stawka · jedna oś historii · payoff przed CTA · bez reklamy w scenach 1–N-1
           </p>
           <button
             type="button"
@@ -1783,7 +1783,7 @@ export function ScriptWorkbench({
                         </span>
                       </div>
                       <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        Hook: {qa.hookFormula ?? 'brak'} · Format: {qa.videoFormat ?? 'brak'} · Wyzwalacze: {qa.triggersCount}/3+
+                        Hook: {qa.hookFormula ?? 'brak'} · Format: {qa.videoFormat ?? 'brak'} · Wyzwalacze: {qa.triggersCount}/3 maks.
                       </div>
                     </div>
 
@@ -1794,12 +1794,12 @@ export function ScriptWorkbench({
                         </div>
                         <div
                           className={`text-xs font-mono font-semibold ${
-                            qa.hookWordCount <= RETENTION_QA_MAX_HOOK_WORDS && qa.hookHasNumericToken
+                            qa.hookWordCount <= RETENTION_QA_MAX_HOOK_WORDS && qa.hookHasConcreteSignal
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-red-700 dark:text-red-400'
                           }`}
                         >
-                          {qa.hookWordCount}/{RETENTION_QA_MAX_HOOK_WORDS} sł. · {qa.hookHasNumericToken ? 'Liczba OK' : 'Brak liczby'}
+                          {qa.hookWordCount}/{RETENTION_QA_MAX_HOOK_WORDS} sł. · {qa.hookHasNumericToken ? 'Liczba OK' : qa.hookHasConcreteSignal ? 'Stawka OK' : 'Brak konkretu'}
                         </div>
                       </div>
 
@@ -1975,7 +1975,7 @@ export function ScriptWorkbench({
                   const sceneBareNumbers =
                     qa?.bareNumbers.filter((b) => b.clipIndex === clip.index) ?? [];
                   const sceneHookMissingNumber =
-                    clip.index === 1 && qa !== null && !qa.hookHasNumericToken;
+                    clip.index === 1 && qa !== null && !qa.hookHasConcreteSignal;
                   const sceneOpeningRedundancy =
                     clip.index <= 2 && qa !== null && qa.hasOpeningRedundancy;
                   const sceneCtaBlocked =
@@ -2229,7 +2229,7 @@ export function ScriptWorkbench({
                       )}
                       {sceneHookMissingNumber && (
                         <p className="text-[11px] text-red-700 dark:text-red-400 mt-1">
-                          Hook w Scenie 1 musi zawierać konkretną liczbę, kwotę lub procent (%) z artykułu.
+                          Hook w Scenie 1 musi zawierać liczbę albo sprawdzalną stawkę lub konsekwencję dla widza.
                         </p>
                       )}
                       {sceneOpeningRedundancy && (

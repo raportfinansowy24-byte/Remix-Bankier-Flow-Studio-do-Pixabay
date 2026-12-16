@@ -322,6 +322,9 @@ export function evaluateRetentionQa(params: {
   const hookHasNumericToken = firstClip
     ? hasConcreteNumericToken(`${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`)
     : false;
+  const hookHasConcreteSignal = firstClip
+    ? hasConcreteHookSignal(`${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`)
+    : false;
 
   if (!firstClip) {
     errors.push('Brak sceny 1 (hooka) w skrypcie.');
@@ -331,9 +334,9 @@ export function evaluateRetentionQa(params: {
         `Hook w Scenie 1 ma ${hookWordCount} słów (twardy limit to ${RETENTION_QA_MAX_HOOK_WORDS} słów dla 0–2s).`,
       );
     }
-    if (!hookHasNumericToken) {
+    if (!hookHasConcreteSignal) {
       errors.push(
-        'Hook w Scenie 1 nie zawiera konkretnej liczby, kwoty ani procentu (%) z artykułu.',
+        'Hook w Scenie 1 musi zawierać konkretną liczbę albo sprawdzalną stawkę lub konsekwencję dla widza.',
       );
     }
   }
@@ -350,9 +353,6 @@ export function evaluateRetentionQa(params: {
     }
     if (!videoFormat) {
       errors.push('Brak poprawnego tagu videoFormat (jeden z 5 dozwolonych formatów).');
-    }
-    if (triggersCount < 3) {
-      errors.push(`Skrypt musi używać minimum 3 z 6 wyzwalaczy psychologicznych (obecnie: ${triggersCount}).`);
     }
   }
 
@@ -423,6 +423,7 @@ export function evaluateRetentionQa(params: {
     ...(params.ctaMode ? { ctaMode: params.ctaMode } : {}),
     hookWordCount,
     hookHasNumericToken,
+    hookHasConcreteSignal,
     hookFormula,
     videoFormat,
     triggersCount,
@@ -439,11 +440,38 @@ export function evaluateRetentionQa(params: {
   };
 }
 
+export function getLiveRetentionQaReport(
+  stored: Partial<RetentionQaReport> | null | undefined,
+  params: Parameters<typeof evaluateRetentionQa>[0],
+): RetentionQaReport {
+  if (stored && typeof stored.hookHasConcreteSignal === 'boolean') {
+    return stored as RetentionQaReport;
+  }
+  return evaluateRetentionQa(params);
+}
+
 function hasConcreteHookSignal(raw: string): boolean {
-  return (
-    hasConcreteNumericToken(raw) ||
-    /\b(kara|stracisz|zyskasz|podwyż|spad|rośnie|maleje|koszt)\b/i.test(raw)
+  if (hasConcreteNumericToken(raw)) return true;
+  const tokens = String(raw || '').toLocaleLowerCase('pl-PL').match(/\p{L}+/gu) || [];
+  const consequenceStems = [
+    'strac', 'strat', 'utrac', 'utrat', 'znik', 'zyska', 'zje', 'pochłon', 'pochlon', 'uderz',
+    'obciąż', 'obciaz', 'podwyż', 'spad', 'rośn', 'rosn', 'malej', 'obniż',
+    'zwiększ', 'zwieksz', 'zmniejsz', 'wzroś', 'wzros', 'zapłac', 'zaplac',
+  ];
+  const penaltyForms = new Set(['kara', 'karę', 'kary', 'kar', 'karą', 'karze', 'karach', 'karami']);
+  const financialStakeStems = [
+    'budżet', 'budzet', 'zysk', 'rata', 'opłat', 'oplat', 'portfel', 'wypłat',
+    'wyplat', 'oszczęd', 'oszczed', 'dochód', 'dochod', 'kwot', 'odset',
+    'pieniądz', 'pieniadz', 'kapitał', 'kapital', 'saldo', 'podatek', 'podatkow',
+    'ulg', 'odlicz', 'kredyt', 'lokat', 'konto', 'cena', 'koszt', 'inflac',
+  ];
+  const hasConsequence = tokens.some((token) =>
+    penaltyForms.has(token) || consequenceStems.some((stem) => token.startsWith(stem)),
   );
+  const hasFinancialStake = tokens.some((token) =>
+    financialStakeStems.some((stem) => token.startsWith(stem)),
+  );
+  return hasConsequence && hasFinancialStake;
 }
 
 function normalizeCaptionText(raw: string): string {
@@ -587,13 +615,8 @@ export function evaluatePreRenderQa(params: {
   });
 
   const firstClip = params.clips[0];
-  if (firstClip && !retentionQa.hookHasNumericToken) {
-    const hookText = `${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`;
-    if (!hasConcreteHookSignal(hookText)) {
-      errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
-    } else {
-      errors.push('Hook Sceny 1 musi zawierać konkretną liczbę, kwotę lub procent (%).');
-    }
+  if (firstClip && !retentionQa.hookHasConcreteSignal) {
+    errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
   }
   if (firstClip && retentionQa.hookWordCount > RETENTION_QA_MAX_HOOK_WORDS) {
     errors.push(

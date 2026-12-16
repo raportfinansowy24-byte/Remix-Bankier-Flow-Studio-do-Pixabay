@@ -25,7 +25,7 @@ import {
 } from '../types.ts';
 import { downloadFileViaBlob } from '../utils/blobDownload.ts';
 import { DEFAULT_CAPTION_STYLE, getCaptionColors } from '../utils/captionStyle.ts';
-import { evaluateRetentionQa } from '../utils/scriptQa.ts';
+import { getLiveRetentionQaReport } from '../utils/scriptQa.ts';
 
 interface MobileFlowPreviewProps {
   script: GeneratedScript | null;
@@ -116,16 +116,16 @@ export function MobileFlowPreview({
 
   const liveRetentionQa = useMemo(() => {
     if (!script) return null;
-    return (
-      script.retentionQa ??
-      evaluateRetentionQa({
+    return getLiveRetentionQaReport(
+      script.retentionQa,
+      {
         clips: script.clips,
         hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
         videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
         triggersUsed: script.hookAnalysis?.triggersUsed,
         requireStrategyTags: true,
         ctaMode: effectiveCtaMode,
-      })
+      },
     );
   }, [script, effectiveCtaMode]);
 
@@ -721,7 +721,9 @@ export function MobileFlowPreview({
                   <span aria-hidden="true"> · </span>
                   {(liveRetentionQa?.hookHasNumericToken ?? script.hookAnalysis.hasConcreteNumber)
                     ? 'Zawiera liczbę'
-                    : 'Dodaj liczbę w hooku'}
+                    : liveRetentionQa?.hookHasConcreteSignal
+                      ? 'Konkretna stawka OK'
+                      : 'Dodaj konkretną stawkę'}
                 </div>
                 {liveRetentionQa && (
                   <div className="flex items-center gap-1.5 text-[11px] font-mono">
