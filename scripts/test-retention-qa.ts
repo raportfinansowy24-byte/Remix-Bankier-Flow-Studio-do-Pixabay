@@ -93,6 +93,21 @@ assert.equal(
   `Rzeczownikowa forma utraty powinna przejść QA: ${nounFormLossHook.errors.join('; ')}`,
 );
 
+const taxReliefHook = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Stracisz ulgę podatkową?', onScreenText: 'Stracisz ulgę podatkową?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Nie każdy wydatek spełnia warunki odliczenia.', onScreenText: 'Liczą się warunki odliczenia' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Sprawdź zasady i policz wynik na raport-finansowy24.pl.', onScreenText: 'Sprawdź zasady i wynik — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(
+  taxReliefHook.passed,
+  true,
+  `Hook o uldze podatkowej powinien przejść QA: ${taxReliefHook.errors.join('; ')}`,
+);
+
 const noForcedTriggers = evaluateRetentionQa({
   ...base,
   triggersUsed: [],
@@ -153,4 +168,4 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 11/11 passed');
+console.log('retention QA tests: 12/12 passed');

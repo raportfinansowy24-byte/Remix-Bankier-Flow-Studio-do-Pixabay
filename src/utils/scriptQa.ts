@@ -452,8 +452,8 @@ function hasConcreteHookSignal(raw: string): boolean {
   const financialStakeStems = [
     'budżet', 'budzet', 'zysk', 'rata', 'opłat', 'oplat', 'portfel', 'wypłat',
     'wyplat', 'oszczęd', 'oszczed', 'dochód', 'dochod', 'kwot', 'odset',
-    'pieniądz', 'pieniadz', 'kapitał', 'kapital', 'saldo', 'podatek', 'kredyt',
-    'lokat', 'konto', 'cena', 'koszt', 'inflac',
+    'pieniądz', 'pieniadz', 'kapitał', 'kapital', 'saldo', 'podatek', 'podatkow',
+    'ulg', 'odlicz', 'kredyt', 'lokat', 'konto', 'cena', 'koszt', 'inflac',
   ];
   const hasConsequence = tokens.some((token) =>
     penaltyForms.has(token) || consequenceStems.some((stem) => token.startsWith(stem)),
