@@ -37,6 +37,37 @@ assert.equal(
 assert.equal(concreteNonNumericHook.hookHasNumericToken, false);
 assert.equal(concreteNonNumericHook.hookHasConcreteSignal, true);
 
+const inflectedConcreteHook = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Podwyżka uderzy w budżet?', onScreenText: 'Podwyżka uderzy w budżet?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Zmiana podnosi miesięczny koszt.', onScreenText: 'Wyższy koszt miesięczny' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz zmianę w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(
+  inflectedConcreteHook.passed,
+  true,
+  `Odmieniony, konkretny hook powinien przejść QA: ${inflectedConcreteHook.errors.join('; ')}`,
+);
+
+const noForcedTriggers = evaluateRetentionQa({
+  ...base,
+  triggersUsed: [],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Sześć procent na lokacie — jaki haczyk?', onScreenText: '6% na lokacie — haczyk?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Promocja ma dodatkowe warunki.', onScreenText: 'Liczą się warunki' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz swój wynik w kalkulatorze na raport-finansowy24.pl.', onScreenText: 'Kalkulator — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(
+  noForcedTriggers.passed,
+  true,
+  `Skrypt nie powinien wymuszać triggerów, gdy żaden nie pasuje: ${noForcedTriggers.errors.join('; ')}`,
+);
+assert.equal(noForcedTriggers.triggersCount, 0);
+
 const genericHook = evaluateRetentionQa({
   ...base,
   clips: [
@@ -70,4 +101,4 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 5/5 passed');
+console.log('retention QA tests: 7/7 passed');

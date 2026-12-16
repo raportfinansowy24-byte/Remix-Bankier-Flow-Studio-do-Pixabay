@@ -1185,7 +1185,7 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
    - ZAKAZ REDUNDANCJI W OTWARCIU: Nigdy nie powtarzaj tej samej informacji w dwóch sąsiednich zdaniach otwierających (np. ZAKAZ pisania „całkowicie bez podatku” i zaraz potem „wtedy podatek wyniesie zero procent”). Drugie zdanie musi otwierać lukę ciekawości albo pokazywać haczyk!
 2. ŚRODEK (SCENY ROZWIJAJĄCE):
    - Scenariusz musi realizować dokładnie jeden z 5 formatów (jawnie otagowany w "videoFormat"): "edukacja_rozrywka" | "ostrzezenie_przed_bledem" | "ranking_porownanie" | "przed_po" | "obalanie_mitu".
-   - Wybierz 1–3 adekwatne wyzwalacze psychologiczne ("hookAnalysis.triggersUsed"): FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja. Nie upychaj ich, jeśli odciągają od jednej historii; bez presji, sztucznego strachu i nieuzasadnionego social proof.
+   - Wybierz maksymalnie 3 adekwatne wyzwalacze psychologiczne ("hookAnalysis.triggersUsed"): FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja. Zwróć pustą listę, jeśli żaden nie pasuje naturalnie. Nie upychaj ich; bez presji, sztucznego strachu i nieuzasadnionego social proof.
    - JEDNA OŚ NARRACYJNA: ustal jedno pytanie lub obietnicę hooka. Każda następna scena dodaje przyczynę, dowód, konsekwencję albo odpowiedź na to samo pytanie. Odrzuć poboczne liczby i fakty, które nie pomagają go rozwiązać.
    - PROGRESJA I MIKRO-PAYOFFY: każda scena wnosi nową informację lub widoczny dowód; nie parafrazuj poprzedniej. Buduj zrozumiałą sekwencję hook → rozwinięcie → dowód/zwrot → payoff. Zmiana kadru, napisu lub grafiki ma podkreślać nową treść; nie narzucaj sztywnego rytmu cięć.
    - DOMKNIJ OBIETNICĘ PRZED CTA: odpowiedź, obliczenie albo praktyczny wniosek ma być zrozumiały przed prośbą o kliknięcie. Nie ukrywaj payoffu tylko po to, by wymusić obejrzenie do końca.
@@ -1340,7 +1340,7 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
 - Format wideo ("videoFormat"): ${req.videoFormat === 'auto' ? 'Wybierz jeden z: edukacja_rozrywka | ostrzezenie_przed_bledem | ranking_porownanie | przed_po | obalanie_mitu' : req.videoFormat}
 - Struktura i liczba scen ("clips"): ${sceneCountDirective}
   * Scena 1 ("role": "hook"): wyłącznie formuła "contrarian" | "warning" | "ranking", max 10–14 słów (realnie 4–7 słów głosowych pod 0–2s); użyj liczby z newsa, jeśli jest naturalna, w przeciwnym razie konkretnej konsekwencji lub stawki dla widza. Hook ma tworzyć uczciwe pytanie, na które film odpowie. ZERO powtórzeń tezy w sąsiednim zdaniu, zero "dobrze sprawdź".
-  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat") wokół tej samej obietnicy. Użyj 1–3 adekwatnych wyzwalaczy psychologicznych (FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja); nie dokładaj ich mechanicznie. Każda scena wnosi nowy krok, dowód lub mikro-payoff, a nie niezwiązany fakt. KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
+  * Sceny środkowe (2..N-1, "role": "fact" | "proof" | "context"): rozwijają wybrany format ("videoFormat") wokół tej samej obietnicy. Użyj maksymalnie 3 adekwatnych wyzwalaczy psychologicznych, jeśli pasują naturalnie; nie dopisuj metadanych o wyzwalaczach, których treść faktycznie nie realizuje. Każda scena wnosi nowy krok, dowód lub mikro-payoff, a nie niezwiązany fakt. KAŻDA liczba ma mieć jednostkę (%, zł, PLN, lat) i krótki komentarz wartościujący (zaleta vs koszt/haczyk — NIGDY gołe "1,8" ani gołe "100 000"!). Przy ZUS/emeryturach użyj starszej osoby, dokumentu świadczenia, przelewu lub wykresu, nigdy kluczy ani domów.
   * Dowód i wiarygodność: ${evidenceDirective}
   * Przed ostatnią sceną pokaż problem/haczyk dla portfela widza, z którego wprost wynika potrzeba ${isNeutralCta ? 'poznania pełnego kontekstu' : 'sprawdzenia wyliczeń lub rankingu'}.
   * Ostatnia scena ("role": "payoff_cta"): ZAKAZ formułek typu „dobrze sprawdź” — ${
@@ -2240,18 +2240,18 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     normalizeCanonicalVideoFormat(req.videoFormat) ??
     'edukacja_rozrywka';
 
-  let normalizedTriggers = Array.isArray(parsed.hookAnalysis?.triggersUsed)
-    ? parsed.hookAnalysis.triggersUsed.map((t) => String(t || '').trim()).filter(Boolean)
+  const seenTriggers = new Set<string>();
+  const normalizedTriggers = Array.isArray(parsed.hookAnalysis?.triggersUsed)
+    ? parsed.hookAnalysis.triggersUsed
+        .map((t) => String(t || '').trim())
+        .filter((trigger) => {
+          const key = trigger.toLocaleLowerCase('pl-PL');
+          if (!key || seenTriggers.has(key)) return false;
+          seenTriggers.add(key);
+          return true;
+        })
+        .slice(0, 3)
     : [];
-  if (normalizedTriggers.length < 3) {
-    const fallbackTriggers = ['luka ciekawości', 'interes własny', 'konkretna wartość do działania'];
-    for (const trig of fallbackTriggers) {
-      if (normalizedTriggers.length >= 3) break;
-      if (!normalizedTriggers.some((x) => x.toLowerCase() === trig.toLowerCase())) {
-        normalizedTriggers.push(trig);
-      }
-    }
-  }
 
   const evaluateFullScriptQa = (clipsToCheck: typeof finalClips) => {
     const rQa = evaluateRetentionQa({

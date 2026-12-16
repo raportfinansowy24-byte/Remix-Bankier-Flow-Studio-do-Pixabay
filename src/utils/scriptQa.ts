@@ -354,9 +354,6 @@ export function evaluateRetentionQa(params: {
     if (!videoFormat) {
       errors.push('Brak poprawnego tagu videoFormat (jeden z 5 dozwolonych formatów).');
     }
-    if (triggersCount < 1) {
-      errors.push('Skrypt musi mieć co najmniej jeden jawnie oznaczony, adekwatny wyzwalacz zainteresowania widza.');
-    }
   }
 
   const totalVoiceoverWords = ordered.reduce(
@@ -444,10 +441,24 @@ export function evaluateRetentionQa(params: {
 }
 
 function hasConcreteHookSignal(raw: string): boolean {
-  return (
-    hasConcreteNumericToken(raw) ||
-    /\b(kara|stracisz|zyskasz|podwyż|spad|rośnie|maleje|koszt)\b/i.test(raw)
-  );
+  if (hasConcreteNumericToken(raw)) return true;
+  const tokens = String(raw || '').toLocaleLowerCase('pl-PL').match(/\p{L}+/gu) || [];
+  const concreteStems = [
+    'kara',
+    'strac',
+    'zysk',
+    'podwyż',
+    'spad',
+    'rośn',
+    'rosn',
+    'malej',
+    'koszt',
+    'obniż',
+    'warun',
+    'utrat',
+    'znik',
+  ];
+  return tokens.some((token) => concreteStems.some((stem) => token.startsWith(stem)));
 }
 
 function normalizeCaptionText(raw: string): string {
