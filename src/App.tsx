@@ -446,22 +446,6 @@ function StudioApp() {
     };
   }, [activeEntry?.id]);
 
-  useEffect(() => {
-    let active = true;
-    let unsubscribe: (() => void) | undefined;
-    void loadAuthModule().then(({ initGoogleAuth }) => {
-      if (!active) return;
-      unsubscribe = initGoogleAuth(
-        (user) => setDriveUserEmail(user.email ?? 'Połączono'),
-        (user) => setDriveUserEmail(user ? user.email ?? null : null),
-      );
-    });
-    return () => {
-      active = false;
-      unsubscribe?.();
-    };
-  }, []);
-
   const loadNews = async (forceRefresh = false) => {
     setNewsLoading(true);
     setNewsError(null);

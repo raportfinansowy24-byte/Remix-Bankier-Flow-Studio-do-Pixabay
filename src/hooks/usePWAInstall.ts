@@ -12,15 +12,21 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      window.matchMedia('(display-mode: window-controls-overlay)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone ===
-        true;
-    setIsInstalled(isStandalone);
+    try {
+      const hasMatchMedia = typeof window.matchMedia === 'function';
+      const isStandalone =
+        (hasMatchMedia &&
+          (window.matchMedia('(display-mode: standalone)').matches ||
+            window.matchMedia('(display-mode: window-controls-overlay)').matches)) ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone ===
+          true;
+      setIsInstalled(isStandalone);
 
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+      const userAgent = (window.navigator?.userAgent || '').toLowerCase();
+      setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    } catch {
+      // Ignore browser API restrictions inside sandboxed iframes
+    }
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();

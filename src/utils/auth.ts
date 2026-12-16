@@ -4,6 +4,7 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import defaultFirebaseConfig from '../../firebase-applet-config.json';
@@ -33,17 +34,29 @@ const firebaseConfig = {
   ...(envOverrides.appId ? { appId: envOverrides.appId } : {}),
 };
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let cachedAuth: Auth | null = null;
+let cachedProvider: GoogleAuthProvider | null = null;
 
-const provider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  provider.addScope(scope);
+function getFirebaseAuth(): Auth {
+  if (cachedAuth) return cachedAuth;
+  const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+  cachedAuth = getAuth(app);
+  return cachedAuth;
 }
-provider.setCustomParameters({
-  include_granted_scopes: 'true',
-  prompt: 'select_account',
-});
+
+function getGoogleProvider(): GoogleAuthProvider {
+  if (cachedProvider) return cachedProvider;
+  const provider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({
+    include_granted_scopes: 'true',
+    prompt: 'select_account',
+  });
+  cachedProvider = provider;
+  return cachedProvider;
+}
 
 let isSigningIn = false;
 // Keep OAuth access token strictly in memory (never localStorage/sessionStorage).
@@ -149,14 +162,25 @@ export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthNeedToken?: (user: User | null) => void,
 ) {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (user && cachedAccessToken) {
-      onAuthSuccess?.(user, cachedAccessToken);
-    } else if (!isSigningIn) {
-      cachedAccessToken = null;
-      onAuthNeedToken?.(user);
-    }
-  });
+  if (!cachedAuth && !cachedAccessToken) {
+    onAuthNeedToken?.(null);
+    return () => {};
+  }
+
+  try {
+    const auth = getFirebaseAuth();
+    return onAuthStateChanged(auth, (user: User | null) => {
+      if (user && cachedAccessToken) {
+        onAuthSuccess?.(user, cachedAccessToken);
+      } else if (!isSigningIn) {
+        cachedAccessToken = null;
+        onAuthNeedToken?.(user);
+      }
+    });
+  } catch {
+    onAuthNeedToken?.(null);
+    return () => {};
+  }
 }
 
 export async function signInWithGoogleDrive(): Promise<{
@@ -165,6 +189,8 @@ export async function signInWithGoogleDrive(): Promise<{
 }> {
   try {
     isSigningIn = true;
+    const auth = getFirebaseAuth();
+    const provider = getGoogleProvider();
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -191,5 +217,10 @@ export function clearCachedDriveToken(): void {
 
 export async function signOutGoogleDrive(): Promise<void> {
   cachedAccessToken = null;
-  await auth.signOut();
+  if (!cachedAuth) return;
+  try {
+    await cachedAuth.signOut();
+  } catch {
+    // Ignore sign-out errors in restricted iframe environments
+  }
 }
