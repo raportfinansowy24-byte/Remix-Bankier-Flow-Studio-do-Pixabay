@@ -721,7 +721,9 @@ export function MobileFlowPreview({
                   <span aria-hidden="true"> · </span>
                   {(liveRetentionQa?.hookHasNumericToken ?? script.hookAnalysis.hasConcreteNumber)
                     ? 'Zawiera liczbę'
-                    : 'Dodaj liczbę w hooku'}
+                    : liveRetentionQa?.hookHasConcreteSignal
+                      ? 'Konkretna stawka OK'
+                      : 'Dodaj konkretną stawkę'}
                 </div>
                 {liveRetentionQa && (
                   <div className="flex items-center gap-1.5 text-[11px] font-mono">

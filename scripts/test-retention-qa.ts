@@ -19,6 +19,35 @@ const good = evaluateRetentionQa({
 });
 assert.equal(good.passed, true, `Dobry skrypt nie powinien być zablokowany: ${good.errors.join('; ')}`);
 
+const concreteNonNumericHook = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2.1, voiceoverPl: 'Stracisz zysk przez ten ukryty warunek?', onScreenText: 'Stracisz zysk przez ukryty warunek?' },
+    { index: 2, role: 'fact', targetDurationSec: 3.2, voiceoverPl: 'Promocyjna stawka nie obejmuje całej kwoty.', onScreenText: 'Stawka nie obejmuje całości' },
+    { index: 3, role: 'proof', targetDurationSec: 3.4, voiceoverPl: 'Warunek zmienia realny wynik.', onScreenText: 'Warunek zmienia wynik' },
+    { index: 4, role: 'payoff_cta', targetDurationSec: 3.2, voiceoverPl: 'Policz swój wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(
+  concreteNonNumericHook.passed,
+  true,
+  `Konkretny hook bez liczby i jeden trafny wyzwalacz powinny przejść: ${concreteNonNumericHook.errors.join('; ')}`,
+);
+assert.equal(concreteNonNumericHook.hookHasNumericToken, false);
+assert.equal(concreteNonNumericHook.hookHasConcreteSignal, true);
+
+const genericHook = evaluateRetentionQa({
+  ...base,
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Zobacz, co musisz wiedzieć.', onScreenText: 'Ważna informacja' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'To ważny szczegół.', onScreenText: 'Szczegół' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(genericHook.passed, false, 'Ogólnikowy hook nie powinien przejść QA');
+assert.ok(genericHook.errors.some((error) => error.includes('sprawdzalną stawkę')));
+
 const slowHook = evaluateRetentionQa({
   ...base,
   clips: [
@@ -41,4 +70,4 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 3/3 passed');
+console.log('retention QA tests: 5/5 passed');

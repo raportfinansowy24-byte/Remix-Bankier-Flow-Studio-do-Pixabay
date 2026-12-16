@@ -322,6 +322,9 @@ export function evaluateRetentionQa(params: {
   const hookHasNumericToken = firstClip
     ? hasConcreteNumericToken(`${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`)
     : false;
+  const hookHasConcreteSignal = firstClip
+    ? hasConcreteHookSignal(`${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`)
+    : false;
 
   if (!firstClip) {
     errors.push('Brak sceny 1 (hooka) w skrypcie.');
@@ -331,9 +334,9 @@ export function evaluateRetentionQa(params: {
         `Hook w Scenie 1 ma ${hookWordCount} słów (twardy limit to ${RETENTION_QA_MAX_HOOK_WORDS} słów dla 0–2s).`,
       );
     }
-    if (!hookHasNumericToken) {
+    if (!hookHasConcreteSignal) {
       errors.push(
-        'Hook w Scenie 1 nie zawiera konkretnej liczby, kwoty ani procentu (%) z artykułu.',
+        'Hook w Scenie 1 musi zawierać konkretną liczbę albo sprawdzalną stawkę lub konsekwencję dla widza.',
       );
     }
   }
@@ -351,8 +354,8 @@ export function evaluateRetentionQa(params: {
     if (!videoFormat) {
       errors.push('Brak poprawnego tagu videoFormat (jeden z 5 dozwolonych formatów).');
     }
-    if (triggersCount < 3) {
-      errors.push(`Skrypt musi używać minimum 3 z 6 wyzwalaczy psychologicznych (obecnie: ${triggersCount}).`);
+    if (triggersCount < 1) {
+      errors.push('Skrypt musi mieć co najmniej jeden jawnie oznaczony, adekwatny wyzwalacz zainteresowania widza.');
     }
   }
 
@@ -423,6 +426,7 @@ export function evaluateRetentionQa(params: {
     ...(params.ctaMode ? { ctaMode: params.ctaMode } : {}),
     hookWordCount,
     hookHasNumericToken,
+    hookHasConcreteSignal,
     hookFormula,
     videoFormat,
     triggersCount,
@@ -587,13 +591,8 @@ export function evaluatePreRenderQa(params: {
   });
 
   const firstClip = params.clips[0];
-  if (firstClip && !retentionQa.hookHasNumericToken) {
-    const hookText = `${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`;
-    if (!hasConcreteHookSignal(hookText)) {
-      errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
-    } else {
-      errors.push('Hook Sceny 1 musi zawierać konkretną liczbę, kwotę lub procent (%).');
-    }
+  if (firstClip && !retentionQa.hookHasConcreteSignal) {
+    errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
   }
   if (firstClip && retentionQa.hookWordCount > RETENTION_QA_MAX_HOOK_WORDS) {
     errors.push(
