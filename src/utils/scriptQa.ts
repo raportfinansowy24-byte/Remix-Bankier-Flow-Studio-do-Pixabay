@@ -448,6 +448,7 @@ function hasConcreteHookSignal(raw: string): boolean {
     'obciąż', 'obciaz', 'podwyż', 'spad', 'rośn', 'rosn', 'malej', 'obniż',
     'zwiększ', 'zwieksz', 'zmniejsz', 'wzroś', 'wzros', 'zapłac', 'zaplac',
   ];
+  const penaltyForms = new Set(['kara', 'karę', 'kary', 'kar', 'karą', 'karze', 'karach', 'karami']);
   const financialStakeStems = [
     'budżet', 'budzet', 'zysk', 'rata', 'opłat', 'oplat', 'portfel', 'wypłat',
     'wyplat', 'oszczęd', 'oszczed', 'dochód', 'dochod', 'kwot', 'odset',
@@ -455,7 +456,7 @@ function hasConcreteHookSignal(raw: string): boolean {
     'lokat', 'konto', 'cena', 'koszt', 'inflac',
   ];
   const hasConsequence = tokens.some((token) =>
-    consequenceStems.some((stem) => token.startsWith(stem)),
+    penaltyForms.has(token) || consequenceStems.some((stem) => token.startsWith(stem)),
   );
   const hasFinancialStake = tokens.some((token) =>
     financialStakeStems.some((stem) => token.startsWith(stem)),

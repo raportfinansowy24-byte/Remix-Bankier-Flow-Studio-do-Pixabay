@@ -1783,7 +1783,7 @@ export function ScriptWorkbench({
                         </span>
                       </div>
                       <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        Hook: {qa.hookFormula ?? 'brak'} · Format: {qa.videoFormat ?? 'brak'} · Wyzwalacze: {qa.triggersCount}/3+
+                        Hook: {qa.hookFormula ?? 'brak'} · Format: {qa.videoFormat ?? 'brak'} · Wyzwalacze: {qa.triggersCount}/3 maks.
                       </div>
                     </div>
 
