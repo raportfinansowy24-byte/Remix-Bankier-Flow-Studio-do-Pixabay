@@ -63,8 +63,8 @@ import { GoogleSignInButton } from './GoogleSignInButton.tsx';
 import {
   countSpokenWords,
   estimatePolishSpeechSec,
-  evaluateRetentionQa,
   findDuplicateVoiceoverSentences,
+  getLiveRetentionQaReport,
   getSceneWordLimits,
   RETENTION_QA_HARD_MAX_WORDS,
   RETENTION_QA_MAX_HOOK_WORDS,
@@ -282,16 +282,16 @@ export function ScriptWorkbench({
 
   const liveRetentionQa = useMemo(() => {
     if (!script) return null;
-    return (
-      script.retentionQa ??
-      evaluateRetentionQa({
+    return getLiveRetentionQaReport(
+      script.retentionQa,
+      {
         clips: script.clips,
         hookFormula: script.hookFormula ?? script.hookAnalysis?.formulaUsed,
         videoFormat: script.videoFormat ?? script.hookAnalysis?.formatUsed,
         triggersUsed: script.hookAnalysis?.triggersUsed,
         requireStrategyTags: true,
         ctaMode: effectiveCtaMode,
-      })
+      },
     );
   }, [script, effectiveCtaMode]);
 

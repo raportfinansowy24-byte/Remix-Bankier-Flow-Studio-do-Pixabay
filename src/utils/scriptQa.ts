@@ -440,6 +440,16 @@ export function evaluateRetentionQa(params: {
   };
 }
 
+export function getLiveRetentionQaReport(
+  stored: Partial<RetentionQaReport> | null | undefined,
+  params: Parameters<typeof evaluateRetentionQa>[0],
+): RetentionQaReport {
+  if (stored && typeof stored.hookHasConcreteSignal === 'boolean') {
+    return stored as RetentionQaReport;
+  }
+  return evaluateRetentionQa(params);
+}
+
 function hasConcreteHookSignal(raw: string): boolean {
   if (hasConcreteNumericToken(raw)) return true;
   const tokens = String(raw || '').toLocaleLowerCase('pl-PL').match(/\p{L}+/gu) || [];

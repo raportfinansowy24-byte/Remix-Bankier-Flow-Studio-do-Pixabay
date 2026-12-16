@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { evaluateRetentionQa, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
+import { evaluateRetentionQa, getLiveRetentionQaReport, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
+import type { RetentionQaReport } from '../src/types.ts';
 
 const base = {
   hookFormula: 'warning',
@@ -18,6 +19,20 @@ const good = evaluateRetentionQa({
   ],
 });
 assert.equal(good.passed, true, `Dobry skrypt nie powinien być zablokowany: ${good.errors.join('; ')}`);
+
+const legacyStoredReport: Partial<RetentionQaReport> = { ...good };
+delete legacyStoredReport.hookHasConcreteSignal;
+const recomputedLegacyReport = getLiveRetentionQaReport(legacyStoredReport, {
+  ...base,
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2.1, voiceoverPl: 'Sześćdziesiąt tysięcy złotych?', onScreenText: '60 000 zł — haczyk?' },
+    { index: 2, role: 'fact', targetDurationSec: 3.2, voiceoverPl: 'To dopiero propozycja, nie obowiązujące prawo.', onScreenText: 'To jeszcze nie jest prawo' },
+    { index: 3, role: 'proof', targetDurationSec: 3.4, voiceoverPl: 'Sprawdź, co oznacza to dla Twojej wypłaty.', onScreenText: 'Wpływ na wypłatę' },
+    { index: 4, role: 'payoff_cta', targetDurationSec: 3.2, voiceoverPl: 'Policz swój wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(recomputedLegacyReport.passed, true, 'Historyczny raport bez nowego pola powinien zostać przeliczony');
+assert.equal(recomputedLegacyReport.hookHasConcreteSignal, true, 'Hook historycznego skryptu powinien otrzymać aktualny sygnał');
 
 const concreteNonNumericHook = evaluateRetentionQa({
   ...base,
@@ -168,4 +183,4 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 12/12 passed');
+console.log('retention QA tests: 13/13 passed');
