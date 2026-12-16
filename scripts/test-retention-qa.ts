@@ -78,6 +78,21 @@ const penaltyHook = evaluateRetentionQa({
 });
 assert.equal(penaltyHook.passed, true, `Hook opisujący karę powinien przejść QA: ${penaltyHook.errors.join('; ')}`);
 
+const nounFormLossHook = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Utrata odsetek z lokaty?', onScreenText: 'Utrata odsetek z lokaty?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Wcześniejsza wypłata może zmienić wynik.', onScreenText: 'Inny wynik przy wcześniejszej wypłacie' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Porównaj lokaty na raport-finansowy24.pl.', onScreenText: 'Porównaj lokaty — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(
+  nounFormLossHook.passed,
+  true,
+  `Rzeczownikowa forma utraty powinna przejść QA: ${nounFormLossHook.errors.join('; ')}`,
+);
+
 const noForcedTriggers = evaluateRetentionQa({
   ...base,
   triggersUsed: [],
@@ -138,4 +153,4 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 10/10 passed');
+console.log('retention QA tests: 11/11 passed');

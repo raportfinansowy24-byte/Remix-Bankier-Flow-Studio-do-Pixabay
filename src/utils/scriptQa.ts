@@ -444,7 +444,7 @@ function hasConcreteHookSignal(raw: string): boolean {
   if (hasConcreteNumericToken(raw)) return true;
   const tokens = String(raw || '').toLocaleLowerCase('pl-PL').match(/\p{L}+/gu) || [];
   const consequenceStems = [
-    'strac', 'utrac', 'znik', 'zyska', 'zje', 'pochłon', 'pochlon', 'uderz',
+    'strac', 'strat', 'utrac', 'utrat', 'znik', 'zyska', 'zje', 'pochłon', 'pochlon', 'uderz',
     'obciąż', 'obciaz', 'podwyż', 'spad', 'rośn', 'rosn', 'malej', 'obniż',
     'zwiększ', 'zwieksz', 'zmniejsz', 'wzroś', 'wzros', 'zapłac', 'zaplac',
   ];
