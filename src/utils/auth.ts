@@ -9,8 +9,12 @@ import {
 } from 'firebase/auth';
 import defaultFirebaseConfig from '../../firebase-applet-config.json';
 
+// Google Drive is used for file storage; Gemini Notebook API requires the
+// separate "notebook" scope. Both are requested in the same incremental OAuth
+// consent flow so existing Drive functionality remains available.
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/notebook',
 ];
 
 const envOverrides = {
@@ -195,7 +199,7 @@ export async function signInWithGoogleDrive(): Promise<{
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
-        'Nie udało się uzyskać tokenu dostępu do Dysku Google. Zaakceptuj uprawnienia Dysku Google w oknie logowania.',
+        'Nie udało się uzyskać tokenu dostępu Google. Zaakceptuj wymagane uprawnienia Dysku i NotebookLM w oknie logowania.',
       );
     }
     cachedAccessToken = credential.accessToken;
