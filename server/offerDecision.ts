@@ -258,10 +258,11 @@ function mapComparatorCategoryToOfferCategory(raw: string): OfferCategory {
   const c = raw.toLowerCase();
   if (c.includes('hipotec')) return 'kredyt-hipoteczny';
   if (c.includes('konsolid')) return 'kredyt-konsolidacyjny';
+  if (c.includes('chwilow') || c.includes('pozabank')) return 'pozyczka-pozabankowa';
   if (c.includes('gotow') || c.includes('pozycz')) return 'kredyt-gotowkowy';
   if (c.includes('lokat') || c.includes('oszcz')) return 'lokata-oszczednosci';
   if (c.includes('firm') || c.includes('jdg')) return 'konto-firmowe';
-  if (c.includes('konto')) return 'konto-osobiste';
+  if (c.includes('konto') || c.includes('konta')) return 'konto-osobiste';
   if (c.includes('kart')) return 'karta-kredytowa';
   if (c.includes('ubezp')) return 'ubezpieczenia';
   return 'pozostale';
@@ -332,13 +333,345 @@ export function buildCanonicalUrl(
   return `${cleanBase}${getCanonicalLandingPathForOfferCategory(category)}`;
 }
 
+export interface InstitutionIdentity {
+  providerId: string;
+  providerName: string;
+}
+
+const INSTITUTION_RULES: ReadonlyArray<{
+  providerId: string;
+  providerName: string;
+  patterns: RegExp[];
+  aliases: string[];
+}> = [
+  {
+    providerId: 'pko-bp',
+    providerName: 'PKO Bank Polski',
+    patterns: [/\bpko\s+bank\s+polski\b/, /\bpko\s+bp\b/, /\bpko\s+konto\b/, /\bpko\b/],
+    aliases: ['pko bank polski', 'pko bp', 'pko'],
+  },
+  {
+    providerId: 'bank-pekao',
+    providerName: 'Bank Pekao S.A.',
+    patterns: [/\bbank\s+pekao\b/, /\bpekao\s*s\s*a\b/, /\bpekao\b/, /\bprzekorzystne\b/],
+    aliases: ['bank pekao', 'pekao s a', 'pekao'],
+  },
+  {
+    providerId: 'alior-bank',
+    providerName: 'Alior Bank',
+    patterns: [/\balior\s+bank\b/, /\balior\b/, /\bikonto\s+biznes\b/],
+    aliases: ['alior bank', 'alior'],
+  },
+  {
+    providerId: 'velobank',
+    providerName: 'VeloBank',
+    patterns: [/\bvelobank\b/, /\bvelokonto\b/, /\bvelolokata\b/, /\bvelodom\b/, /\bvelo\s+dom\b/, /\bvelo\b/],
+    aliases: ['velobank', 'velokonto', 'velolokata', 'velodom', 'velo'],
+  },
+  {
+    providerId: 'bnp-paribas',
+    providerName: 'BNP Paribas',
+    patterns: [/\bbnp\s+paribas\b/, /\bbnp\b/, /\bparibas\b/],
+    aliases: ['bnp paribas', 'bnp', 'paribas'],
+  },
+  {
+    providerId: 'bank-millennium',
+    providerName: 'Bank Millennium',
+    patterns: [/\bbank\s+millennium\b/, /\bmillennium\b/],
+    aliases: ['bank millennium', 'millennium'],
+  },
+  {
+    providerId: 'mbank',
+    providerName: 'mBank',
+    patterns: [/\bmbank\b/, /\bmbiznes\b/, /\bekonto\b/],
+    aliases: ['mbank', 'mbiznes', 'ekonto'],
+  },
+  {
+    providerId: 'ing-bank',
+    providerName: 'ING Bank Śląski',
+    patterns: [/\bing\s+bank\b/, /\bing\b/, /\bz\s+lwem\b/],
+    aliases: ['ing bank slaski', 'ing bank', 'ing'],
+  },
+  {
+    providerId: 'santander',
+    providerName: 'Santander Bank Polska',
+    patterns: [/\bsantander\b/],
+    aliases: ['santander bank polska', 'santander consumer', 'santander'],
+  },
+  {
+    providerId: 'credit-agricole',
+    providerName: 'Credit Agricole',
+    patterns: [/\bcredit\s+agricole\b/],
+    aliases: ['credit agricole'],
+  },
+  {
+    providerId: 'nest-bank',
+    providerName: 'Nest Bank',
+    patterns: [/\bnest\s+bank\b/, /\bbiznest\b/, /\bnest\b/],
+    aliases: ['nest bank', 'biznest', 'nest'],
+  },
+  {
+    providerId: 'erste-bank',
+    providerName: 'Erste Bank Polska',
+    patterns: [/\berste\s+bank\b/, /\berste\b/],
+    aliases: ['erste bank polska', 'erste bank', 'erste'],
+  },
+  {
+    providerId: 'unicredit',
+    providerName: 'UniCredit',
+    patterns: [/\bunicredit\b/],
+    aliases: ['unicredit'],
+  },
+  {
+    providerId: 'bank-pocztowy',
+    providerName: 'Bank Pocztowy',
+    patterns: [/\bbank\s+pocztowy\b/, /\bpocztowy\b/],
+    aliases: ['bank pocztowy', 'pocztowy'],
+  },
+  {
+    providerId: 'raiffeisen',
+    providerName: 'Raiffeisen Digital Bank',
+    patterns: [/\braiffeisen\b/],
+    aliases: ['raiffeisen digital bank', 'raiffeisen'],
+  },
+  {
+    providerId: 'citi-handlowy',
+    providerName: 'Citi Handlowy',
+    patterns: [/\bciti\s+handlowy\b/, /\bcitibank\b/, /\bciti\b/],
+    aliases: ['citi handlowy', 'citibank', 'citi'],
+  },
+  {
+    providerId: 'toyota-bank',
+    providerName: 'Toyota Bank',
+    patterns: [/\btoyota\s+bank\b/, /\btoyota\b/],
+    aliases: ['toyota bank', 'toyota'],
+  },
+  {
+    providerId: 'inbank',
+    providerName: 'Inbank',
+    patterns: [/\binbank\b/],
+    aliases: ['inbank'],
+  },
+  {
+    providerId: 'revolut',
+    providerName: 'Revolut',
+    patterns: [/\brevolut\b/],
+    aliases: ['revolut'],
+  },
+  {
+    providerId: 'smartney',
+    providerName: 'Smartney',
+    patterns: [/\bsmartney\b/],
+    aliases: ['smartney grupa oney', 'smartney'],
+  },
+  {
+    providerId: 'wonga',
+    providerName: 'Wonga',
+    patterns: [/\bwonga\b/],
+    aliases: ['wonga'],
+  },
+  {
+    providerId: 'provident',
+    providerName: 'Provident',
+    patterns: [/\bprovident\b/, /\bprovi\s+sm\s*rt\b/, /\bprovi\s+smart\b/],
+    aliases: ['provident'],
+  },
+  {
+    providerId: 'vivigo',
+    providerName: 'Vivigo',
+    patterns: [/\bvivigo\b/, /\bvivus\b/, /\bvivi\s+raty\b/],
+    aliases: ['vivigo', 'vivus', 'vivi raty'],
+  },
+  {
+    providerId: 'kuki',
+    providerName: 'Kuki',
+    patterns: [/\bkuki\b/],
+    aliases: ['kuki'],
+  },
+  {
+    providerId: 'finbob',
+    providerName: 'Finbob',
+    patterns: [/\bfinbob\b/, /\bfinbo\b/],
+    aliases: ['finbob', 'finbo'],
+  },
+  {
+    providerId: 'extraportfel',
+    providerName: 'Extraportfel',
+    patterns: [/\bextraportfel\b/],
+    aliases: ['extraportfel'],
+  },
+  {
+    providerId: 'net-credit',
+    providerName: 'Net Credit',
+    patterns: [/\bnet\s+credit\b/, /\bnetcredit\b/],
+    aliases: ['net credit', 'netcredit'],
+  },
+  {
+    providerId: 'avafin',
+    providerName: 'AvaFin',
+    patterns: [/\bavafin\b/],
+    aliases: ['avafin'],
+  },
+  {
+    providerId: 'feniko',
+    providerName: 'Feniko',
+    patterns: [/\bfeniko\b/],
+    aliases: ['feniko'],
+  },
+  {
+    providerId: 'halvo',
+    providerName: 'Halvo',
+    patterns: [/\bhalvo\b/],
+    aliases: ['halvo'],
+  },
+  {
+    providerId: 'wandoo',
+    providerName: 'Wandoo',
+    patterns: [/\bwandoo\b/],
+    aliases: ['wandoo'],
+  },
+  {
+    providerId: 'smart-pozyczka',
+    providerName: 'Smart Pożyczka',
+    patterns: [/\bsmart\s+pozyczk\w*\b/],
+    aliases: ['smart pozyczka'],
+  },
+  {
+    providerId: 'pozyczka-plus',
+    providerName: 'Pożyczka Plus',
+    patterns: [/\bpozyczka\s+plus\b/],
+    aliases: ['pozyczka plus'],
+  },
+  {
+    providerId: 'szybka-gotowka',
+    providerName: 'Szybka Gotówka',
+    patterns: [/\bszybka\s+gotowka\b/],
+    aliases: ['szybka gotowka'],
+  },
+  {
+    providerId: 'axi',
+    providerName: 'AXI',
+    patterns: [/\baxi\b/],
+    aliases: ['axi'],
+  },
+  {
+    providerId: 'bezpieczny',
+    providerName: 'Bezpieczny.pl',
+    patterns: [/\bbezpieczny\b/],
+    aliases: ['bezpieczny pl', 'bezpieczny'],
+  },
+  {
+    providerId: 'latweubezpieczenie',
+    providerName: 'Latweubezpieczenie.pl',
+    patterns: [/\blatweubezpieczenie\b/],
+    aliases: ['latweubezpieczenie pl', 'latweubezpieczenie'],
+  },
+  {
+    providerId: 'bik',
+    providerName: 'BIK',
+    patterns: [/\bbik\b/],
+    aliases: ['bik'],
+  },
+  {
+    providerId: 'allegro-pay',
+    providerName: 'Allegro Pay',
+    patterns: [/\ballegro\s+pay\b/],
+    aliases: ['allegro pay'],
+  },
+  {
+    providerId: 'wakacje-pl',
+    providerName: 'Wakacje.pl',
+    patterns: [/\bwakacje\s+pl\b/, /\bwakacje\.pl\b/],
+    aliases: ['wakacje pl'],
+  },
+  {
+    providerId: 'vectra',
+    providerName: 'Vectra',
+    patterns: [/\bvectra\b/],
+    aliases: ['vectra'],
+  },
+  {
+    providerId: 'rynekpierwotny',
+    providerName: 'rynekpierwotny.pl',
+    patterns: [/\brynekpierwotny\b/],
+    aliases: ['rynekpierwotny pl', 'rynekpierwotny'],
+  },
+];
+
+const GENERIC_OFFER_STOPWORDS = new Set([
+  'bank', 'banku', 'banki', 'bankow', 'bankowy', 'bankowa', 'bankowe',
+  'konto', 'konta', 'kontem', 'kredyt', 'kredyty', 'kredytu', 'kredytowy', 'kredytowa', 'kredytowe',
+  'pozyczka', 'pozyczki', 'pozyczke', 'gotowkowa', 'gotowkowy', 'gotowkowe',
+  'hipoteczny', 'hipoteczna', 'hipoteczne', 'mieszkaniowy', 'mieszkaniowa',
+  'konsolidacyjna', 'konsolidacyjny', 'konsolidacyjne', 'refinansowanie',
+  'lokata', 'lokaty', 'oszczednosci', 'oszczednosciowe', 'oszczednosciowa',
+  'osobiste', 'osobisty', 'firmowe', 'firmowy', 'dla', 'firm', 'nowy', 'nowych', 'nowego',
+  'oferta', 'ofercie', 'oferty', 'promocja', 'promocji', 'internetowa', 'internetowy',
+  'online', 'karta', 'karty', 'kredytowa', 'kredytowej', 'kredytowych',
+  'klient', 'klienta', 'klientow', 'polski', 'polska', 'polskie',
+  'grupa', 'oney', 'raty', 'rata', 'nawet', 'oraz', 'bez', 'przy', 'lub',
+  'pierwsza', 'pierwszy', 'szybka', 'szybki', 'bonus', 'bonusem', 'premia',
+  'skali', 'roku', 'oprocentowanie', 'oprocentowaniem', 'stalym', 'stala',
+  'przelew', 'ubezpieczenie', 'uniwersalne',
+]);
+
+const INSTITUTION_ALIAS_WORDS = new Set(
+  INSTITUTION_RULES.flatMap((rule) =>
+    rule.aliases.flatMap((alias) => alias.split(/\s+/).filter(Boolean)),
+  ),
+);
+
 function normalizeTitleKey(input: string): string {
   return input
     .toLowerCase()
+    .replace(/ł/g, 'l')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+export function extractInstitutionIdentity(title: string): InstitutionIdentity | null {
+  const normalized = normalizeTitleKey(title);
+  if (!normalized) return null;
+
+  for (const rule of INSTITUTION_RULES) {
+    if (rule.patterns.some((pattern) => pattern.test(normalized))) {
+      return { providerId: rule.providerId, providerName: rule.providerName };
+    }
+  }
+
+  // Fallback for explicit fintech/broker brand domains like "akcepto.pl - ..." or "ratka.pl"
+  const rawHead = title.split(/\s+[-–]\s+/)[0]?.trim() || '';
+  const domainMatch = rawHead.match(/^([a-z0-9-]+)\.(pl|com|eu)$/i);
+  if (domainMatch) {
+    const slug = domainMatch[1].toLowerCase();
+    return {
+      providerId: slug,
+      providerName: rawHead,
+    };
+  }
+
+  return null;
+}
+
+function stripInstitutionFromTitle(title: string, inst: InstitutionIdentity | null): string {
+  let normalized = normalizeTitleKey(title);
+  if (!normalized || !inst) return normalized;
+  const rule = INSTITUTION_RULES.find((r) => r.providerId === inst.providerId);
+  if (rule) {
+    for (const alias of [...rule.aliases].sort((a, b) => b.length - a.length)) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      normalized = normalized.replace(new RegExp(`\\b${escaped}\\b`, 'g'), ' ');
+    }
+  } else {
+    const instKey = normalizeTitleKey(inst.providerName);
+    if (instKey) {
+      const escaped = instKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      normalized = normalized.replace(new RegExp(`\\b${escaped}\\b`, 'g'), ' ');
+    }
+  }
+  return normalized.replace(/\s+/g, ' ').trim();
 }
 
 function tokenizeTitle(input: string): string[] {
@@ -347,19 +680,114 @@ function tokenizeTitle(input: string): string[] {
     .filter((w) => w.length >= 3 && !['bank', 'konto', 'kredyt', 'lokata', 'oferta'].includes(w));
 }
 
-function feedOfferMatchesComparator(comp: ComparatorOfferDto, feed: AffiliateOffer): boolean {
-  const compCat = mapComparatorCategoryToOfferCategory(comp.category);
-  if (compCat !== feed.category) return false;
-  const compKey = normalizeTitleKey(comp.title);
-  const feedKey = normalizeTitleKey(feed.title);
-  if (!compKey || !feedKey) return false;
-  if (compKey === feedKey || compKey.includes(feedKey) || feedKey.includes(compKey)) {
-    return true;
+function tokenizeDistinctiveProductWords(productKey: string): string[] {
+  return productKey
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        !GENERIC_OFFER_STOPWORDS.has(w) &&
+        !INSTITUTION_ALIAS_WORDS.has(w) &&
+        !/^\d+$/.test(w),
+    );
+}
+
+function normalizeTrackingUrlKey(rawUrl?: string): string | null {
+  if (!rawUrl?.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.hostname.includes('raport-finansowy24.pl')) return null;
+    return `${parsed.hostname.toLowerCase()}${parsed.pathname.replace(/\/$/, '')}${parsed.search}`;
+  } catch {
+    return null;
   }
-  const compTokens = tokenizeTitle(comp.title);
-  const feedTokens = tokenizeTitle(feed.title);
-  const overlap = compTokens.filter((t) => feedTokens.includes(t));
-  return overlap.length >= 1;
+}
+
+function extractNumericCampaignId(value?: string): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const compMatch = trimmed.match(/^m2m-(\d{2,8})$/i);
+  if (compMatch) return compMatch[1];
+  const urlMatch = trimmed.match(/redirect\/\d+_(\d{2,8})(?:[/?#]|$)/i);
+  if (urlMatch) return urlMatch[1];
+  return null;
+}
+
+export function scoreFeedMatchCandidate(
+  comp: ComparatorOfferDto,
+  feed: AffiliateOffer,
+): { matched: boolean; score: number; resolution: 'exact_url' | 'provider_product' | 'none' } {
+  const compCat = mapComparatorCategoryToOfferCategory(comp.category);
+  if (compCat !== feed.category) {
+    return { matched: false, score: 0, resolution: 'none' };
+  }
+
+  const compInst = extractInstitutionIdentity(comp.title);
+  const feedInst = extractInstitutionIdentity(feed.title);
+  if (!compInst || !feedInst || compInst.providerId !== feedInst.providerId) {
+    return { matched: false, score: 0, resolution: 'none' };
+  }
+
+  const compUrlKey = normalizeTrackingUrlKey(comp.targetUrl);
+  const feedUrlKey = normalizeTrackingUrlKey(feed.targetUrl);
+  if (compUrlKey && feedUrlKey) {
+    if (compUrlKey === feedUrlKey) {
+      return { matched: true, score: 1000, resolution: 'exact_url' };
+    }
+    const compCampaignId = extractNumericCampaignId(comp.targetUrl) ?? extractNumericCampaignId(comp.id);
+    const feedCampaignId = extractNumericCampaignId(feed.targetUrl);
+    if (compCampaignId && feedCampaignId && compCampaignId !== feedCampaignId) {
+      // Explicit distinct campaign IDs from the same bank MUST NEVER cross-merge.
+      return { matched: false, score: 0, resolution: 'none' };
+    }
+  } else {
+    const compCampaignId = extractNumericCampaignId(comp.id);
+    const feedCampaignId = extractNumericCampaignId(feed.targetUrl);
+    if (compCampaignId && feedCampaignId) {
+      if (compCampaignId === feedCampaignId) {
+        return { matched: true, score: 900, resolution: 'exact_url' };
+      }
+      return { matched: false, score: 0, resolution: 'none' };
+    }
+  }
+
+  const compProductKey = stripInstitutionFromTitle(comp.title, compInst);
+  const feedProductKey = stripInstitutionFromTitle(feed.title, feedInst);
+  if (!compProductKey || !feedProductKey) {
+    return { matched: false, score: 0, resolution: 'none' };
+  }
+
+  if (compProductKey === feedProductKey) {
+    return { matched: true, score: 500, resolution: 'provider_product' };
+  }
+
+  const compDistinctive = tokenizeDistinctiveProductWords(compProductKey);
+  const feedDistinctive = tokenizeDistinctiveProductWords(feedProductKey);
+  if (compDistinctive.length === 0 || feedDistinctive.length === 0) {
+    // Only generic words exist ("pozyczka gotowkowa"); match only if one phrase clearly wraps the other without introducing another distinct product noun.
+    const compContainsFeed = compProductKey.includes(feedProductKey) || feedProductKey.includes(compProductKey);
+    if (compContainsFeed && compDistinctive.length === 0 && feedDistinctive.length === 0) {
+      return { matched: true, score: 250, resolution: 'provider_product' };
+    }
+    return { matched: false, score: 0, resolution: 'none' };
+  }
+
+  const sharedDistinctive = compDistinctive.filter((t) => feedDistinctive.includes(t));
+  if (sharedDistinctive.length === 0) {
+    return { matched: false, score: 0, resolution: 'none' };
+  }
+
+  const minDistinctiveCount = Math.min(compDistinctive.length, feedDistinctive.length);
+  if (sharedDistinctive.length === minDistinctiveCount) {
+    return { matched: true, score: 300 + sharedDistinctive.length * 20, resolution: 'provider_product' };
+  }
+
+  return { matched: false, score: 0, resolution: 'none' };
+}
+
+export function feedOfferMatchesComparator(comp: ComparatorOfferDto, feed: AffiliateOffer): boolean {
+  return scoreFeedMatchCandidate(comp, feed).matched;
 }
 
 function parseIsoMs(iso?: string): number {
@@ -468,9 +896,12 @@ function readDiskCatalogCache(): UnifiedOfferCatalog | null {
       ...raw,
       offers: raw.offers.map((offer) => ({
         ...offer,
-        // Do not let a pre-policy cache turn an incomplete offer into product_card.
+        // Do not let a pre-policy cache or unresolved record turn into product_card.
         confirmedMetrics:
-          Boolean(offer.confirmedMetrics) && isUsableAffiliateTargetUrl(offer.internalTrackingUrl),
+          Boolean(offer.confirmedMetrics) &&
+          Boolean(offer.providerId) &&
+          offer.matchResolutionStatus !== 'unresolved_provider_or_conditions' &&
+          isUsableAffiliateTargetUrl(offer.internalTrackingUrl),
       })),
     };
   } catch {
@@ -487,7 +918,7 @@ function writeDiskCatalogCache(catalog: UnifiedOfferCatalog): void {
   }
 }
 
-function normalizeUnifiedRecords(
+export function normalizeUnifiedRecords(
   comparatorCatalog: ComparatorCatalogDto,
   feedOffers: AffiliateOffer[],
   nowIso: string,
@@ -497,13 +928,47 @@ function normalizeUnifiedRecords(
   const records: UnifiedOfferRecord[] = [];
   const usedFeedIds = new Set<string>();
 
+  // Index feed offers by normalized tracking URL to catch upstream cross-bank URL conflicts inside comparatorCatalog.
+  const feedProviderByUrl = new Map<string, { feed: AffiliateOffer; provider: InstitutionIdentity | null }>();
+  for (const f of feedOffers) {
+    const key = normalizeTrackingUrlKey(f.targetUrl);
+    if (key && !feedProviderByUrl.has(key)) {
+      feedProviderByUrl.set(key, { feed: f, provider: extractInstitutionIdentity(f.title) });
+    }
+  }
+
   for (const comp of comparatorCatalog.offers) {
     const category = mapComparatorCategoryToOfferCategory(comp.category);
     const canonicalUrl = buildCanonicalUrl(baseUrl, comp.targetUrl, category);
-    const matchedFeed = feedOffers.find(
-      (f) => f.enabled && f.sourceType !== 'portal-category' && feedOfferMatchesComparator(comp, f),
+    const compProvider = extractInstitutionIdentity(comp.title);
+
+    // Check if comparator itself carries an affiliate tracking URL that collides with another institution in the feed.
+    const compTrackingKey = normalizeTrackingUrlKey(comp.targetUrl);
+    const feedOwnerForCompUrl = compTrackingKey ? feedProviderByUrl.get(compTrackingKey) : undefined;
+    const hasCrossBankUrlConflict = Boolean(
+      feedOwnerForCompUrl?.provider &&
+        (!compProvider || feedOwnerForCompUrl.provider.providerId !== compProvider.providerId),
     );
-    if (matchedFeed) usedFeedIds.add(matchedFeed.id);
+
+    // Exclusive, highest-scoring candidate selection; NEVER reuse feed records across comparator rows.
+    let matchedFeed: AffiliateOffer | undefined;
+    let bestScore = 0;
+    let matchResolution: 'exact_url' | 'provider_product' | 'none' = 'none';
+
+    if (compProvider && !hasCrossBankUrlConflict) {
+      for (const f of feedOffers) {
+        if (!f.enabled || f.sourceType === 'portal-category' || usedFeedIds.has(f.id)) continue;
+        const candidate = scoreFeedMatchCandidate(comp, f);
+        if (candidate.matched && candidate.score > bestScore) {
+          matchedFeed = f;
+          bestScore = candidate.score;
+          matchResolution = candidate.resolution;
+        }
+      }
+      if (matchedFeed) {
+        usedFeedIds.add(matchedFeed.id);
+      }
+    }
 
     const compMs = parseIsoMs(comp.updatedAt || comparatorCatalog.fetchedAt);
     const feedMs = matchedFeed ? parseIsoMs(matchedFeed.lastSyncedAt) : 0;
@@ -525,12 +990,37 @@ function normalizeUnifiedRecords(
       ]),
     ).slice(0, 5);
 
-    const keyBenefit = comp.keyBenefit || matchedFeed?.keyBenefit || getCategoryLabel(category);
+    const keyBenefit = comp.keyBenefit || matchedFeed?.keyBenefit || '';
+    const resolvedTrackingUrl = matchedFeed?.targetUrl
+      ? matchedFeed.targetUrl
+      : !hasCrossBankUrlConflict && isUsableAffiliateTargetUrl(comp.targetUrl)
+      ? comp.targetUrl
+      : undefined;
+
     const hasConfirmedUrl = canonicalUrl.startsWith(baseUrl) && !canonicalUrl.endsWith(`${baseUrl}/`);
-    const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(matchedFeed?.targetUrl);
+    const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(resolvedTrackingUrl);
     const hasConfirmedDetails =
       Boolean(keyBenefit) &&
       (rrsoPercent !== undefined || bonusPln !== undefined || highlights.length > 0);
+
+    const unresolvedReasons: string[] = [];
+    if (!compProvider) unresolvedReasons.push('brak wiarygodnej identyfikacji dostawcy');
+    if (hasCrossBankUrlConflict) {
+      unresolvedReasons.push(
+        `konflikt URL źródłowego z inną instytucją (${feedOwnerForCompUrl?.provider?.providerName || 'nieznana'})`,
+      );
+    }
+    if (!hasConfirmedDetails) unresolvedReasons.push('brak potwierdzonych parametrów lub warunków oferty');
+    if (!hasAffiliateTargetUrl) unresolvedReasons.push('brak zweryfikowanego linku docelowego oferty');
+
+    const isResolved = unresolvedReasons.length === 0;
+    const matchResolutionStatus = !isResolved
+      ? 'unresolved_provider_or_conditions'
+      : matchResolution === 'exact_url'
+      ? 'matched_exact_url'
+      : matchResolution === 'provider_product'
+      ? 'matched_provider_product'
+      : 'comparator_self';
 
     records.push({
       id: comp.id,
@@ -540,10 +1030,13 @@ function normalizeUnifiedRecords(
       source: 'comparator',
       enabled: comp.enabled,
       canonicalUrl,
-      ...(hasAffiliateTargetUrl ? { internalTrackingUrl: matchedFeed!.targetUrl } : {}),
+      ...(hasAffiliateTargetUrl && resolvedTrackingUrl ? { internalTrackingUrl: resolvedTrackingUrl } : {}),
       ...(matchedFeed?.logoUrl ? { logoUrl: matchedFeed.logoUrl } : {}),
       partnerDomain: 'raport-finansowy24.pl',
-      keyBenefit,
+      ...(compProvider ? { providerId: compProvider.providerId, providerName: compProvider.providerName } : {}),
+      matchResolutionStatus,
+      ...(unresolvedReasons.length > 0 ? { unresolvedReason: unresolvedReasons.join('; ') } : {}),
+      keyBenefit: keyBenefit || getCategoryLabel(category),
       highlights,
       newsKeywords: Array.from(
         new Set([
@@ -559,6 +1052,7 @@ function normalizeUnifiedRecords(
       sourceVersion: '',
       confirmedMetrics: Boolean(
         comp.enabled &&
+          isResolved &&
           hasConfirmedUrl &&
           hasAffiliateTargetUrl &&
           hasConfirmedDetails,
@@ -573,10 +1067,17 @@ function normalizeUnifiedRecords(
     const category = feed.category;
     const canonicalUrl = buildCanonicalUrl(baseUrl, undefined, category);
     const isUserCustom = feed.sourceType === 'custom';
+    const feedProvider = extractInstitutionIdentity(feed.title);
     const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(feed.targetUrl);
     const hasConfirmedDetails =
       Boolean(feed.keyBenefit) &&
       (feed.rrsoPercent !== undefined || feed.bonusPln !== undefined || (feed.highlights?.length ?? 0) > 0);
+
+    const isFeedResolved = Boolean(feedProvider && hasConfirmedDetails && hasAffiliateTargetUrl);
+    const unresolvedReasons: string[] = [];
+    if (!feedProvider) unresolvedReasons.push('brak wiarygodnej identyfikacji dostawcy w feedzie');
+    if (!hasConfirmedDetails) unresolvedReasons.push('brak potwierdzonych parametrów lub warunków oferty');
+    if (!hasAffiliateTargetUrl) unresolvedReasons.push('brak zweryfikowanego linku docelowego oferty');
 
     records.push({
       id: feed.id,
@@ -589,6 +1090,13 @@ function normalizeUnifiedRecords(
       ...(hasAffiliateTargetUrl ? { internalTrackingUrl: feed.targetUrl } : {}),
       ...(feed.logoUrl ? { logoUrl: feed.logoUrl } : {}),
       partnerDomain: feed.partnerDomain || 'toomasz-money.oferty-kredytowe.pl',
+      ...(feedProvider ? { providerId: feedProvider.providerId, providerName: feedProvider.providerName } : {}),
+      matchResolutionStatus: !isFeedResolved
+        ? 'unresolved_provider_or_conditions'
+        : isUserCustom
+        ? 'custom_verified'
+        : 'matched_provider_product',
+      ...(unresolvedReasons.length > 0 ? { unresolvedReason: unresolvedReasons.join('; ') } : {}),
       keyBenefit: feed.keyBenefit,
       highlights: feed.highlights || [],
       newsKeywords: feed.newsKeywords || tokenizeTitle(feed.title),
@@ -598,8 +1106,8 @@ function normalizeUnifiedRecords(
       updatedAt: feed.lastSyncedAt || nowIso,
       expiresAt: expiresIso,
       sourceVersion: '',
-      // Only custom offers or comparator-confirmed offers satisfy strict step-4 product_card verification
-      confirmedMetrics: Boolean(feed.enabled && isUserCustom && hasAffiliateTargetUrl && hasConfirmedDetails),
+      // Only custom offers with resolved provider/conditions or comparator-confirmed offers satisfy product_card verification
+      confirmedMetrics: Boolean(feed.enabled && isUserCustom && isFeedResolved),
     });
   }
 
@@ -611,6 +1119,8 @@ function normalizeUnifiedRecords(
           r.id,
           r.source,
           r.enabled,
+          r.providerId,
+          r.matchResolutionStatus,
           r.canonicalUrl,
           r.internalTrackingUrl,
           r.rrsoPercent,
