@@ -1,0 +1,40 @@
+RAPORTFINANSOWY24
+ZGODA NA FAZĘ 3 — IMPLEMENTACJA
+Editorial + Commercial Intelligence
+
+Repozytorium: raportfinansowy24-byte/Remix-Bankier-Flow-Studio-do-Pixabay
+
+ZATWIERDZENIE DECYZJI F.1–F.6
+
+F.1 Obliczenia
+Zatwierdzam deterministyczne funkcje TypeScript wyłącznie dla jasno określonych i testowalnych obliczeń. Nie twórz wzorów ani wyników bez wiarygodnych danych wejściowych i jawnych założeń. Integruj z API RF24 tylko wtedy, gdy istnieje właściwy, udokumentowany endpoint. W przeciwnym razie obliczenie pomiń.
+
+F.2 Creative Director
+Reżyserka 9:16 i backend pozostają głównym orkiestratorem generowania. Asystent Live może otrzymać ten sam ustrukturyzowany, zweryfikowany kontekst oraz zakaz wymyślania stawek, warunków i ofert.
+
+F.3 Ocena 60–79 punktów
+Oferty z wynikiem 60–79 domyślnie nie trafiają do skryptu ani renderu. Operator może je włączyć dopiero po jawnym potwierdzeniu w UI oraz po przejściu wszystkich twardych kontroli. Potwierdzenie człowieka nie może omijać blokady świeżości, błędu tożsamości banku, niekompletnych warunków ani błędu walidacji.
+
+F.4 Starsze skrypty
+Zachowaj możliwość odczytu i dotychczasowego renderowania starszych zapisanych skryptów. Pokaż ostrzeżenie, że nie mają pełnych metadanych nowej walidacji. Jeśli stary skrypt zawiera aktywną kartę konkretnej oferty, ponownie sprawdź ofertę. W razie braku potwierdzenia nie renderuj jej jako aktualnej; zaproponuj wariant bez tej oferty.
+
+F.5 Role scen
+Zachowaj pięć obecnych ról używanych przez istniejące komponenty i TTS. Dodaj oddzielne pola `sceneRole` oraz `dataOrigin` i mapowanie wsteczne opisane w raporcie Fazy 2. Nie zastępuj obecnego pola `role` w sposób łamiący zgodność.
+
+F.6 Oznaczanie afiliacji
+Konkretna oferta partnerska ma być jawnie oznaczona na karcie końcowej oraz w metadanych/opisie publikacyjnym, a przykład oferty w narracji ma być jasno przedstawiony jako przykład rynkowy. Użyj tekstu roboczego, np. „Przykład rynkowy · oferta partnerska” i „Materiał zawiera link partnerski”. Przed uznaniem ostatecznego tekstu za zgodny z prawem lub zasadami platform zweryfikuj aktualne wymagania; nie deklaruj gwarantowanej zgodności prawnej.
+
+ZGODA NA ROZPOCZĘCIE FAZY 3
+Zatwierdzam rozpoczęcie implementacji Fazy 3 zgodnie z raportem Fazy 2 i powyższymi decyzjami. Pierwszym zadaniem ma być naprawa błędu `feedOfferMatchesComparator`, a następnie czysta regeneracja `data/unified-offer-catalog.json` z aktualnych źródeł.
+
+ZAKRES I ZABEZPIECZENIA
+1. Przed zmianami zachowaj kopię lub odnotuj hash istniejącego katalogu. Nie używaj go jako źródła prawdy.
+2. Napraw dopasowanie tak, by sama zgodność ogólnych słów typu „pożyczka” lub „gotówkowa” nie łączyła banków. Wymagaj zgodności instytucji i produktu oraz zapobiegaj ponownemu użyciu tego samego rekordu feedu, jeśli jest to właściwe dla kontraktu danych.
+3. Dodaj test regresyjny obejmujący PKO BP, Pekao, Alior, VeloBank i BNP Paribas. Po regeneracji sprawdź identyfikator dostawcy, `canonicalUrl`, `internalTrackingUrl`, logo i korzyści każdego rekordu.
+4. Jeśli źródła nie pozwalają wiarygodnie ustalić dostawcy lub warunków, oznacz rekord jako nierozstrzygnięty i nie przypisuj mu konkretnej karty produktu.
+5. Zanim przejdziesz do kolejnych modułów Fazy 3, pokaż raport z naprawy i testów oraz potwierdź, że katalog nie zawiera już błędnych przypisań.
+6. Zachowaj kompatybilność wsteczną i nie zmieniaj niepowiązanych części działającego procesu.
+7. Nie wdrażaj na produkcję, nie zmieniaj sekretów ani konfiguracji produkcyjnej, nie uruchamiaj harmonogramu, renderów masowych ani publikacji.
+8. Nie rób pushu ani wdrożenia bez osobnej zgody. Po implementacji zatrzymaj się przed Fazą 4/5 i przedstaw zmienione pliki, testy, wyniki, ryzyka oraz rollback.
+
+To zatwierdzenie upoważnia do prac implementacyjnych w Fazie 3 w powyższym zakresie. Nie jest zgodą na wdrożenie produkcyjne ani publikację.

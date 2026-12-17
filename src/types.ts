@@ -61,6 +61,13 @@ export type OfferCategory =
   | 'ubezpieczenia'
   | 'pozostale';
 
+export type OfferMatchResolutionStatus =
+  | 'matched_exact_url'
+  | 'matched_provider_product'
+  | 'comparator_self'
+  | 'custom_verified'
+  | 'unresolved_provider_or_conditions';
+
 export interface UnifiedOfferRecord {
   id: string;
   title: string;
@@ -72,6 +79,10 @@ export interface UnifiedOfferRecord {
   internalTrackingUrl?: string;
   logoUrl?: string;
   partnerDomain: string;
+  providerId?: string;
+  providerName?: string;
+  matchResolutionStatus?: OfferMatchResolutionStatus;
+  unresolvedReason?: string;
   keyBenefit: string;
   highlights: string[];
   newsKeywords: string[];
@@ -221,6 +232,156 @@ export interface StockSearchQueries {
   polishQuery?: string;
 }
 
+export type NewsVerificationStatus =
+  | 'verified_source'
+  | 'ai_enriched_unverified'
+  | 'manual_input';
+
+export interface NewsFactNumericToken {
+  value: number;
+  unit: string;
+  raw: string;
+}
+
+export interface NewsFactItem {
+  fact_id: string;
+  claim: string;
+  numeric_tokens?: NewsFactNumericToken[];
+  source_name: string;
+  source_url: string;
+  publication_date: string;
+  retrieved_at: string;
+  verification_status: NewsVerificationStatus;
+}
+
+export type OfferFreshnessStatus =
+  | 'fresh'
+  | 'expired'
+  | 'source_unavailable'
+  | 'unverified_network';
+
+export interface StructuredOfferSnapshot {
+  offer_id: string;
+  provider: string;
+  provider_id?: string;
+  product_type: OfferCategory;
+  value: number | null;
+  unit: string;
+  conditions: string[];
+  fees: string[];
+  exclusions: string[];
+  source_url: string;
+  internal_tracking_url?: string;
+  retrieved_at: string;
+  valid_until: string | null;
+  freshness_status: OfferFreshnessStatus;
+  freshness_checked_at: string;
+  completeness_ok: boolean;
+  completeness_missing?: string[];
+  match_resolution_status?: OfferMatchResolutionStatus;
+  source_version?: string;
+}
+
+export interface FreshnessCheckResult {
+  offer_id: string;
+  status: OfferFreshnessStatus;
+  checked_at: string;
+  http_status?: number;
+  reason: string;
+  changed_against_snapshot: boolean;
+  changed_fields: string[];
+  fresh_snapshot?: StructuredOfferSnapshot | null;
+  fallback_cta_mode: CtaDecisionMode;
+}
+
+export type FinancialCalculatorKey =
+  | 'deposit_net_belka'
+  | 'mortgage_rate_delta'
+  | 'cash_loan_interest_estimate'
+  | 'real_return_inflation'
+  | 'pit_first_threshold_excess';
+
+export interface FinancialCalculation {
+  calculation_id: string;
+  calculator_key: FinancialCalculatorKey | string;
+  input_values: Record<string, number | string | boolean>;
+  assumptions: string[];
+  calculation_method: string;
+  result: {
+    primary_value: number;
+    unit: string;
+    label: string;
+    breakdown?: Array<{ label: string; value: number; unit: string }>;
+  };
+  currency: 'PLN' | 'EUR' | 'USD' | 'CHF' | '%';
+  calculated_at: string;
+}
+
+export type SceneDataOrigin = 'news' | 'offer' | 'calculation' | 'editorial';
+
+export type EditorialSceneRole =
+  | 'hook'
+  | 'news_fact'
+  | 'viewer_impact'
+  | 'market_example'
+  | 'conditions'
+  | 'payoff'
+  | 'cta';
+
+export type OfferRelevanceBand =
+  | 'approved_candidate'
+  | 'requires_confirmation'
+  | 'rejected';
+
+export interface OfferRelevanceAssessment {
+  score: number;
+  band: OfferRelevanceBand;
+  dimensions: {
+    thematicFit: number;
+    viewerProblemFit: number;
+    freshnessAndCompleteness: number;
+    conditionsNarrability: number;
+    ctaAlignment: number;
+  };
+  blockingReasons: string[];
+  requiresHumanConfirmation: boolean;
+  confirmedByUser?: boolean;
+  confirmedAt?: string;
+}
+
+export type ClaimSeverity = 'critical' | 'warning';
+
+export type ClaimIssueCode =
+  | 'UNATTRIBUTED_NEWS_FACT'
+  | 'UNVERIFIED_NUMBER_IN_NARRATION'
+  | 'OFFER_PRESENTED_AS_NEWS_FACT'
+  | 'INVALID_OR_MISSING_UNIT'
+  | 'MISSING_OFFER_CONDITIONS'
+  | 'INVALID_OR_UNREPRODUCIBLE_CALCULATION'
+  | 'GUARANTEED_PROFIT_CLAIM'
+  | 'CTA_UNSUPPORTED_PROMISE'
+  | 'OFFER_NOT_FRESH_AT_GATE'
+  | 'CROSS_BANK_IDENTITY_MISMATCH'
+  | 'VOICEOVER_BUDGET_DROPPED_CONDITION'
+  | 'MISSING_AFFILIATE_DISCLOSURE';
+
+export interface ClaimValidationIssue {
+  code: ClaimIssueCode;
+  severity: ClaimSeverity;
+  clipIndex?: number;
+  message: string;
+  evidence?: string;
+}
+
+export interface ClaimValidationReport {
+  passed: boolean;
+  criticalCount: number;
+  warningCount: number;
+  issues: ClaimValidationIssue[];
+  checkedAt: string;
+  legacyCompatibilityMode?: boolean;
+}
+
 export interface StockSceneClip {
   index: number;
   startSec: number;
@@ -228,6 +389,13 @@ export interface StockSceneClip {
   targetDurationSec: number;
   role: StockSceneRole;
   roleLabel: string;
+  dataOrigin?: SceneDataOrigin;
+  sceneRole?: EditorialSceneRole;
+  factIds?: string[];
+  offerId?: string;
+  calculationId?: string;
+  protectedFactNumbers?: string[];
+  protectedConditionSummary?: string;
   visualCriteriaPl: string;
   negativeExclusions: string[];
   stockSearchQueries: StockSearchQueries;
@@ -451,6 +619,12 @@ export interface GeneratedScript {
   groundedFactsSummary: string;
   groundingStatus?: 'verified' | 'unavailable' | 'not_requested';
   failoverNotice?: FailoverNotice;
+  newsFacts?: NewsFactItem[];
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  calculation?: FinancialCalculation | null;
+  claimValidation?: ClaimValidationReport;
+  schemaVersion?: 'v1_legacy' | 'v2_editorial_commercial';
   conversionContext?: {
     comparatorBaseUrl: string;
     landingPath: string;
@@ -530,6 +704,11 @@ export interface ScriptGenerationRequest {
   useSearchGrounding: boolean;
   selectedAssets?: SelectedVisualAssetInput[];
   systemPromptDirective?: string;
+  newsFacts?: NewsFactItem[];
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  calculation?: FinancialCalculation | null;
+  allowConditionalOffer60To79?: boolean;
 }
 
 export type GeminiTtsVoice = 'Charon' | 'Kore' | 'Puck' | 'Fenrir' | 'Zephyr';

@@ -1,0 +1,16 @@
+RAPORTFINANSOWY24
+KOREKTA INSTRUKCJI — UTRWALENIE PRAC FAZY 3
+Editorial + Commercial Intelligence
+
+To polecenie zastępuje wcześniejsze zastrzeżenie „nie rób pushu”. Nie zostawiaj zmian wyłącznie w nietrwałym środowisku AI Studio.
+
+1. Etap 3.1 — zachowaj trwale zmiany naprawy `feedOfferMatchesComparator`, test regresyjny i poprawnie zregenerowany `data/unified-offer-catalog.json` w repozytorium GitHub projektu.
+2. Kontynuuj zatwierdzony Etap 3.2 zgodnie z decyzjami F.1–F.6 i zachowaj jego zmiany trwale w repozytorium. Nie usuwaj ani nie nadpisuj zmian Etapu 3.1.
+3. Użyj trwałego checkpointu GitHub: preferowana osobna gałąź/commit lub Pull Request do `raportfinansowy24-byte/Remix-Bankier-Flow-Studio-do-Pixabay`. Jeśli AI Studio synchronizuje bezpośrednio z `main`, najpierw ustal i podaj, czy synchronizacja/push uruchamia wdrożenie produkcyjne. Nie pozwól, by praca została wyłącznie w efemerycznym workspace.
+4. Push/synchronizacja kodu do repozytorium jest dozwolona w celu zachowania pracy. To nie jest zgoda na wdrożenie produkcyjne. Nie uruchamiaj produkcyjnego deploymentu, publikacji, harmonogramu ani masowego generowania.
+5. Jeśli dostępne narzędzie nie pozwala utworzyć trwałego checkpointu bez niezamierzonego wdrożenia, nie porzucaj zmian. Zapisz patch/commit diff i komplet zmienionych plików jako artefakt do odzyskania, a następnie poinformuj właściciela o dokładnym sposobie bezpiecznego przeniesienia.
+6. Przed synchronizacją uruchom wymagane testy dla zakresu. Zachowaj raport wyników oraz hash/wersję zregenerowanego katalogu.
+7. Po zapisie podaj: nazwę repozytorium, gałąź, commit SHA lub URL PR, listę utrwalonych plików, wyniki testów, hash katalogu oraz jasne potwierdzenie, że deployment produkcyjny nie został uruchomiony.
+8. Po Etapie 3.2 zatrzymaj się i przedstaw raport przed dalszymi modułami. Dalsza praca i deployment muszą odpowiadać zatwierdzonym etapom; deployment produkcyjny wymaga osobnej zgody.
+
+Zakres zgody: trwałe zapisanie zmian Etapu 3.1 oraz zatwierdzonego Etapu 3.2 w repozytorium GitHub, z zachowaniem testów i bez wdrożenia produkcyjnego.
