@@ -2,17 +2,29 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   type CanonicalHookFormula,
   type CanonicalVideoFormat,
+  type ClaimValidationReport,
+  type CtaDecisionMode,
+  type EditorialSceneRole,
   type FailoverNotice,
+  type FinancialCalculation,
   type GeminiKeyQuotaSlotStatus,
   type GeminiModelCooldownInfo,
   type GeminiQuotaStatusResponse,
   type GeneratedScript,
   type GroundingSource,
   type MatchedOfferResult,
+  type NewsFactItem,
   type OfferDecisionSnapshot,
+  type OfferRelevanceAssessment,
   type OfferSnapshotCandidate,
+  type SceneDataOrigin,
   type ScriptGenerationRequest,
+  type StructuredOfferSnapshot,
 } from '../src/types.ts';
+import {
+  inferEditorialRoleFromLegacyRole,
+  validateEditorialCommercialClaims,
+} from '../src/utils/claimValidator.ts';
 import {
   evaluateCtaQuality,
   evaluatePreRenderQa,
@@ -25,10 +37,21 @@ import {
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
+import { buildStructuredNewsFacts } from './editorialFacts.ts';
+import { reproduceCalculation } from './financialCalculator.ts';
 import {
+  AFFILIATE_CAPTION_DISCLOSURE_NOTICE,
   resolveOfferDecisionSnapshot,
+  resolveOfferDecisionSyncFromCatalog,
   validateEndCardReadability,
 } from './offerDecision.ts';
+
+export function isEditorialCommercialV2Enabled(): boolean {
+  const raw = String(process.env.EDITORIAL_COMMERCIAL_INTELLIGENCE_V2 ?? 'true')
+    .trim()
+    .toLowerCase();
+  return raw !== 'false' && raw !== '0' && raw !== 'off';
+}
 
 export interface GeminiKeySlot {
   index: number;
@@ -1285,6 +1308,8 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
     }
   }
 
+  const v2Enabled = isEditorialCommercialV2Enabled();
+
   const resolvedDecision = await resolveOfferDecisionSnapshot({
     articleTitle: req.articleTitle,
     articleSummary: req.articleText,
@@ -1293,6 +1318,7 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
     ctaModeOverride: req.ctaModeOverride,
     lockedOfferId: req.lockedOfferId,
     lockedCategoryId: req.lockedCategoryId,
+    allowConditionalOffer60To79: req.allowConditionalOffer60To79,
   });
 
   let snapshot: OfferDecisionSnapshot = req.offerDecisionSnapshot
@@ -1303,9 +1329,62 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
     snapshot = resolvedDecision.snapshot;
   }
 
-  const offerCandidates: OfferSnapshotCandidate[] = resolvedDecision.candidates;
-  const isNeutralCta = snapshot.ctaMode === 'neutral_cta';
-  const publicPortalUrl = snapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
+  let offerCandidates: OfferSnapshotCandidate[] = resolvedDecision.candidates;
+  let activeStructuredOffer: StructuredOfferSnapshot | null =
+    v2Enabled && snapshot.ctaMode === 'product_card'
+      ? req.structuredOffer !== undefined
+        ? req.structuredOffer
+        : resolvedDecision.structuredOffer
+      : null;
+  let offerRelevance: OfferRelevanceAssessment =
+    req.offerRelevance ?? resolvedDecision.offerRelevance;
+
+  // Build isolated data block 1: Editorial newsFacts
+  let newsFacts: NewsFactItem[] = [];
+  if (v2Enabled) {
+    if (Array.isArray(req.newsFacts) && req.newsFacts.length > 0) {
+      newsFacts = req.newsFacts;
+    } else {
+      const baseFacts = buildStructuredNewsFacts({
+        articleTitle: req.articleTitle,
+        articleUrl: req.articleUrl || 'https://www.bankier.pl',
+        sourceName: req.articleUrl ? undefined : 'Bankier.pl',
+        articleFacts: req.articleFacts,
+        summary: req.articleText,
+        source: req.articleUrl ? 'bankier-rss' : 'manual',
+      });
+      if (groundingSources.length > 0 && groundedFactsSummary) {
+        const extraGroundedFacts = buildStructuredNewsFacts({
+          articleTitle: req.articleTitle,
+          articleUrl: groundingSources[0].uri,
+          sourceName: groundingSources[0].title || 'Google Search',
+          summary: groundedFactsSummary,
+          source: 'google-search',
+        }).map((f, idx) => ({
+          ...f,
+          fact_id: `nf-ground-${idx + 1}`,
+        }));
+        newsFacts = [...baseFacts, ...extraGroundedFacts];
+      } else {
+        newsFacts = baseFacts;
+      }
+    }
+  }
+
+  // Build isolated data block 3: Deterministic calculation (Decision F.1: skip -> null unless reproducible inputs/assumptions exist)
+  let calculation: FinancialCalculation | null = null;
+  if (v2Enabled && req.calculation !== undefined && req.calculation !== null) {
+    const verdict = reproduceCalculation(req.calculation);
+    if (!verdict.valid) {
+      throw new Error(
+        `QA_BLOCKED: Przekazane obliczenie finansowe nie jest odtwarzalne deterministycznie (${verdict.reason || 'błąd wzoru'}).`,
+      );
+    }
+    calculation = req.calculation;
+  }
+
+  let isNeutralCta = snapshot.ctaMode === 'neutral_cta';
+  let publicPortalUrl = snapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
 
   const sceneCountDirective =
     req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
@@ -1326,6 +1405,79 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
       ? `\n=== WYODĘBNIONE TWARDE LICZBY I FAKTY Z ARTYKUŁU ===\n${req.articleFacts.map((f) => `- ${f}`).join('\n')}`
       : '';
 
+  const v2DataSplitBlock = v2Enabled
+    ? `
+=== IZOLOWANE BLOKI DANYCH V2 (NIE MIESZAJ ŹRÓDEŁ!) ===
+1. FAKTY REDAKCYJNE ("newsFacts" — jedyne źródło dla scen news_fact / dataOrigin="news"):
+${JSON.stringify(
+  newsFacts.map((f) => ({
+    fact_id: f.fact_id,
+    claim: f.claim,
+    numeric_tokens: (f.numeric_tokens || []).map((t) => t.raw),
+    source_name: f.source_name,
+    source_url: f.source_url,
+    publication_date: f.publication_date,
+    verification_status: f.verification_status,
+  })),
+  null,
+  2,
+)}
+
+2. MIGAWKA OFERTY ("structuredOffer" — WYŁĄCZNIE jako przykład rynkowy dla scen "market_example" i "conditions" z dataOrigin="offer"; NIGDY jako treść newsa ani scena 1!):
+${
+  activeStructuredOffer
+    ? JSON.stringify(
+        {
+          offer_id: activeStructuredOffer.offer_id,
+          provider: activeStructuredOffer.provider,
+          product_type: activeStructuredOffer.product_type,
+          value: activeStructuredOffer.value,
+          unit: activeStructuredOffer.unit,
+          conditions: activeStructuredOffer.conditions,
+          fees: activeStructuredOffer.fees,
+          exclusions: activeStructuredOffer.exclusions,
+          valid_until: activeStructuredOffer.valid_until,
+          freshness_status: activeStructuredOffer.freshness_status,
+        },
+        null,
+        2,
+      )
+    : 'null — brak aktywnej oferty produktowej. NIE wymieniaj konkretnych banków ani ofert handlowych spoza newsFacts!'
+}
+
+3. DETERMINISTYCZNE OBLICZENIE ("calculation" — dla sceny dataOrigin="calculation"):
+${
+  calculation
+    ? JSON.stringify(
+        {
+          calculation_id: calculation.calculation_id,
+          calculator_key: calculation.calculator_key,
+          input_values: calculation.input_values,
+          assumptions: calculation.assumptions,
+          result: calculation.result,
+          currency: calculation.currency,
+        },
+        null,
+        2,
+      )
+    : 'null — brak zweryfikowanego obliczenia; NIE twórz własnych symulacji ani wyliczonych kwot!'
+}
+
+ZASADY ROZDZIAŁU WARSTWY REDAKCYJNEJ I KOMERCYJNEJ V2 (KRYTYCZNE):
+- Do KAŻDEJ sceny w "clips[]" dopisz jawnie "dataOrigin" ("news" | "offer" | "calculation" | "editorial") oraz "sceneRole" ("hook" | "news_fact" | "viewer_impact" | "market_example" | "conditions" | "payoff" | "cta"), zachowując kompatybilne pole "role" ("hook" | "fact" | "proof" | "context" | "payoff_cta").
+- Scena 1 ("role": "hook", "sceneRole": "hook") ma "dataOrigin": "news" albo "editorial", NIGDY "offer" i NIGDY nazwy oferty handlowej jako otwarcia reklamowego.
+- Sceny faktowe ("dataOrigin": "news" / "sceneRole": "news_fact") MUSZĄ podać tablicę "factIds" wskazującą fakt z "newsFacts[]" i mogą używać WYŁĄCZNIE liczb z "newsFacts[]".
+${
+  activeStructuredOffer
+    ? `- Ponieważ aktywna jest oferta "${activeStructuredOffer.provider}" (ID: ${activeStructuredOffer.offer_id}):
+  * Jedna scena środka powinna mieć "sceneRole": "market_example", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "proof" i zaczynać się jawnie jako przykład rynkowy (np. "Przykładowo w ofercie partnerskiej..."). Zachowaj DOKŁADNĄ jednostkę oferty ("${activeStructuredOffer.unit || '%'}")!
+  * Następna scena (albo ta sama, gdy 4–5 scen) musi mieć "sceneRole": "conditions", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "context" i zwięźle podać kluczowy warunek/opłatę/wyłączenie ze structuredOffer oraz wpisać go do "protectedConditionSummary"!`
+    : '- Brak aktywnej oferty produktowej: żadna scena NIE może mieć dataOrigin="offer", sceneRole="market_example" ani pola "offerId".'
+}
+- Dla każdej sceny podaj w "protectedFactNumbers" tablicę użytych w niej zweryfikowanych liczb/jednostek (np. ["5,75%", "1200 zł"]), których późniejsza redakcja nie może przekręcić.
+- ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji") oraz ZAKAZ wymyślania liczb nieobecnych w newsFacts/structuredOffer/calculation!`
+    : '';
+
   const userPrompt = `Przekształć poniższy news finansowy w kompletny, wieloscenowy skrypt 9:16 pod automatyczne dopasowanie pionowych klipów stockowych Full HD (Pixabay + Pexels) wraz z pełnym 12-punktowym pakietem automatyzacji publikacji dla raport-finansowy24.pl:
 
 === NEWS ŹRÓDŁOWY ===
@@ -1333,7 +1485,7 @@ Tytuł: ${req.articleTitle}
 Kategoria: ${req.articleCategory || 'wiadomosci'}
 Treść: ${req.articleText}
 ${req.articleUrl ? `URL: ${req.articleUrl}` : ''}${extractedFactsBlock}
-${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${groundedFactsSummary}` : ''}
+${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${groundedFactsSummary}` : ''}${v2DataSplitBlock}
 
 === PARAMETRY GENERACJI ===
 - Formuła hooka ("hookFormula"): ${req.hookFormula === 'auto' ? 'Wybierz jedną z: contrarian | warning | ranking' : normalizeCanonicalHookFormula(req.hookFormula) || 'warning'} (jawnie w polu "hookFormula" jako contrarian | warning | ranking!)
@@ -1361,7 +1513,7 @@ ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${g
   * Wygeneruj dokładnie 3 warianty w "ctaAlternatives" dla ostatniej sceny zgodne z trybem ${snapshot.ctaMode}${isNeutralCta ? ' (neutralne domknięcia informacyjne bez linków afiliacyjnych)' : ` (prowadzące na raport-finansowy24.pl dla: ${snapshot.displayLabel})`} z zapisem słownym w "ctaVoiceoverPl".
 
 === 12 PUNKTÓW AUTOMATYZACJI (WYMAGANE POLA "socialMeta" ORAZ "automationPack" — ZWIĘŹLE!) ===
-- Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5 polskich fraz SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj klikalny tytuł pod wyszukiwanie. W opisach TikTok, YouTube Shorts i Instagram Reels daj 1–2 krótkie zdania z głównymi słowami kluczowymi, po 3–5 tagów${isNeutralCta ? ' oraz odniesienie do źródła Bankier.pl (BEZ karty ofertowej).' : ` oraz kanoniczny deep link "${publicPortalUrl}" (BEZ surowych linków partnerskich).`}
+- Punkt 2 i 3 ("socialMeta" + "seoKeywords"): Dobierz 5 polskich fraz SEO ("seoKeywords"). W "socialMeta.youtubeShorts.title" daj klikalny tytuł pod wyszukiwanie. W opisach TikTok, YouTube Shorts i Instagram Reels daj 1–2 krótkie zdania z głównymi słowami kluczowymi, po 3–5 tagów${isNeutralCta ? ' oraz odniesienie do źródła Bankier.pl (BEZ karty ofertowej).' : snapshot.ctaMode === 'product_card' ? ` oraz kanoniczny deep link "${publicPortalUrl}" z jawnym oznaczeniem "${AFFILIATE_CAPTION_DISCLOSURE_NOTICE}" (BEZ surowych linków partnerskich).` : ` oraz kanoniczny deep link "${publicPortalUrl}" (BEZ surowych linków partnerskich).`}
 - Punkt 4 ("endScreenAndCards"): Krótki tekst karty ("cardHookText"), akcja ekranu końcowego ("endScreenCta": "${snapshot.displayCta}") oraz przypięty komentarz ("pinnedComment"${isNeutralCta ? ' — neutralne pytanie lub szczegóły w źródle, BEZ linków afiliacyjnych' : ` zawierający dokładnie "${publicPortalUrl}", BEZ innych domen`}).
 - Punkt 5 ("thumbnailConcept"): Motyw wizualny ("visualMotif"), 2–4 słowa tekstu${isNeutralCta ? '' : ' + raport-finansowy24.pl'} ("overlayWords") oraz wskazówka kontrastu ("contrastStyleNote").
 - Punkt 7 ("blogPostOutline"): Zwięzły szkielet wpisu SEO: "seoTitle", "metaDescription" (1 zdanie), 3 nagłówki "h2Sections", krótki szkic "shortDraftPl" (MAX 40–65 słów!) oraz "ctaUrl" równe "${isNeutralCta ? 'https://www.bankier.pl' : publicPortalUrl}".
@@ -1504,6 +1656,33 @@ Zasady spójności z zamrożonym snapshotem:
             targetDurationSec: { type: Type.NUMBER },
             role: { type: Type.STRING },
             roleLabel: { type: Type.STRING },
+            dataOrigin: {
+              type: Type.STRING,
+              enum: ['news', 'offer', 'calculation', 'editorial'],
+            },
+            sceneRole: {
+              type: Type.STRING,
+              enum: [
+                'hook',
+                'news_fact',
+                'viewer_impact',
+                'market_example',
+                'conditions',
+                'payoff',
+                'cta',
+              ],
+            },
+            factIds: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            offerId: { type: Type.STRING },
+            calculationId: { type: Type.STRING },
+            protectedFactNumbers: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            protectedConditionSummary: { type: Type.STRING },
             visualCriteriaPl: { type: Type.STRING },
             negativeExclusions: {
               type: Type.ARRAY,
@@ -1802,9 +1981,17 @@ Zasady spójności z zamrożonym snapshotem:
       const clipsForRewrite = (Array.isArray(parsed.clips) ? parsed.clips : []).map((clip, i) => ({
         index: clip.index ?? i + 1,
         role: clip.role,
+        ...(clip.sceneRole ? { sceneRole: clip.sceneRole } : {}),
+        ...(clip.dataOrigin ? { dataOrigin: clip.dataOrigin } : {}),
         words: String(clip.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length,
         voiceoverPl: clip.voiceoverPl,
         onScreenText: clip.onScreenText,
+        ...(Array.isArray(clip.protectedFactNumbers) && clip.protectedFactNumbers.length > 0
+          ? { protectedFactNumbers: clip.protectedFactNumbers }
+          : {}),
+        ...(clip.protectedConditionSummary
+          ? { protectedConditionSummary: clip.protectedConditionSummary }
+          : {}),
       }));
       const targetPerScene = Math.max(4, Math.floor(40 / Math.max(1, clipsForRewrite.length)));
       const currentTotal = countVoiceoverWords(parsed);
@@ -1821,6 +2008,7 @@ TWARDE ZASADY:
           ? 'neutralne CTA max 7–8 słów (np. "Zobacz pełną analizę tej zmiany w źródle.").'
           : 'krótkie CTA z payoffem max 8–9 słów (np. "Policz w kalkulatorze na raport finansowy dwadzieścia cztery kropka pl." albo "Porównaj oferty na raport finansowy dwadzieścia cztery kropka pl.").'
       }
+- ZACHOWAJ wszystkie chronione liczby/jednostki ("protectedFactNumbers") oraz kluczowe warunki/wyłączenia oferty ("protectedConditionSummary") i oznaczenie przykładu rynkowego w scenie "market_example". NIE dopisuj nowych liczb!
 - Liczby, kwoty, procenty${isNeutralCta ? '' : ' i domenę'} w voiceoverPl zapisz słownie po polsku.
 - Nie ucinaj słów w pół zdania — każda scena musi być pełnym krótkim zdaniem.
 
@@ -1835,7 +2023,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
             contents: compactRewritePrompt,
             config: {
               systemInstruction:
-                'Jesteś bezkompromisowym redaktorem krótkich filmów 9:16. Skracasz voiceoverPl do 38–45 słów łącznie (<=330 znaków) dla całego filmu, po 4–5 słów na scenę, zachowując liczby i naturalne polskie zdania.',
+                'Jesteś bezkompromisowym redaktorem krótkich filmów 9:16. Skracasz voiceoverPl do 38–45 słów łącznie (<=330 znaków) dla całego filmu, po 4–5 słów na scenę, zachowując chronione liczby, jednostki i warunki oferty oraz naturalne polskie zdania.',
               responseMimeType: 'application/json',
               responseSchema: compactClipsSchema,
             },
@@ -1917,96 +2105,144 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     );
   }
 
-  const sanitizePublicPortalText = (rawText: string, replaceAffiliateWithUrl: string): string => {
-    let out = String(rawText || '')
-      .replace(/https?:\/\/(?:tmlead\.pl|toomasz-money\.oferty-kredytowe\.pl)[^\s)]*/gi, replaceAffiliateWithUrl)
-      .trim();
-    if (replaceAffiliateWithUrl) {
-      out = out.replace(/https?:\/\/raport-finansowy24\.pl\/?(?![^\s)]+)/gi, replaceAffiliateWithUrl);
+  const sanitizePublicPortalText = (raw: string, replacementUrl: string): string => {
+    const safeTarget = replacementUrl.trim();
+    const cleaned = String(raw || '')
+      .replace(/https?:\/\/(?:[a-z0-9-]+\.)*tmlead\.pl[^\s)"']*/gi, safeTarget || 'https://www.bankier.pl')
+      .replace(/https?:\/\/(?:[a-z0-9-]+\.)*oferty-kredytowe\.pl[^\s)"']*/gi, safeTarget || 'https://www.bankier.pl')
+      .replace(/\btoomasz-money\.oferty-kredytowe\.pl[^\s)"']*/gi, safeTarget ? safeTarget.replace(/^https?:\/\//i, '') : 'bankier.pl');
+    if (!safeTarget) {
+      return cleaned.replace(/https?:\/\/raport-finansowy24\.pl[^\s)"']*/gi, 'https://www.bankier.pl').trim();
     }
-    return out;
+    return cleaned.trim();
   };
 
-  let matchedOffer: MatchedOfferResult | null = null;
-  if (req.offerMode !== 'none' && !isNeutralCta) {
-    const rawPinned = parsed.matchedOffer?.pinnedCommentText || '';
-    const cleanPinned = sanitizePublicPortalText(rawPinned, publicPortalUrl);
-    const hasExactCanonical = cleanPinned.includes(publicPortalUrl);
-    const hasAnyPortalDomain = cleanPinned.includes('raport-finansowy24.pl');
-    const finalPinned = hasExactCanonical
-      ? cleanPinned
-      : hasAnyPortalDomain
-      ? cleanPinned.replace(/https?:\/\/raport-finansowy24\.pl[^\s)]*/gi, publicPortalUrl)
-      : `${cleanPinned || snapshot.displayCta} 👉 ${publicPortalUrl}`.trim();
+  const ensureAffiliateDisclosure = (rawText: string, ctaMode: CtaDecisionMode): string => {
+    const clean = String(rawText || '').trim();
+    if (!v2Enabled || ctaMode !== 'product_card') return clean;
+    if (/oferta\s+partnerska/i.test(clean) && /link\s+partnerski/i.test(clean)) {
+      return clean;
+    }
+    return clean
+      ? `${clean}\n\n${AFFILIATE_CAPTION_DISCLOSURE_NOTICE}`
+      : AFFILIATE_CAPTION_DISCLOSURE_NOTICE;
+  };
 
-    matchedOffer = {
-      offerId: snapshot.offerId || snapshot.calculatorId || snapshot.categoryId || snapshot.id,
-      title: snapshot.displayLabel,
-      categoryLabel:
-        parsed.matchedOffer?.categoryLabel ||
-        (snapshot.ctaMode === 'category_or_calculator_card' ? 'Kategoria / Kalkulator' : 'Oferta finansowa'),
-      targetUrl: publicPortalUrl,
-      canonicalUrl: publicPortalUrl,
-      ...(snapshot.internalTrackingUrl ? { internalTrackingUrl: snapshot.internalTrackingUrl } : {}),
-      ctaMode: snapshot.ctaMode,
-      ...(snapshot.categoryId ? { categoryId: snapshot.categoryId } : {}),
-      ...(snapshot.calculatorId ? { calculatorId: snapshot.calculatorId } : {}),
-      displayValue: snapshot.displayValue,
-      displayBenefit: snapshot.displayBenefit,
-      displayCta: snapshot.displayCta,
-      snapshotId: snapshot.id,
-      relevanceScore: snapshot.fitScore,
-      relevanceReason: snapshot.fitReason,
-      clip3BridgeLine:
-        parsed.matchedOffer?.clip3BridgeLine ||
-        `${snapshot.displayCta.replace(/raport-finansowy24\.pl/gi, '').trim()} na raport finansowy dwadzieścia cztery kropka pl.`,
-      pinnedCommentText: finalPinned,
-      ...((snapshot.logoUrl || parsed.matchedOffer?.logoUrl)
-        ? { logoUrl: snapshot.logoUrl || parsed.matchedOffer?.logoUrl }
-        : {}),
-      ...(snapshot.displayValue ? { highlights: [snapshot.displayBenefit, snapshot.displayValue].filter(Boolean) } : {}),
+  const buildOfferAndMetaPayload = (
+    targetSnapshot: OfferDecisionSnapshot,
+    structured: StructuredOfferSnapshot | null,
+  ) => {
+    const targetNeutral = targetSnapshot.ctaMode === 'neutral_cta';
+    const targetUrl = targetSnapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
+    let nextMatchedOffer: MatchedOfferResult | null = null;
+    if (req.offerMode !== 'none' && !targetNeutral) {
+      const rawPinned = parsed.matchedOffer?.pinnedCommentText || '';
+      const cleanPinned = sanitizePublicPortalText(rawPinned, targetUrl);
+      const hasExactCanonical = cleanPinned.includes(targetUrl);
+      const hasAnyPortalDomain = cleanPinned.includes('raport-finansowy24.pl');
+      let finalPinned = hasExactCanonical
+        ? cleanPinned
+        : hasAnyPortalDomain
+        ? cleanPinned.replace(/https?:\/\/raport-finansowy24\.pl[^\s)]*/gi, targetUrl)
+        : `${cleanPinned || targetSnapshot.displayCta} 👉 ${targetUrl}`.trim();
+      if (v2Enabled && targetSnapshot.ctaMode === 'product_card' && !/link\s+partnerski/i.test(finalPinned)) {
+        finalPinned = `${finalPinned} | ${AFFILIATE_CAPTION_DISCLOSURE_NOTICE}`.trim();
+      }
+
+      nextMatchedOffer = {
+        offerId:
+          targetSnapshot.offerId ||
+          targetSnapshot.calculatorId ||
+          targetSnapshot.categoryId ||
+          targetSnapshot.id,
+        title: targetSnapshot.displayLabel,
+        categoryLabel:
+          parsed.matchedOffer?.categoryLabel ||
+          (targetSnapshot.ctaMode === 'category_or_calculator_card'
+            ? 'Kategoria / Kalkulator'
+            : 'Oferta finansowa'),
+        targetUrl,
+        canonicalUrl: targetUrl,
+        ...(targetSnapshot.internalTrackingUrl
+          ? { internalTrackingUrl: targetSnapshot.internalTrackingUrl }
+          : {}),
+        ctaMode: targetSnapshot.ctaMode,
+        ...(targetSnapshot.categoryId ? { categoryId: targetSnapshot.categoryId } : {}),
+        ...(targetSnapshot.calculatorId ? { calculatorId: targetSnapshot.calculatorId } : {}),
+        displayValue: targetSnapshot.displayValue,
+        displayBenefit: targetSnapshot.displayBenefit,
+        displayCta: targetSnapshot.displayCta,
+        snapshotId: targetSnapshot.id,
+        relevanceScore: targetSnapshot.fitScore,
+        relevanceReason: targetSnapshot.fitReason,
+        clip3BridgeLine:
+          parsed.matchedOffer?.clip3BridgeLine ||
+          `${targetSnapshot.displayCta.replace(/raport-finansowy24\.pl/gi, '').trim()} na raport finansowy dwadzieścia cztery kropka pl.`,
+        pinnedCommentText: finalPinned,
+        ...((targetSnapshot.logoUrl || parsed.matchedOffer?.logoUrl)
+          ? { logoUrl: targetSnapshot.logoUrl || parsed.matchedOffer?.logoUrl }
+          : {}),
+        ...(targetSnapshot.displayValue
+          ? { highlights: [targetSnapshot.displayBenefit, targetSnapshot.displayValue].filter(Boolean) }
+          : {}),
+      };
+    }
+
+    const applyCaptionDisclosure = (raw: string) => {
+      const sanitized = targetNeutral
+        ? sanitizePublicPortalText(raw, '')
+        : sanitizePublicPortalText(raw, targetUrl);
+      if (v2Enabled && targetSnapshot.ctaMode === 'product_card' && structured) {
+        return ensureAffiliateDisclosure(sanitized, targetSnapshot.ctaMode);
+      }
+      return sanitized;
     };
-  }
 
-  const normalizedSocialMeta = parsed.socialMeta
-    ? {
-        tiktok: {
-          ...parsed.socialMeta.tiktok,
-          caption: isNeutralCta
-            ? sanitizePublicPortalText(parsed.socialMeta.tiktok.caption, '')
-            : sanitizePublicPortalText(parsed.socialMeta.tiktok.caption, publicPortalUrl),
-        },
-        youtubeShorts: {
-          ...parsed.socialMeta.youtubeShorts,
-          caption: isNeutralCta
-            ? sanitizePublicPortalText(parsed.socialMeta.youtubeShorts.caption, '')
-            : sanitizePublicPortalText(parsed.socialMeta.youtubeShorts.caption, publicPortalUrl),
-        },
-        instagramReels: {
-          ...parsed.socialMeta.instagramReels,
-          caption: isNeutralCta
-            ? sanitizePublicPortalText(parsed.socialMeta.instagramReels.caption, '')
-            : sanitizePublicPortalText(parsed.socialMeta.instagramReels.caption, publicPortalUrl),
-        },
-      }
-    : parsed.socialMeta;
+    const nextSocialMeta = parsed.socialMeta
+      ? {
+          tiktok: {
+            ...parsed.socialMeta.tiktok,
+            caption: applyCaptionDisclosure(parsed.socialMeta.tiktok.caption),
+          },
+          youtubeShorts: {
+            ...parsed.socialMeta.youtubeShorts,
+            caption: applyCaptionDisclosure(parsed.socialMeta.youtubeShorts.caption),
+          },
+          instagramReels: {
+            ...parsed.socialMeta.instagramReels,
+            caption: applyCaptionDisclosure(parsed.socialMeta.instagramReels.caption),
+          },
+        }
+      : parsed.socialMeta;
 
-  const normalizedAutomationPack = parsed.automationPack
-    ? {
-        ...parsed.automationPack,
-        endScreenAndCards: {
-          ...parsed.automationPack.endScreenAndCards,
-          endScreenCta: snapshot.displayCta,
-          pinnedComment: isNeutralCta
-            ? sanitizePublicPortalText(parsed.automationPack.endScreenAndCards.pinnedComment, '')
-            : matchedOffer?.pinnedCommentText || `${snapshot.displayCta} 👉 ${publicPortalUrl}`,
-        },
-        blogPostOutline: {
-          ...parsed.automationPack.blogPostOutline,
-          ctaUrl: isNeutralCta ? 'https://www.bankier.pl' : publicPortalUrl,
-        },
-      }
-    : undefined;
+    const nextAutomationPack = parsed.automationPack
+      ? {
+          ...parsed.automationPack,
+          endScreenAndCards: {
+            ...parsed.automationPack.endScreenAndCards,
+            endScreenCta: targetSnapshot.displayCta,
+            pinnedComment: targetNeutral
+              ? sanitizePublicPortalText(parsed.automationPack.endScreenAndCards.pinnedComment, '')
+              : nextMatchedOffer?.pinnedCommentText || `${targetSnapshot.displayCta} 👉 ${targetUrl}`,
+          },
+          blogPostOutline: {
+            ...parsed.automationPack.blogPostOutline,
+            ctaUrl: targetNeutral ? 'https://www.bankier.pl' : targetUrl,
+          },
+        }
+      : undefined;
+
+    return {
+      matchedOffer: nextMatchedOffer,
+      socialMeta: nextSocialMeta,
+      automationPack: nextAutomationPack,
+    };
+  };
+
+  let offerAndMeta = buildOfferAndMetaPayload(snapshot, activeStructuredOffer);
+  let matchedOffer = offerAndMeta.matchedOffer;
+  let normalizedSocialMeta = offerAndMeta.socialMeta;
+  let normalizedAutomationPack = offerAndMeta.automationPack;
 
   const defaultSourceLabel =
     String(parsed.sourceLabel || '').trim() ||
@@ -2015,6 +2251,18 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     )
       ? 'Źródło: Bankier.pl / dane ZUS'
       : 'Źródło: Bankier.pl');
+
+  const VALID_DATA_ORIGINS = new Set<SceneDataOrigin>(['news', 'offer', 'calculation', 'editorial']);
+  const VALID_SCENE_ROLES = new Set<EditorialSceneRole>([
+    'hook',
+    'news_fact',
+    'viewer_impact',
+    'market_example',
+    'conditions',
+    'payoff',
+    'cta',
+  ]);
+  const defaultFactIdList = newsFacts.length > 0 ? [newsFacts[0].fact_id] : undefined;
 
   const normalizeClipsTimeline = (
     rawClips: typeof parsed.clips,
@@ -2038,10 +2286,73 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         role === 'fact' || role === 'proof' || role === 'context'
           ? String(c.sourceLabel || '').trim() || defaultSourceLabel
           : undefined;
+
+      // V2 additive metadata normalization preserving legacy `role` (Decision F.5)
+      let sceneRole: EditorialSceneRole | undefined = c.sceneRole;
+      let dataOrigin: SceneDataOrigin | undefined = c.dataOrigin;
+      let factIds = Array.isArray(c.factIds)
+        ? c.factIds.map((f) => String(f || '').trim()).filter(Boolean)
+        : undefined;
+      let offerId = typeof c.offerId === 'string' && c.offerId.trim() ? c.offerId.trim() : undefined;
+      let calculationId =
+        typeof c.calculationId === 'string' && c.calculationId.trim()
+          ? c.calculationId.trim()
+          : undefined;
+
+      if (v2Enabled) {
+        if (!sceneRole || !VALID_SCENE_ROLES.has(sceneRole)) {
+          sceneRole = inferEditorialRoleFromLegacyRole({ role, index: idx + 1 }, arr.length);
+        }
+        if (isFirst) sceneRole = 'hook';
+        if (isLast) sceneRole = 'cta';
+
+        if (!dataOrigin || !VALID_DATA_ORIGINS.has(dataOrigin)) {
+          if (sceneRole === 'news_fact') dataOrigin = 'news';
+          else if (sceneRole === 'market_example' || sceneRole === 'conditions') dataOrigin = 'offer';
+          else if (calculationId && calculation) dataOrigin = 'calculation';
+          else dataOrigin = 'editorial';
+        }
+
+        if (isFirst) {
+          dataOrigin = dataOrigin === 'news' ? 'news' : 'editorial';
+          offerId = undefined;
+        }
+        if (isLast) {
+          dataOrigin = 'editorial';
+          offerId = undefined;
+        }
+
+        if (!activeStructuredOffer) {
+          if (dataOrigin === 'offer') dataOrigin = 'editorial';
+          if (sceneRole === 'market_example' || sceneRole === 'conditions') {
+            sceneRole = 'viewer_impact';
+          }
+          offerId = undefined;
+        } else if (dataOrigin === 'offer' && !offerId) {
+          offerId = activeStructuredOffer.offer_id;
+        }
+
+        if (!calculation) {
+          if (dataOrigin === 'calculation') dataOrigin = 'editorial';
+          calculationId = undefined;
+        } else if (dataOrigin === 'calculation' && !calculationId) {
+          calculationId = calculation.calculation_id;
+        }
+
+        if ((dataOrigin === 'news' || sceneRole === 'news_fact') && (!factIds || factIds.length === 0)) {
+          factIds = defaultFactIdList;
+        }
+      }
+
       return {
         ...c,
         index: idx + 1,
         role,
+        ...(sceneRole ? { sceneRole } : {}),
+        ...(dataOrigin ? { dataOrigin } : {}),
+        ...(factIds && factIds.length > 0 ? { factIds } : {}),
+        ...(offerId ? { offerId } : {}),
+        ...(calculationId ? { calculationId } : {}),
         startSec,
         endSec,
         targetDurationSec: Number(dur.toFixed(1)),
@@ -2269,7 +2580,38 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       triggersUsed: normalizedTriggers,
       ctaMode: snapshot.ctaMode,
     });
-    const combinedErrors = [...new Set([...rQa.errors, ...pQa.errors])];
+    let claimValidation: ClaimValidationReport | undefined;
+    const claimCriticalErrors: string[] = [];
+    if (v2Enabled) {
+      const draftForClaim: GeneratedScript = {
+        scriptTitle: parsed.scriptTitle || req.articleTitle,
+        sourceLabel: defaultSourceLabel,
+        totalDurationSec: computedDurationSec || parsed.totalDurationSec || 20,
+        hookAnalysis: parsed.hookAnalysis,
+        matchedOffer,
+        offerDecisionSnapshot: snapshot,
+        clips: clipsToCheck,
+        fullVoiceoverPl: clipsToCheck.map((c) => c.voiceoverPl).join(' '),
+        socialMeta: normalizedSocialMeta,
+        groundingSources,
+        groundedFactsSummary,
+        newsFacts,
+        structuredOffer: activeStructuredOffer,
+        offerRelevance,
+        calculation,
+        schemaVersion: 'v2_editorial_commercial',
+      };
+      claimValidation = validateEditorialCommercialClaims(draftForClaim, {
+        requireAffiliateDisclosure: snapshot.ctaMode === 'product_card',
+      });
+      for (const issue of claimValidation.issues) {
+        if (issue.severity === 'critical') {
+          claimCriticalErrors.push(`[${issue.code}] ${issue.message}`);
+        }
+      }
+    }
+
+    const combinedErrors = [...new Set([...rQa.errors, ...pQa.errors, ...claimCriticalErrors])];
     const minClips = requestedSceneCount ?? 4;
     if (clipsToCheck.length < minClips) {
       combinedErrors.push(
@@ -2277,8 +2619,11 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       );
     }
     const passed =
-      rQa.passed && pQa.status !== 'blocked' && clipsToCheck.length >= minClips;
-    return { retentionQa: rQa, preQa: pQa, combinedErrors, passed };
+      rQa.passed &&
+      pQa.status !== 'blocked' &&
+      (!claimValidation || claimValidation.passed) &&
+      clipsToCheck.length >= minClips;
+    return { retentionQa: rQa, preQa: pQa, claimValidation, combinedErrors, passed };
   };
 
   let fullQa = evaluateFullScriptQa(finalClips);
@@ -2308,16 +2653,18 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     };
 
     const currentTotalWords = retentionQa.totalVoiceoverWords;
-    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA i Pre-Render QA, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
+    const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, Pre-Render QA i Claim Validation, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
 OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: ${RETENTION_QA_HARD_MAX_WORDS} słowa łącznie, max 4–6 słów na scenę!).
 
 WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 
 ZASADY NAPRAWY:
-- Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką, gdy naturalnie wzmacnia hook, albo konkretnej, opartej na faktach stawki/konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera lukę ciekawości).
-- Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. Usuń poboczne liczby/fakty, zamiast wciskać je dla tempa; odpowiedź/payoff ma paść przed prośbą CTA.
-- Każda liczba w treści i napisach MUSI mieć jednostkę (%, zł, PLN, lat itp.) oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
+- Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką, gdy naturalnie wzmacnia hook, albo konkretnej, opartej na faktach stawki/konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera lukę ciekawości). NIGDY nazwy banku/oferty w Scenie 1.
+- Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
+- Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
+- ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji").
+- Jeśli istnieje scena "market_example", MUSI zawierać jawne oznaczenie przykładu rynkowego (np. "Przykładowo w ofercie..."), a scena "conditions" MUSI zachować "protectedConditionSummary".
 - ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
 - Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników i ZERO CTA / nazwy raport-finansowy24.pl przed ostatnią sceną!
 - Ostatnia scena ("payoff_cta"): max 8–9 słów, ZERO formułek typu „dobrze sprawdź” ani gołego „sprawdź na raport...”. ${
@@ -2326,15 +2673,34 @@ ZASADY NAPRAWY:
         : 'Użyj konkretnego czasownika payoffu („Policz w kalkulatorze”, „Porównaj oferty”, „Sprawdź ranking”) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).'
     }
 - Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}
+${
+  activeStructuredOffer
+    ? `- Warunki oferty ("${activeStructuredOffer.provider}"): ${[
+        ...activeStructuredOffer.conditions,
+        ...activeStructuredOffer.fees,
+        ...activeStructuredOffer.exclusions,
+      ]
+        .slice(0, 3)
+        .join(' ; ')}`
+    : ''
+}
 
 OBECNE SCENY (z liczbą słów):
 ${JSON.stringify(
   finalClips.map((c) => ({
     index: c.index,
     role: c.role,
+    ...(c.sceneRole ? { sceneRole: c.sceneRole } : {}),
+    ...(c.dataOrigin ? { dataOrigin: c.dataOrigin } : {}),
     words: String(c.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length,
     voiceoverPl: c.voiceoverPl,
     onScreenText: c.onScreenText,
+    ...(Array.isArray(c.protectedFactNumbers) && c.protectedFactNumbers.length > 0
+      ? { protectedFactNumbers: c.protectedFactNumbers }
+      : {}),
+    ...(c.protectedConditionSummary
+      ? { protectedConditionSummary: c.protectedConditionSummary }
+      : {}),
   })),
   null,
   2,
@@ -2348,7 +2714,7 @@ ${JSON.stringify(
           contents: repairPrompt,
           config: {
             systemInstruction:
-              'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA i Pre-Render QA: skracasz łączny voiceoverPl wszystkich scen do 38–48 słów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.',
+              'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do 38–48 słów, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.',
             responseMimeType: 'application/json',
             responseSchema: repairSchema,
           },
@@ -2396,6 +2762,70 @@ ${JSON.stringify(
         repairErr instanceof Error ? repairErr.message : String(repairErr),
       );
     }
+  }
+
+  // Decision F.3 / word-budget rule: if conditions could not fit and only offer-condition blockers remain (and offer wasn't manually locked),
+  // gracefully remove the concrete offer and fall back to category/calculator/neutral CTA instead of shipping a condition-free ad.
+  if (
+    v2Enabled &&
+    !fullQa.passed &&
+    activeStructuredOffer &&
+    !req.lockedOfferId &&
+    fullQa.retentionQa.passed &&
+    fullQa.preQa.status !== 'blocked' &&
+    fullQa.claimValidation &&
+    fullQa.claimValidation.issues
+      .filter((i) => i.severity === 'critical')
+      .every(
+        (i) =>
+          i.code === 'VOICEOVER_BUDGET_DROPPED_CONDITION' ||
+          i.code === 'MISSING_OFFER_CONDITIONS',
+      )
+  ) {
+    const downgraded = resolveOfferDecisionSyncFromCatalog({
+      catalog: resolvedDecision.catalog,
+      articleTitle: req.articleTitle,
+      articleSummary: req.articleText,
+      articleCategory: req.articleCategory,
+      offerMode: req.offerMode,
+      ctaModeOverride: 'category_or_calculator_card',
+      lockedCategoryId: req.lockedCategoryId,
+      excludeOfferIds: [activeStructuredOffer.offer_id],
+      downgradeReason:
+        'Warunki oferty nie zmieściły się w limicie słów lektora (38–48 słów) — wycofano konkretną ofertę na rzecz kategorii/kalkulatora.',
+    });
+    snapshot = downgraded.snapshot;
+    activeStructuredOffer = null;
+    isNeutralCta = snapshot.ctaMode === 'neutral_cta';
+    publicPortalUrl = snapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
+    offerRelevance = {
+      ...offerRelevance,
+      band: 'rejected',
+      requiresHumanConfirmation: false,
+      blockingReasons: [
+        ...offerRelevance.blockingReasons,
+        'Warunki oferty nie zmieściły się w limicie słów lektora bez utraty zgodności.',
+      ],
+    };
+    offerAndMeta = buildOfferAndMetaPayload(snapshot, null);
+    matchedOffer = offerAndMeta.matchedOffer;
+    normalizedSocialMeta = offerAndMeta.socialMeta;
+    normalizedAutomationPack = offerAndMeta.automationPack;
+    const strippedClips = finalClips.map((c) => ({
+      ...c,
+      offerId: undefined,
+      protectedConditionSummary: undefined,
+      dataOrigin: c.dataOrigin === 'offer' ? ('editorial' as SceneDataOrigin) : c.dataOrigin,
+      sceneRole:
+        c.sceneRole === 'market_example' || c.sceneRole === 'conditions'
+          ? ('viewer_impact' as EditorialSceneRole)
+          : c.sceneRole,
+    }));
+    const recomputedDowngraded = normalizeClipsTimeline(strippedClips);
+    finalClips = recomputedDowngraded.clips;
+    computedDurationSec = recomputedDowngraded.totalDurationSec;
+    fullQa = evaluateFullScriptQa(finalClips);
+    retentionQa = fullQa.retentionQa;
   }
 
   // One bounded AI repair pass only. A second full generation materially
@@ -2449,6 +2879,18 @@ ${JSON.stringify(
     groundingSources,
     groundedFactsSummary,
     groundingStatus: !req.useSearchGrounding ? 'not_requested' : groundingSources.length > 0 ? 'verified' : 'unavailable',
+    ...(v2Enabled
+      ? {
+          schemaVersion: 'v2_editorial_commercial' as const,
+          newsFacts,
+          structuredOffer: activeStructuredOffer,
+          offerRelevance,
+          calculation,
+          ...(fullQa.claimValidation ? { claimValidation: fullQa.claimValidation } : {}),
+        }
+      : {
+          schemaVersion: 'v1_legacy' as const,
+        }),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
 }

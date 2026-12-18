@@ -12,6 +12,9 @@ const url = normalizeSupabaseUrl(rawUrl);
 const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
 export const isSupabaseConfigured = Boolean(url && key);
+export const hasTrustedServerSupabaseConfig = Boolean(
+  url && (process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_KEY?.trim()),
+);
 export const supabaseProjectRef = url.match(/^https?:\/\/([^.]+)\.supabase\.co/i)?.[1] || null;
 
 let client: SupabaseClient | null = null;
@@ -217,4 +220,78 @@ export async function updateShortMetadataInSupabase(
     // Non-fatal Supabase metadata sync
   }
 }
+
+export interface SupabasePipelineRunRow {
+  id: string;
+  plan_id?: string | null;
+  status?: string | null;
+  title?: string | null;
+  article_url?: string | null;
+  niche?: string | null;
+  hook_text?: string | null;
+  cta_text?: string | null;
+  selected_hook_variant?: string | null;
+  facts?: unknown;
+  plan?: Record<string, unknown> | null;
+  quality_gate?: Record<string, unknown> | null;
+  architecture?: unknown;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export async function fetchTrustedPipelineRunForLive(runId: string): Promise<
+  | { ok: true; row: SupabasePipelineRunRow }
+  | { ok: false; reason: string; code: 'SUPABASE_UNCONFIGURED' | 'SUPABASE_ERROR' | 'RUN_NOT_FOUND' }
+> {
+  if (!hasTrustedServerSupabaseConfig) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      reason: 'Brak serwerowej konfiguracji Supabase (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY/SUPABASE_KEY).',
+    };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      reason: 'Klient Supabase jest niedostępny po stronie serwera.',
+    };
+  }
+  try {
+    const { data, error } = await db
+      .from('short_pipeline_runs')
+      .select('*')
+      .eq('id', runId)
+      .maybeSingle();
+    if (error) {
+      return {
+        ok: false,
+        code: 'SUPABASE_ERROR',
+        reason: `Błąd odczytu Supabase short_pipeline_runs: ${error.message}`,
+      };
+    }
+    if (!data) {
+      return {
+        ok: false,
+        code: 'RUN_NOT_FOUND',
+        reason: `Nie znaleziono zaufanego rekordu przebiegu "${runId}" w Supabase.`,
+      };
+    }
+    return {
+      ok: true,
+      row: data as SupabasePipelineRunRow,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SUPABASE_ERROR',
+      reason:
+        err instanceof Error
+          ? `Błąd połączenia z Supabase: ${err.message}`
+          : 'Nieznany błąd odczytu zaufanego kontekstu z Supabase.',
+    };
+  }
+}
+
 

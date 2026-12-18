@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   type AffiliateOffer,
@@ -7,8 +8,12 @@ import {
   type EndCardTimingSpec,
   type OfferCategory,
   type OfferDecisionSnapshot,
+  type OfferFreshnessStatus,
   type OfferIntegrationMode,
+  type OfferRelevanceAssessment,
+  type OfferRelevanceBand,
   type OfferSnapshotCandidate,
+  type StructuredOfferSnapshot,
   type UnifiedOfferRecord,
 } from '../src/types.ts';
 import {
@@ -16,18 +21,41 @@ import {
   type ComparatorCatalogDto,
   type ComparatorOfferDto,
 } from './comparator.ts';
+import {
+  checkStructuredOfferFreshness,
+  type FreshnessFetchFn,
+  toStructuredOfferSnapshot,
+} from './freshnessGuard.ts';
 import { ensureInitialOfferSync, getOfferCatalog } from './offers.ts';
 
-export const PRODUCT_CARD_THRESHOLD = 70;
+export const PRODUCT_CARD_THRESHOLD = 80;
+export const CONDITIONAL_PRODUCT_CARD_THRESHOLD = 60;
 export const CATEGORY_CARD_THRESHOLD = 40;
 export const CANONICAL_PORTAL_BASE = 'https://raport-finansowy24.pl';
+export const AFFILIATE_ENDCARD_DISCLOSURE_LABEL = 'PRZYKŁAD RYNKOWY · OFERTA PARTNERSKA'; // ROBOCZE — do przeglądu prawnego przed masową publikacją
+export const AFFILIATE_CAPTION_DISCLOSURE_NOTICE =
+  'Przykład rynkowy – oferta partnerska. Materiał zawiera link partnerski.'; // ROBOCZE — do przeglądu prawnego przed masową publikacją
 
 const UNIFIED_CATALOG_TTL_MS = 10 * 60 * 1000;
-const UNIFIED_CATALOG_CACHE_PATH = path.join(
+const REPO_SEED_UNIFIED_CATALOG_PATH = path.join(
   process.cwd(),
   'data',
   'unified-offer-catalog.json',
 );
+const DEFAULT_RUNTIME_UNIFIED_CATALOG_CACHE_PATH = path.join(
+  os.tmpdir(),
+  'bankier-flow-studio-runtime',
+  'unified-offer-catalog.json',
+);
+
+export function getRepoSeedUnifiedCatalogPath(): string {
+  return REPO_SEED_UNIFIED_CATALOG_PATH;
+}
+
+export function getUnifiedCatalogCachePath(): string {
+  const override = process.env.UNIFIED_CATALOG_CACHE_PATH?.trim();
+  return override || DEFAULT_RUNTIME_UNIFIED_CATALOG_CACHE_PATH;
+}
 
 export interface UnifiedOfferCatalog {
   comparatorBaseUrl: string;
@@ -886,10 +914,10 @@ export function validateEndCardReadability(snapshot: OfferDecisionSnapshot): {
   };
 }
 
-function readDiskCatalogCache(): UnifiedOfferCatalog | null {
+function parseDiskCatalogFile(filePath: string): UnifiedOfferCatalog | null {
   try {
-    if (!fs.existsSync(UNIFIED_CATALOG_CACHE_PATH)) return null;
-    const raw = JSON.parse(fs.readFileSync(UNIFIED_CATALOG_CACHE_PATH, 'utf-8')) as UnifiedOfferCatalog;
+    if (!fs.existsSync(filePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as UnifiedOfferCatalog;
     if (!raw || !Array.isArray(raw.offers) || !raw.expiresAt) return null;
     if (Date.parse(raw.expiresAt) <= Date.now()) return null;
     return {
@@ -909,13 +937,35 @@ function readDiskCatalogCache(): UnifiedOfferCatalog | null {
   }
 }
 
-function writeDiskCatalogCache(catalog: UnifiedOfferCatalog): void {
-  try {
-    fs.mkdirSync(path.dirname(UNIFIED_CATALOG_CACHE_PATH), { recursive: true });
-    fs.writeFileSync(UNIFIED_CATALOG_CACHE_PATH, JSON.stringify(catalog, null, 2), 'utf-8');
-  } catch {
-    // Non-fatal disk cache failure
+function readDiskCatalogCache(): UnifiedOfferCatalog | null {
+  const runtimePath = getUnifiedCatalogCachePath();
+  const fromRuntime = parseDiskCatalogFile(runtimePath);
+  if (fromRuntime) return fromRuntime;
+
+  // Fallback read-only seed from repository fixture when runtime cache does not exist yet
+  if (!process.env.UNIFIED_CATALOG_CACHE_PATH?.trim()) {
+    return parseDiskCatalogFile(REPO_SEED_UNIFIED_CATALOG_PATH);
   }
+  return null;
+}
+
+export function writeDiskCatalogCache(catalog: UnifiedOfferCatalog): boolean {
+  try {
+    const cachePath = getUnifiedCatalogCachePath();
+    if (path.resolve(cachePath) === path.resolve(REPO_SEED_UNIFIED_CATALOG_PATH)) {
+      // Never overwrite tracked repository seed file during runtime/sync/tests.
+      return false;
+    }
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, JSON.stringify(catalog, null, 2), 'utf-8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearUnifiedCatalogCache(): void {
+  unifiedCatalogCache = null;
 }
 
 export function normalizeUnifiedRecords(
@@ -990,6 +1040,28 @@ export function normalizeUnifiedRecords(
       ]),
     ).slice(0, 5);
 
+    const conditions = Array.from(
+      new Set([
+        ...(comp.conditions || []),
+        ...(matchedFeed?.conditions || []),
+      ]),
+    ).slice(0, 6);
+
+    const fees = Array.from(
+      new Set([
+        ...(comp.fees || []),
+        ...(matchedFeed?.fees || []),
+      ]),
+    ).slice(0, 4);
+
+    const exclusions = Array.from(
+      new Set([
+        ...(comp.exclusions || []),
+        ...(matchedFeed?.exclusions || []),
+      ]),
+    ).slice(0, 4);
+
+    const validUntil = comp.validUntil || matchedFeed?.validUntil;
     const keyBenefit = comp.keyBenefit || matchedFeed?.keyBenefit || '';
     const resolvedTrackingUrl = matchedFeed?.targetUrl
       ? matchedFeed.targetUrl
@@ -1001,7 +1073,12 @@ export function normalizeUnifiedRecords(
     const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(resolvedTrackingUrl);
     const hasConfirmedDetails =
       Boolean(keyBenefit) &&
-      (rrsoPercent !== undefined || bonusPln !== undefined || highlights.length > 0);
+      (rrsoPercent !== undefined ||
+        bonusPln !== undefined ||
+        highlights.length > 0 ||
+        conditions.length > 0 ||
+        fees.length > 0 ||
+        exclusions.length > 0);
 
     const unresolvedReasons: string[] = [];
     if (!compProvider) unresolvedReasons.push('brak wiarygodnej identyfikacji dostawcy');
@@ -1046,6 +1123,10 @@ export function normalizeUnifiedRecords(
       ),
       ...(rrsoPercent !== undefined ? { rrsoPercent } : {}),
       ...(bonusPln !== undefined ? { bonusPln } : {}),
+      ...(validUntil ? { validUntil } : {}),
+      ...(conditions.length > 0 ? { conditions } : {}),
+      ...(fees.length > 0 ? { fees } : {}),
+      ...(exclusions.length > 0 ? { exclusions } : {}),
       isPromoted: matchedFeed?.isPromoted,
       updatedAt: comp.updatedAt || comparatorCatalog.fetchedAt || nowIso,
       expiresAt: expiresIso,
@@ -1071,7 +1152,12 @@ export function normalizeUnifiedRecords(
     const hasAffiliateTargetUrl = isUsableAffiliateTargetUrl(feed.targetUrl);
     const hasConfirmedDetails =
       Boolean(feed.keyBenefit) &&
-      (feed.rrsoPercent !== undefined || feed.bonusPln !== undefined || (feed.highlights?.length ?? 0) > 0);
+      (feed.rrsoPercent !== undefined ||
+        feed.bonusPln !== undefined ||
+        (feed.highlights?.length ?? 0) > 0 ||
+        (feed.conditions?.length ?? 0) > 0 ||
+        (feed.fees?.length ?? 0) > 0 ||
+        (feed.exclusions?.length ?? 0) > 0);
 
     const isFeedResolved = Boolean(feedProvider && hasConfirmedDetails && hasAffiliateTargetUrl);
     const unresolvedReasons: string[] = [];
@@ -1102,6 +1188,10 @@ export function normalizeUnifiedRecords(
       newsKeywords: feed.newsKeywords || tokenizeTitle(feed.title),
       ...(feed.rrsoPercent !== undefined ? { rrsoPercent: feed.rrsoPercent } : {}),
       ...(feed.bonusPln !== undefined ? { bonusPln: feed.bonusPln } : {}),
+      ...(feed.validUntil ? { validUntil: feed.validUntil } : {}),
+      ...(feed.conditions && feed.conditions.length > 0 ? { conditions: feed.conditions.slice(0, 6) } : {}),
+      ...(feed.fees && feed.fees.length > 0 ? { fees: feed.fees.slice(0, 4) } : {}),
+      ...(feed.exclusions && feed.exclusions.length > 0 ? { exclusions: feed.exclusions.slice(0, 4) } : {}),
       isPromoted: feed.isPromoted,
       updatedAt: feed.lastSyncedAt || nowIso,
       expiresAt: expiresIso,
@@ -1139,7 +1229,10 @@ export function normalizeUnifiedRecords(
   };
 }
 
-export async function getUnifiedOfferCatalog(forceRefresh = false): Promise<UnifiedOfferCatalog> {
+export async function getUnifiedOfferCatalog(
+  forceRefresh = false,
+  options?: { persistDiskCache?: boolean },
+): Promise<UnifiedOfferCatalog> {
   if (!forceRefresh && unifiedCatalogCache && Date.parse(unifiedCatalogCache.expiresAt) > Date.now()) {
     return unifiedCatalogCache;
   }
@@ -1179,7 +1272,13 @@ export async function getUnifiedOfferCatalog(forceRefresh = false): Promise<Unif
     };
 
     unifiedCatalogCache = unified;
-    writeDiskCatalogCache(unified);
+    const hasIsolatedCacheOverride = Boolean(process.env.UNIFIED_CATALOG_CACHE_PATH?.trim());
+    const shouldWriteDisk =
+      options?.persistDiskCache === true ||
+      (options?.persistDiskCache !== false && (forceRefresh || hasIsolatedCacheOverride));
+    if (shouldWriteDisk) {
+      writeDiskCatalogCache(unified);
+    }
     return unified;
   })().finally(() => {
     unifiedInFlight = null;
@@ -1352,6 +1451,206 @@ function scoreUnifiedOfferForNews(
   };
 }
 
+export function assessOfferRelevance(params: {
+  offer: UnifiedOfferRecord | null;
+  articleTitle: string;
+  articleSummary?: string;
+  articleCategory?: string;
+  catalogIsStale?: boolean;
+  confirmedByUser?: boolean;
+  confirmedAt?: string;
+  freshnessStatus?: OfferFreshnessStatus;
+  nowMs?: number;
+}): {
+  assessment: OfferRelevanceAssessment;
+  structuredSnapshot: StructuredOfferSnapshot | null;
+  directProductMatch: boolean;
+} {
+  const title = (params.articleTitle || '').trim();
+  const summary = (params.articleSummary || '').trim();
+  const offer = params.offer;
+
+  if (!offer) {
+    return {
+      assessment: {
+        score: 0,
+        band: 'rejected',
+        dimensions: {
+          thematicFit: 0,
+          viewerProblemFit: 0,
+          freshnessAndCompleteness: 0,
+          conditionsNarrability: 0,
+          ctaAlignment: 0,
+        },
+        blockingReasons: ['Brak dopasowanej oferty produktowej w katalogu.'],
+        requiresHumanConfirmation: false,
+      },
+      structuredSnapshot: null,
+      directProductMatch: false,
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const structuredSnapshot = toStructuredOfferSnapshot(offer, nowMs);
+  const { score: legacyScore, directProductMatch } = scoreUnifiedOfferForNews(
+    offer,
+    title,
+    summary,
+    params.articleCategory,
+  );
+  const indirectCheck = isIndirectMacroOrRegulatoryTopic(title, summary);
+
+  const titleLower = title.toLowerCase();
+  const summaryLower = summary.toLowerCase();
+  const matchingCatSpec = CATEGORY_OR_CALCULATOR_REGISTRY.find(
+    (s) => s.offerCategory === offer.category,
+  );
+  const keywords = matchingCatSpec?.keywords ?? offer.newsKeywords;
+  let titleHits = 0;
+  let summaryHits = 0;
+  for (const kw of keywords) {
+    const kwLower = kw.toLowerCase();
+    if (titleLower.includes(kwLower)) titleHits += 1;
+    else if (summaryLower.includes(kwLower)) summaryHits += 1;
+  }
+
+  const offerTitleNormalized = normalizeTitleKey(offer.title);
+  const newsNormalized = normalizeTitleKey(`${title} ${summary}`);
+  const explicitBrandMatch = Boolean(
+    offer.providerName &&
+      (newsNormalized.includes(normalizeTitleKey(offer.providerName)) ||
+        (offer.providerId && newsNormalized.includes(offer.providerId.replace(/-/g, ' ')))),
+  ) || Boolean(offerTitleNormalized && newsNormalized.includes(offerTitleNormalized));
+
+  // Dimension 1: Thematic fit (0-30)
+  let thematicFit = 0;
+  if (titleHits > 0 || summaryHits > 0 || explicitBrandMatch) {
+    thematicFit = Math.min(
+      30,
+      titleHits * 11 +
+        summaryHits * 6 +
+        (directProductMatch ? 8 : 0) +
+        (explicitBrandMatch ? 8 : 0),
+    );
+  }
+
+  // Dimension 2: Viewer problem fit (0-25)
+  let viewerProblemFit = 0;
+  if (thematicFit > 0) {
+    if (directProductMatch && !indirectCheck.isIndirect) {
+      viewerProblemFit = explicitBrandMatch ? 25 : 22;
+    } else if (indirectCheck.isIndirect) {
+      viewerProblemFit = 11;
+    } else {
+      viewerProblemFit = Math.min(18, Math.round(legacyScore * 0.2));
+    }
+  }
+
+  // Hard gate checks (Decision F.3: human confirmation can NEVER bypass these)
+  const blockingReasons: string[] = [];
+  if (!offer.enabled) {
+    blockingReasons.push('Oferta jest wyłączona w katalogu.');
+  }
+  if (params.catalogIsStale) {
+    blockingReasons.push('Katalog ofert przekroczył okno świeżości.');
+  }
+  const effectiveFreshness = params.freshnessStatus ?? structuredSnapshot.freshness_status;
+  if (effectiveFreshness !== 'fresh') {
+    blockingReasons.push(`Oferta nie przeszła kontroli świeżości (${effectiveFreshness}).`);
+  }
+  if (
+    offer.matchResolutionStatus === 'unresolved_provider_or_conditions' ||
+    !offer.providerId ||
+    !offer.providerName
+  ) {
+    blockingReasons.push('Brak potwierdzonej tożsamości dostawcy lub nierozstrzygnięte dopasowanie.');
+  }
+  if (!offer.confirmedMetrics) {
+    blockingReasons.push('Parametry oferty nie zostały potwierdzone w porównywarce.');
+  }
+  if (!structuredSnapshot.completeness_ok) {
+    blockingReasons.push(
+      `Niekompletne warunki lub dane oferty (${(structuredSnapshot.completeness_missing || []).join(', ')}).`,
+    );
+  }
+  if (!offer.canonicalUrl) {
+    blockingReasons.push('Brak kanonicznego adresu URL oferty.');
+  }
+
+  // Dimension 3: Freshness & completeness (0-20)
+  const freshnessAndCompleteness =
+    blockingReasons.length === 0 ? 20 : offer.confirmedMetrics ? 10 : 0;
+
+  // Dimension 4: Conditions narrability (0-15)
+  let conditionsNarrability = 0;
+  if (structuredSnapshot.value !== null && structuredSnapshot.unit) {
+    conditionsNarrability += 5;
+  }
+  if (
+    offer.keyBenefit &&
+    (structuredSnapshot.conditions.length > 0 ||
+      structuredSnapshot.fees.length > 0 ||
+      structuredSnapshot.exclusions.length > 0)
+  ) {
+    conditionsNarrability += 7;
+  }
+  if (offer.keyBenefit.length <= 120) {
+    conditionsNarrability += 3;
+  }
+
+  // Dimension 5: CTA alignment (0-10)
+  let ctaAlignment = 0;
+  if (offer.canonicalUrl && offer.internalTrackingUrl) {
+    ctaAlignment += 4;
+  }
+  if (thematicFit > 0) {
+    ctaAlignment += directProductMatch && !indirectCheck.isIndirect ? 6 : 3;
+  }
+
+  const score = Math.min(
+    100,
+    Math.max(
+      0,
+      thematicFit +
+        viewerProblemFit +
+        freshnessAndCompleteness +
+        conditionsNarrability +
+        ctaAlignment,
+    ),
+  );
+
+  let band: OfferRelevanceBand = 'rejected';
+  let requiresHumanConfirmation = false;
+  if (blockingReasons.length === 0) {
+    if (score >= PRODUCT_CARD_THRESHOLD) {
+      band = 'approved_candidate';
+    } else if (score >= CONDITIONAL_PRODUCT_CARD_THRESHOLD) {
+      band = 'requires_confirmation';
+      requiresHumanConfirmation = true;
+    }
+  }
+
+  return {
+    assessment: {
+      score,
+      band,
+      dimensions: {
+        thematicFit,
+        viewerProblemFit,
+        freshnessAndCompleteness,
+        conditionsNarrability,
+        ctaAlignment,
+      },
+      blockingReasons,
+      requiresHumanConfirmation,
+      ...(params.confirmedByUser !== undefined ? { confirmedByUser: params.confirmedByUser } : {}),
+      ...(params.confirmedAt ? { confirmedAt: params.confirmedAt } : {}),
+    },
+    structuredSnapshot,
+    directProductMatch,
+  };
+}
+
 export function buildNeutralCtaSnapshot(params: {
   fitScore: number;
   fitReason: string;
@@ -1398,9 +1697,14 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   ctaModeOverride?: CtaDecisionMode;
   lockedOfferId?: string;
   lockedCategoryId?: string;
+  allowConditionalOffer60To79?: boolean;
+  excludeOfferIds?: string[];
+  downgradeReason?: string;
 }): {
   snapshot: OfferDecisionSnapshot;
   candidates: OfferSnapshotCandidate[];
+  structuredOffer: StructuredOfferSnapshot | null;
+  offerRelevance: OfferRelevanceAssessment;
 } {
   const title = (params.articleTitle || '').trim();
   const summary = (params.articleSummary || '').trim();
@@ -1411,20 +1715,44 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   const catalogExpiresAt =
     params.catalog?.expiresAt || new Date(Date.now() + UNIFIED_CATALOG_TTL_MS).toISOString();
   const catalogIsStale = params.catalog ? Date.parse(params.catalog.expiresAt) <= Date.now() : false;
+  const excludedIds = new Set(params.excludeOfferIds || []);
 
-  // Build candidates deterministically (zero LLM)
+  // Build candidates deterministically (zero LLM) with 5-dimension OfferRelevanceAssessment
   const activeOffers = (params.catalog?.offers || []).filter((o) => o.enabled);
   const scoredOffers = activeOffers
     .map((offer) => {
-      const { score, directProductMatch } = scoreUnifiedOfferForNews(
+      const evaluated = assessOfferRelevance({
         offer,
-        title,
-        summary,
-        params.articleCategory,
-      );
-      return { offer, score, directProductMatch };
+        articleTitle: title,
+        articleSummary: summary,
+        articleCategory: params.articleCategory,
+        catalogIsStale,
+        confirmedByUser: Boolean(params.allowConditionalOffer60To79),
+        confirmedAt: params.allowConditionalOffer60To79 ? nowIso : undefined,
+      });
+      return {
+        offer,
+        score: evaluated.assessment.score,
+        directProductMatch: evaluated.directProductMatch,
+        assessment: evaluated.assessment,
+        structuredSnapshot: evaluated.structuredSnapshot,
+      };
     })
     .sort((a, b) => b.score - a.score);
+
+  const defaultRelevance: OfferRelevanceAssessment = scoredOffers[0]?.assessment ?? {
+    score: 0,
+    band: 'rejected',
+    dimensions: {
+      thematicFit: 0,
+      viewerProblemFit: 0,
+      freshnessAndCompleteness: 0,
+      conditionsNarrability: 0,
+      ctaAlignment: 0,
+    },
+    blockingReasons: ['Brak pasującej oferty produktowej w katalogu.'],
+    requiresHumanConfirmation: false,
+  };
 
   const scoredCategories = CATEGORY_OR_CALCULATOR_REGISTRY.map((spec) => ({
     spec,
@@ -1432,7 +1760,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   })).sort((a, b) => b.score - a.score);
 
   const offerCandidates: OfferSnapshotCandidate[] = [
-    ...scoredOffers.slice(0, 6).map(({ offer, score, directProductMatch }) => {
+    ...scoredOffers.slice(0, 6).map(({ offer, score, directProductMatch, assessment }) => {
       const val = extractPrimaryMetricValue(offer);
       return {
         ctaMode: 'product_card' as const,
@@ -1448,12 +1776,19 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         displayValue: truncateCardText(val, 26),
         displayCta: 'Sprawdź aktualne warunki — link w opisie',
         fitScore: score,
-        fitReason: !offer.confirmedMetrics
-          ? 'Parametry z feedu oczekują na potwierdzenie w katalogu porównywarki.'
-          : directProductMatch
-          ? `Bezpośrednie dopasowanie produktu (${offer.categoryLabel}).`
-          : `Dopasowanie pośrednie (${offer.categoryLabel}).`,
+        fitReason:
+          assessment.blockingReasons.length > 0
+            ? assessment.blockingReasons[0]
+            : assessment.band === 'requires_confirmation'
+            ? `Dopasowanie warunkowe ${score}/100 (60–79 pkt) — wymaga zatwierdzenia operatora.`
+            : directProductMatch
+            ? `Bezpośrednie dopasowanie produktu (${offer.categoryLabel}).`
+            : `Dopasowanie pośrednie (${offer.categoryLabel}).`,
         enabled: offer.enabled,
+        confirmedMetrics: offer.confirmedMetrics,
+        relevanceBand: assessment.band,
+        requiresConfirmation: assessment.requiresHumanConfirmation,
+        ...(assessment.blockingReasons.length > 0 ? { blockingReasons: assessment.blockingReasons } : {}),
       };
     }),
     ...scoredCategories.map(({ spec, score }) => ({
@@ -1495,9 +1830,10 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
       snapshot: buildNeutralCtaSnapshot({
         fitScore: scoredOffers[0]?.score ?? scoredCategories[0]?.score ?? 0,
         fitReason:
-          params.offerMode === 'none'
+          params.downgradeReason ||
+          (params.offerMode === 'none'
             ? 'Wyłączono karty ofertowe w ustawieniach skryptu.'
-            : 'Wybrano neutralne CTA bez karty afiliacyjnej.',
+            : 'Wybrano neutralne CTA bez karty afiliacyjnej.'),
         sourceVersion,
         source: 'manual',
         updatedAt: catalogUpdatedAt,
@@ -1505,41 +1841,61 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         isStale: catalogIsStale,
       }),
       candidates: offerCandidates,
+      structuredOffer: null,
+      offerRelevance: defaultRelevance,
     };
   }
 
-  // Explicit locked offer from Reżyserka or user selection
-  if (params.lockedOfferId && params.ctaModeOverride !== 'category_or_calculator_card') {
-    const locked = activeOffers.find((o) => o.id === params.lockedOfferId);
-    if (locked && locked.confirmedMetrics && Boolean(locked.canonicalUrl) && !catalogIsStale) {
-      const valueText = extractPrimaryMetricValue(locked);
-      const matchScore =
-        scoredOffers.find((s) => s.offer.id === locked.id)?.score ?? PRODUCT_CARD_THRESHOLD;
-      const { sanitized } = validateEndCardReadability({
-        id: buildSnapshotId(['product', locked.id, sourceVersion, title]),
-        ctaMode: 'product_card',
-        offerId: locked.id,
-        categoryId: locked.category,
-        fitScore: matchScore,
-        thresholdApplied: PRODUCT_CARD_THRESHOLD,
-        fitReason: `Wybrano ręcznie ofertę: ${locked.title}.`,
-        canonicalUrl: locked.canonicalUrl,
-        ...(locked.internalTrackingUrl ? { internalTrackingUrl: locked.internalTrackingUrl } : {}),
-        ...(locked.logoUrl ? { logoUrl: locked.logoUrl } : {}),
-        displayLabel: locked.title,
-        displayBenefit: locked.keyBenefit,
-        displayValue: valueText,
-        displayCta: 'Sprawdź aktualne warunki — link w opisie',
-        preFinalBarLabel: locked.title,
-        preFinalBarValue: valueText,
-        sourceVersion,
-        source: 'manual',
-        snapshotCreatedAt: nowIso,
-        updatedAt: locked.updatedAt,
-        expiresAt: locked.expiresAt,
-        isStale: catalogIsStale,
-      });
-      return { snapshot: sanitized, candidates: offerCandidates };
+  // Explicit locked offer from Reżyserka or user selection (Decision F.3: NEVER bypass hard gates or 60-79 confirmation rule!)
+  if (params.lockedOfferId && params.ctaModeOverride !== 'category_or_calculator_card' && !excludedIds.has(params.lockedOfferId)) {
+    const lockedEntry = scoredOffers.find((s) => s.offer.id === params.lockedOfferId);
+    if (lockedEntry) {
+      const { offer, assessment, structuredSnapshot } = lockedEntry;
+      const passesBandPolicy =
+        assessment.blockingReasons.length === 0 &&
+        (assessment.band === 'approved_candidate' ||
+          (assessment.band === 'requires_confirmation' && params.allowConditionalOffer60To79 === true));
+      if (passesBandPolicy && structuredSnapshot) {
+        const valueText = extractPrimaryMetricValue(offer);
+        const { sanitized } = validateEndCardReadability({
+          id: buildSnapshotId(['product', offer.id, sourceVersion, title]),
+          ctaMode: 'product_card',
+          offerId: offer.id,
+          categoryId: offer.category,
+          fitScore: assessment.score,
+          thresholdApplied:
+            assessment.band === 'requires_confirmation'
+              ? CONDITIONAL_PRODUCT_CARD_THRESHOLD
+              : PRODUCT_CARD_THRESHOLD,
+          fitReason:
+            assessment.band === 'requires_confirmation'
+              ? `Wybrano i zatwierdzono ofertę warunkową (${assessment.score}/100): ${offer.title}.`
+              : `Wybrano ręcznie ofertę: ${offer.title}.`,
+          canonicalUrl: offer.canonicalUrl,
+          ...(offer.internalTrackingUrl ? { internalTrackingUrl: offer.internalTrackingUrl } : {}),
+          ...(offer.logoUrl ? { logoUrl: offer.logoUrl } : {}),
+          displayLabel: offer.title,
+          displayBenefit: offer.keyBenefit,
+          displayValue: valueText,
+          displayCta: 'Sprawdź aktualne warunki — link w opisie',
+          preFinalBarLabel: offer.title,
+          preFinalBarValue: valueText,
+          affiliateDisclosureLabel: AFFILIATE_ENDCARD_DISCLOSURE_LABEL,
+          affiliateDisclosureNotice: AFFILIATE_CAPTION_DISCLOSURE_NOTICE,
+          sourceVersion,
+          source: 'manual',
+          snapshotCreatedAt: nowIso,
+          updatedAt: offer.updatedAt,
+          expiresAt: offer.expiresAt,
+          isStale: catalogIsStale,
+        });
+        return {
+          snapshot: sanitized,
+          candidates: offerCandidates,
+          structuredOffer: structuredSnapshot,
+          offerRelevance: assessment,
+        };
+      }
     }
   }
 
@@ -1560,7 +1916,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         ...(lockedSpec.kind === 'calculator' ? { calculatorId: lockedSpec.id } : {}),
         fitScore: matchedScore,
         thresholdApplied: CATEGORY_CARD_THRESHOLD,
-        fitReason: `Wybrano kategorię / kalkulator: ${lockedSpec.displayLabel}.`,
+        fitReason: params.downgradeReason || `Wybrano kategorię / kalkulator: ${lockedSpec.displayLabel}.`,
         canonicalUrl: `${baseUrl}${lockedSpec.landingPath}`,
         displayLabel: lockedSpec.displayLabel,
         displayBenefit: lockedSpec.displayBenefit,
@@ -1575,7 +1931,12 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         expiresAt: catalogExpiresAt,
         isStale: catalogIsStale,
       });
-      return { snapshot: sanitized, candidates: offerCandidates };
+      return {
+        snapshot: sanitized,
+        candidates: offerCandidates,
+        structuredOffer: null,
+        offerRelevance: defaultRelevance,
+      };
     }
   }
 
@@ -1590,7 +1951,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         ...(topCat.spec.kind === 'calculator' ? { calculatorId: topCat.spec.id } : {}),
         fitScore: Math.max(topCat.score, CATEGORY_CARD_THRESHOLD),
         thresholdApplied: CATEGORY_CARD_THRESHOLD,
-        fitReason: 'Przełączono ręcznie na kartę kategorii lub kalkulatora.',
+        fitReason: params.downgradeReason || 'Przełączono ręcznie na kartę kategorii lub kalkulatora.',
         canonicalUrl: `${baseUrl}${topCat.spec.landingPath}`,
         displayLabel: topCat.spec.displayLabel,
         displayBenefit: topCat.spec.displayBenefit,
@@ -1605,13 +1966,23 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         expiresAt: catalogExpiresAt,
         isStale: catalogIsStale,
       });
-      return { snapshot: sanitized, candidates: offerCandidates };
+      return {
+        snapshot: sanitized,
+        candidates: offerCandidates,
+        structuredOffer: null,
+        offerRelevance: defaultRelevance,
+      };
     }
   }
 
   // Step 1: Indirect macro/ZUS/PIT/tax/inflation/rates check
   const indirectCheck = isIndirectMacroOrRegulatoryTopic(title, summary);
-  if (indirectCheck.isIndirect && indirectCheck.preferredCalculatorOrCategoryId && params.ctaModeOverride !== 'product_card') {
+  if (
+    indirectCheck.isIndirect &&
+    indirectCheck.preferredCalculatorOrCategoryId &&
+    params.ctaModeOverride !== 'product_card' &&
+    params.allowConditionalOffer60To79 !== true
+  ) {
     const spec =
       CATEGORY_OR_CALCULATOR_REGISTRY.find((s) => s.id === indirectCheck.preferredCalculatorOrCategoryId) ??
       scoredCategories[0]?.spec;
@@ -1627,7 +1998,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         ...(spec.kind === 'calculator' ? { calculatorId: spec.id } : {}),
         fitScore: computedScore,
         thresholdApplied: CATEGORY_CARD_THRESHOLD,
-        fitReason: indirectCheck.reasonHint || 'Temat pośredni — rekomendowany kalkulator lub kategoria.',
+        fitReason: params.downgradeReason || indirectCheck.reasonHint || 'Temat pośredni — rekomendowany kalkulator lub kategoria.',
         canonicalUrl: `${baseUrl}${spec.landingPath}`,
         displayLabel: spec.displayLabel,
         displayBenefit: spec.displayBenefit,
@@ -1642,31 +2013,47 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         expiresAt: catalogExpiresAt,
         isStale: catalogIsStale,
       });
-      return { snapshot: sanitized, candidates: offerCandidates };
+      return {
+        snapshot: sanitized,
+        candidates: offerCandidates,
+        structuredOffer: null,
+        offerRelevance: defaultRelevance,
+      };
     }
   }
 
-  // Step 2: Check concrete product_card eligibility (all 5 criteria)
-  const bestConfirmedProduct = scoredOffers.find(
-    (entry) =>
-      entry.offer.enabled &&
-      entry.offer.confirmedMetrics &&
-      Boolean(entry.offer.canonicalUrl) &&
-      (entry.directProductMatch || params.ctaModeOverride === 'product_card') &&
-      entry.score >= (params.ctaModeOverride === 'product_card' ? CATEGORY_CARD_THRESHOLD : PRODUCT_CARD_THRESHOLD),
-  );
+  // Step 2: Check concrete product_card eligibility under F.3 band gating (80-100 auto, 60-79 only when explicitly confirmed)
+  const bestConfirmedProduct = scoredOffers.find((entry) => {
+    if (excludedIds.has(entry.offer.id)) return false;
+    if (entry.assessment.blockingReasons.length > 0) return false;
+    if (!entry.directProductMatch && params.ctaModeOverride !== 'product_card') return false;
+    if (entry.assessment.band === 'approved_candidate') return true;
+    if (
+      entry.assessment.band === 'requires_confirmation' &&
+      params.allowConditionalOffer60To79 === true
+    ) {
+      return true;
+    }
+    return false;
+  });
 
-  if (bestConfirmedProduct && !catalogIsStale) {
-    const { offer, score } = bestConfirmedProduct;
+  if (bestConfirmedProduct && bestConfirmedProduct.structuredSnapshot && !catalogIsStale) {
+    const { offer, assessment, structuredSnapshot } = bestConfirmedProduct;
     const valueText = extractPrimaryMetricValue(offer);
     const { sanitized } = validateEndCardReadability({
       id: buildSnapshotId(['product', offer.id, sourceVersion, title]),
       ctaMode: 'product_card',
       offerId: offer.id,
       categoryId: offer.category,
-      fitScore: score,
-      thresholdApplied: PRODUCT_CARD_THRESHOLD,
-      fitReason: `Bezpośrednie dopasowanie do aktywnej oferty z katalogu (${offer.categoryLabel}).`,
+      fitScore: assessment.score,
+      thresholdApplied:
+        assessment.band === 'requires_confirmation'
+          ? CONDITIONAL_PRODUCT_CARD_THRESHOLD
+          : PRODUCT_CARD_THRESHOLD,
+      fitReason:
+        assessment.band === 'requires_confirmation'
+          ? `Warunkowe dopasowanie (${assessment.score}/100) zatwierdzone przez operatora (${offer.categoryLabel}).`
+          : `Bezpośrednie dopasowanie do aktywnej oferty z katalogu (${offer.categoryLabel}).`,
       canonicalUrl: offer.canonicalUrl,
       ...(offer.internalTrackingUrl ? { internalTrackingUrl: offer.internalTrackingUrl } : {}),
       ...(offer.logoUrl ? { logoUrl: offer.logoUrl } : {}),
@@ -1676,6 +2063,8 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
       displayCta: 'Sprawdź aktualne warunki — link w opisie',
       preFinalBarLabel: offer.title,
       preFinalBarValue: valueText,
+      affiliateDisclosureLabel: AFFILIATE_ENDCARD_DISCLOSURE_LABEL,
+      affiliateDisclosureNotice: AFFILIATE_CAPTION_DISCLOSURE_NOTICE,
       sourceVersion,
       source: offer.internalTrackingUrl ? 'comparator+feed' : offer.source === 'custom' ? 'manual' : 'comparator',
       snapshotCreatedAt: nowIso,
@@ -1683,17 +2072,26 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
       expiresAt: offer.expiresAt,
       isStale: false,
     });
-    return { snapshot: sanitized, candidates: offerCandidates };
+    return {
+      snapshot: sanitized,
+      candidates: offerCandidates,
+      structuredOffer: structuredSnapshot,
+      offerRelevance: assessment,
+    };
   }
 
   // Step 3: Category / calculator fallback when score >= CATEGORY_CARD_THRESHOLD
   const bestCategory = scoredCategories[0];
   if (bestCategory && bestCategory.score >= CATEGORY_CARD_THRESHOLD) {
     const spec = bestCategory.spec;
-    const reason =
-      scoredOffers[0]?.score >= PRODUCT_CARD_THRESHOLD && !scoredOffers[0]?.offer.confirmedMetrics
-        ? `Brak potwierdzonych parametrów pojedynczej oferty w porównywarce — wybrano kategorię ${spec.categoryLabel}.`
-        : `Dopasowanie tematyczne do kategorii ${spec.categoryLabel} (bez narzucania jednego banku).`;
+    const topOffer = scoredOffers[0];
+    const reason = params.downgradeReason
+      ? params.downgradeReason
+      : topOffer?.assessment.band === 'requires_confirmation' && !params.allowConditionalOffer60To79
+      ? `Najlepsza oferta uzyskała wynik warunkowy ${topOffer.assessment.score}/100 (60–79 pkt) i wymaga ręcznego zatwierdzenia — wybrano kategorię ${spec.categoryLabel}.`
+      : topOffer && topOffer.assessment.blockingReasons.length > 0 && topOffer.score >= PRODUCT_CARD_THRESHOLD
+      ? `Oferta nie przeszła kontroli twardych (${topOffer.assessment.blockingReasons[0]}) — wybrano kategorię ${spec.categoryLabel}.`
+      : `Dopasowanie tematyczne do kategorii ${spec.categoryLabel} (bez narzucania jednego banku).`;
     const { sanitized } = validateEndCardReadability({
       id: buildSnapshotId(['cat', spec.id, sourceVersion, title]),
       ctaMode: 'category_or_calculator_card',
@@ -1716,16 +2114,23 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
       expiresAt: catalogExpiresAt,
       isStale: catalogIsStale,
     });
-    return { snapshot: sanitized, candidates: offerCandidates };
+    return {
+      snapshot: sanitized,
+      candidates: offerCandidates,
+      structuredOffer: null,
+      offerRelevance: defaultRelevance,
+    };
   }
 
   // Step 4: Weak fit or unconfirmed/unrelated topic -> neutral_cta
   return {
     snapshot: buildNeutralCtaSnapshot({
       fitScore: Math.max(scoredOffers[0]?.score ?? 0, bestCategory?.score ?? 0),
-      fitReason: catalogIsStale
-        ? 'Dane ofertowe wymagają odświeżenia — zastosowano neutralne CTA.'
-        : 'Temat informacyjny bez mocnego powiązania z produktem lub kalkulatorem — zastosowano neutralne CTA.',
+      fitReason:
+        params.downgradeReason ||
+        (catalogIsStale
+          ? 'Dane ofertowe wymagają odświeżenia — zastosowano neutralne CTA.'
+          : 'Temat informacyjny bez mocnego powiązania z produktem lub kalkulatorem — zastosowano neutralne CTA.'),
       sourceVersion,
       source: 'fallback',
       updatedAt: catalogUpdatedAt,
@@ -1733,6 +2138,8 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
       isStale: catalogIsStale,
     }),
     candidates: offerCandidates,
+    structuredOffer: null,
+    offerRelevance: defaultRelevance,
   };
 }
 
@@ -1745,12 +2152,22 @@ export async function resolveOfferDecisionSnapshot(params: {
   lockedOfferId?: string;
   lockedCategoryId?: string;
   forceRefreshCatalog?: boolean;
+  allowConditionalOffer60To79?: boolean;
+  skipRemoteFreshnessCheck?: boolean;
+  freshnessFetchFn?: FreshnessFetchFn;
+  catalog?: UnifiedOfferCatalog;
 }): Promise<{
   snapshot: OfferDecisionSnapshot;
   candidates: OfferSnapshotCandidate[];
+  structuredOffer: StructuredOfferSnapshot | null;
+  offerRelevance: OfferRelevanceAssessment;
   catalog: UnifiedOfferCatalog;
 }> {
-  const catalog = await getUnifiedOfferCatalog(Boolean(params.forceRefreshCatalog));
+  const catalog =
+    params.catalog ??
+    (await getUnifiedOfferCatalog(Boolean(params.forceRefreshCatalog), {
+      persistDiskCache: Boolean(params.forceRefreshCatalog),
+    }));
   const resolved = resolveOfferDecisionSyncFromCatalog({
     catalog,
     articleTitle: params.articleTitle,
@@ -1760,7 +2177,46 @@ export async function resolveOfferDecisionSnapshot(params: {
     ctaModeOverride: params.ctaModeOverride,
     lockedOfferId: params.lockedOfferId,
     lockedCategoryId: params.lockedCategoryId,
+    allowConditionalOffer60To79: params.allowConditionalOffer60To79,
   });
+
+  if (resolved.snapshot.ctaMode === 'product_card' && resolved.structuredOffer) {
+    const freshness = await checkStructuredOfferFreshness(resolved.structuredOffer, {
+      skipRemoteHttpCheck: params.skipRemoteFreshnessCheck ?? false,
+      fetchFn: params.freshnessFetchFn,
+      hasCalculatorFallback: true,
+    });
+    if (freshness.status !== 'fresh') {
+      const downgraded = resolveOfferDecisionSyncFromCatalog({
+        catalog,
+        articleTitle: params.articleTitle,
+        articleSummary: params.articleSummary,
+        articleCategory: params.articleCategory,
+        offerMode: params.offerMode,
+        ctaModeOverride:
+          freshness.fallback_cta_mode === 'neutral_cta'
+            ? 'neutral_cta'
+            : 'category_or_calculator_card',
+        lockedCategoryId: params.lockedCategoryId,
+        excludeOfferIds: [resolved.structuredOffer.offer_id],
+        downgradeReason: `Oferta produktowa wycofana przez Freshness Guard (${freshness.status}): ${freshness.reason}`,
+      });
+      return {
+        ...downgraded,
+        offerRelevance: {
+          ...resolved.offerRelevance,
+          band: 'rejected',
+          requiresHumanConfirmation: false,
+          blockingReasons: [
+            ...resolved.offerRelevance.blockingReasons,
+            freshness.reason,
+          ],
+        },
+        catalog,
+      };
+    }
+  }
+
   return {
     ...resolved,
     catalog,

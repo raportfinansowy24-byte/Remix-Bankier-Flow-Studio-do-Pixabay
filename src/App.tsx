@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Bot, Clapperboard, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
 import {
   type AffiliateOffer,
@@ -30,33 +30,34 @@ import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
+import { importWithRetry, lazyWithRetry } from './utils/lazyWithRetry.ts';
 import {
   evaluatePreRenderQa,
   evaluateRetentionQa,
   hasConcreteNumericToken,
 } from './utils/scriptQa.ts';
 
-const OfferCatalogModal = lazy(() =>
+const OfferCatalogModal = lazyWithRetry(() =>
   import('./components/OfferCatalogModal.tsx').then(({ OfferCatalogModal: Modal }) => ({
     default: Modal,
   })),
 );
-const LiveVoiceDrawer = lazy(() =>
+const LiveVoiceDrawer = lazyWithRetry(() =>
   import('./components/LiveVoiceDrawer.tsx').then(({ LiveVoiceDrawer: Drawer }) => ({
     default: Drawer,
   })),
 );
-const ManusAssistantDrawer = lazy(() =>
+const ManusAssistantDrawer = lazyWithRetry(() =>
   import('./components/ManusAssistantDrawer.tsx').then(({ ManusAssistantDrawer: Drawer }) => ({
     default: Drawer,
   })),
 );
-const ScriptWorkbench = lazy(() =>
+const ScriptWorkbench = lazyWithRetry(() =>
   import('./components/ScriptWorkbench.tsx').then(({ ScriptWorkbench: Workbench }) => ({
     default: Workbench,
   })),
 );
-const loadAuthModule = () => import('./utils/auth.ts');
+const loadAuthModule = () => importWithRetry(() => import('./utils/auth.ts'));
 import {
   buildDriveAssetFilename,
   DriveApiError,

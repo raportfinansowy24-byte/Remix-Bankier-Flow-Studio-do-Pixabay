@@ -1,12 +1,23 @@
 import {
   type CanonicalHookFormula,
   type CanonicalVideoFormat,
+  type ClaimValidationReport,
   type CtaDecisionMode,
+  type EditorialSceneRole,
+  type FinancialCalculation,
+  type GeneratedScript,
+  type MatchedOfferResult,
+  type NewsFactItem,
+  type OfferDecisionSnapshot,
+  type OfferRelevanceAssessment,
   type RetentionQaBareNumber,
   type RetentionQaReport,
+  type SceneDataOrigin,
   type StockSceneClip,
+  type StructuredOfferSnapshot,
   type VideoAssemblyQaReport,
 } from '../types.ts';
+import { validateEditorialCommercialClaims } from './claimValidator.ts';
 
 export const RETENTION_QA_MAX_HOOK_WORDS = 14;
 export const RETENTION_QA_TARGET_WORDS = 45;
@@ -583,15 +594,34 @@ export function evaluatePreRenderQa(params: {
     voiceoverPl?: string;
     role?: string;
     sourceLabel?: string;
+    dataOrigin?: SceneDataOrigin;
+    sceneRole?: EditorialSceneRole;
+    factIds?: string[];
+    offerId?: string;
+    calculationId?: string;
+    protectedFactNumbers?: string[];
+    protectedConditionSummary?: string;
   }>;
   hookFormula?: string | null;
   videoFormat?: string | null;
   triggersUsed?: string[] | null;
   ctaMode?: CtaDecisionMode;
+  schemaVersion?: GeneratedScript['schemaVersion'];
+  newsFacts?: NewsFactItem[];
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  calculation?: FinancialCalculation | null;
+  matchedOffer?: MatchedOfferResult | null;
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
+  socialMeta?: GeneratedScript['socialMeta'];
+  scriptTitle?: string;
+  sourceLabel?: string;
+  requireAffiliateDisclosure?: boolean;
 }): Pick<VideoAssemblyQaReport, 'status' | 'warnings' | 'errors'> & {
   noDuplicateSentences: boolean;
   wordBudgetOk: boolean;
   retentionQa: RetentionQaReport;
+  claimValidation?: ClaimValidationReport;
 } {
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -724,6 +754,137 @@ export function evaluatePreRenderQa(params: {
     }
   }
 
+  let claimValidation: ClaimValidationReport | undefined;
+  const hasEditorialCommercialContext = Boolean(
+    params.schemaVersion ||
+      (params.newsFacts && params.newsFacts.length > 0) ||
+      params.structuredOffer !== undefined ||
+      params.offerRelevance ||
+      params.calculation !== undefined ||
+      params.matchedOffer ||
+      params.offerDecisionSnapshot ||
+      params.clips.some(
+        (c) =>
+          Boolean(c.sceneRole) ||
+          Boolean(c.dataOrigin) ||
+          (Array.isArray(c.factIds) && c.factIds.length > 0) ||
+          Boolean(c.offerId) ||
+          Boolean(c.calculationId) ||
+          Boolean(c.protectedConditionSummary),
+      ),
+  );
+
+  if (hasEditorialCommercialContext) {
+    const resolvedCtaMode: CtaDecisionMode =
+      params.offerDecisionSnapshot?.ctaMode ??
+      params.ctaMode ??
+      (params.structuredOffer ? 'product_card' : 'category_or_calculator_card');
+    const draftClips: StockSceneClip[] = params.clips.map((c) => ({
+      index: c.index,
+      startSec: 0,
+      endSec: c.targetDurationSec || 3,
+      targetDurationSec: c.targetDurationSec || 3,
+      role:
+        c.role === 'hook' ||
+        c.role === 'fact' ||
+        c.role === 'proof' ||
+        c.role === 'context' ||
+        c.role === 'payoff_cta'
+          ? c.role
+          : 'context',
+      roleLabel: c.role || 'context',
+      dataOrigin: c.dataOrigin,
+      sceneRole: c.sceneRole,
+      factIds: c.factIds,
+      offerId: c.offerId,
+      calculationId: c.calculationId,
+      protectedFactNumbers: c.protectedFactNumbers,
+      protectedConditionSummary: c.protectedConditionSummary,
+      visualCriteriaPl: '',
+      negativeExclusions: [],
+      stockSearchQueries: { specific: '', metaphor: '', broad: '' },
+      onScreenText: String(c.onScreenText || ''),
+      voiceoverPl: String(c.voiceoverPl || ''),
+      estimatedSpeechSec: c.targetDurationSec || 3,
+      sourceLabel: c.sourceLabel,
+    }));
+
+    const syntheticSnapshot: OfferDecisionSnapshot | undefined =
+      params.offerDecisionSnapshot ??
+      (params.ctaMode
+        ? {
+            id: 'pre-render-qa-snapshot',
+            ctaMode: resolvedCtaMode,
+            ...(params.structuredOffer?.offer_id ? { offerId: params.structuredOffer.offer_id } : {}),
+            fitScore: params.offerRelevance?.score ?? 0,
+            thresholdApplied: 80,
+            fitReason: 'Pre-render QA check',
+            canonicalUrl: params.structuredOffer?.source_url || 'https://raport-finansowy24.pl',
+            displayLabel: params.structuredOffer?.provider || 'RaportFinansowy24',
+            displayBenefit: '',
+            displayValue: '',
+            displayCta: '',
+            sourceVersion: 'pre-render',
+            source: 'fallback',
+            snapshotCreatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            isStale: false,
+          }
+        : undefined);
+
+    const draftScript: GeneratedScript = {
+      scriptTitle: params.scriptTitle || 'Short 9:16',
+      sourceLabel: params.sourceLabel || 'Bankier.pl',
+      totalDurationSec: Math.max(
+        18,
+        params.clips.reduce((acc, c) => acc + (c.targetDurationSec || 3), 0),
+      ),
+      hookAnalysis: {
+        formulaUsed: params.hookFormula === 'ranking' ? 'list_tease' : params.hookFormula === 'warning' ? 'mistake_warning' : 'contrarian',
+        formulaLabel: '',
+        formatUsed: normalizeCanonicalVideoFormat(params.videoFormat) || 'edukacja_rozrywka',
+        formatLabel: '',
+        hookText: params.clips[0]?.onScreenText || '',
+        wordCount: countSpokenWords(params.clips[0]?.voiceoverPl || ''),
+        hasConcreteNumber: retentionQa.hookHasNumericToken,
+        triggersUsed: Array.isArray(params.triggersUsed) ? params.triggersUsed : [],
+        viralComplianceNote: '',
+      },
+      matchedOffer: params.matchedOffer ?? null,
+      ...(syntheticSnapshot ? { offerDecisionSnapshot: syntheticSnapshot } : {}),
+      clips: draftClips,
+      fullVoiceoverPl: draftClips.map((c) => c.voiceoverPl).join(' '),
+      socialMeta: params.socialMeta ?? {
+        tiktok: { caption: '', hashtags: [] },
+        youtubeShorts: { title: '', caption: '', hashtags: [] },
+        instagramReels: { caption: '', hashtags: [] },
+      },
+      groundingSources: [],
+      groundedFactsSummary: '',
+      ...(params.schemaVersion ? { schemaVersion: params.schemaVersion } : {}),
+      ...(params.newsFacts ? { newsFacts: params.newsFacts } : {}),
+      ...(params.structuredOffer !== undefined ? { structuredOffer: params.structuredOffer } : {}),
+      ...(params.offerRelevance ? { offerRelevance: params.offerRelevance } : {}),
+      ...(params.calculation !== undefined ? { calculation: params.calculation } : {}),
+    };
+
+    claimValidation = validateEditorialCommercialClaims(draftScript, {
+      requireAffiliateDisclosure:
+        params.requireAffiliateDisclosure ??
+        (resolvedCtaMode === 'product_card' && params.socialMeta !== undefined),
+    });
+
+    for (const issue of claimValidation.issues) {
+      const formatted = `[${issue.code}] ${issue.message}`;
+      if (issue.severity === 'critical') {
+        if (!errors.includes(formatted)) errors.push(formatted);
+      } else if (!warnings.includes(formatted)) {
+        warnings.push(formatted);
+      }
+    }
+  }
+
   const status =
     errors.length > 0 ? 'blocked' : warnings.length > 0 ? 'review' : 'pass';
 
@@ -734,6 +895,7 @@ export function evaluatePreRenderQa(params: {
     noDuplicateSentences,
     wordBudgetOk,
     retentionQa,
+    ...(claimValidation ? { claimValidation } : {}),
   };
 }
 

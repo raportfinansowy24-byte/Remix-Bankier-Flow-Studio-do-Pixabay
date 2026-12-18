@@ -52,6 +52,9 @@ const ENDED_PROMOTION_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 function extractExplicitValidUntil(record: UnifiedOfferRecord): string | null {
+  if (record.validUntil && Number.isFinite(Date.parse(record.validUntil))) {
+    return new Date(Date.parse(record.validUntil)).toISOString();
+  }
   const texts = [record.title, record.keyBenefit, ...(record.highlights || [])].join(' ');
   const dmyMatch = texts.match(/\b(?:do|ważn[ae]\s+do|obowiązuje\s+do)\s+(\d{1,2})[./](\d{1,2})[./](20\d{2})\b/i);
   if (dmyMatch) {
@@ -78,9 +81,9 @@ function classifyHighlights(record: UnifiedOfferRecord): {
   value: number | null;
   unit: string;
 } {
-  const conditions: string[] = [];
-  const fees: string[] = [];
-  const exclusions: string[] = [];
+  const conditions: string[] = [...(record.conditions || [])];
+  const fees: string[] = [...(record.fees || [])];
+  const exclusions: string[] = [...(record.exclusions || [])];
 
   const allSentences = [record.keyBenefit, ...(record.highlights || [])]
     .map((s) => String(s || '').trim())

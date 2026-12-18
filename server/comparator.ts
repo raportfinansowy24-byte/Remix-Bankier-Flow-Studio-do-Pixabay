@@ -13,6 +13,10 @@ export interface ComparatorOfferDto {
   highlights: string[];
   rrsoPercent?: number;
   bonusPln?: number;
+  validUntil?: string;
+  conditions?: string[];
+  fees?: string[];
+  exclusions?: string[];
   updatedAt?: string;
 }
 
@@ -21,6 +25,7 @@ export interface ComparatorCatalogDto {
   offers: ComparatorOfferDto[];
   fetchedAt: string;
   available: boolean;
+  error?: string;
 }
 
 export interface ComparatorContextDto {
@@ -120,6 +125,16 @@ function optionalFiniteNumber(val: unknown): number | undefined {
   return undefined;
 }
 
+function stringArrayField(val: unknown, maxItems = 6): string[] | undefined {
+  if (!Array.isArray(val)) return undefined;
+  const cleaned = val
+    .filter((v): v is string => typeof v === 'string')
+    .map((v) => text(v, 200))
+    .filter(Boolean)
+    .slice(0, maxItems);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function mapOffer(raw: unknown, index: number, comparatorBaseUrl: string): ComparatorOfferDto | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Record<string, unknown>;
@@ -132,6 +147,14 @@ function mapOffer(raw: unknown, index: number, comparatorBaseUrl: string): Compa
   const rrsoPercent = optionalFiniteNumber(item.rrsoPercent ?? item.rrso ?? item.interestRate);
   const bonusPln = optionalFiniteNumber(item.bonusPln ?? item.bonus ?? item.premia);
   const updatedAt = text(item.updatedAt ?? item.updated_at ?? item.lastSyncedAt, 64) || undefined;
+  const rawValidUntil = text(item.validUntil ?? item.valid_until ?? item.expiresAt ?? item.expires_at, 64);
+  const validUntil =
+    rawValidUntil && Number.isFinite(Date.parse(rawValidUntil))
+      ? new Date(Date.parse(rawValidUntil)).toISOString()
+      : undefined;
+  const conditions = stringArrayField(item.conditions);
+  const fees = stringArrayField(item.fees, 4);
+  const exclusions = stringArrayField(item.exclusions, 4);
   return {
     id: text(item.id ?? item.slug, 100) || `offer-${index + 1}`,
     title,
@@ -143,16 +166,21 @@ function mapOffer(raw: unknown, index: number, comparatorBaseUrl: string): Compa
     highlights,
     ...(rrsoPercent !== undefined ? { rrsoPercent } : {}),
     ...(bonusPln !== undefined ? { bonusPln } : {}),
+    ...(validUntil ? { validUntil } : {}),
+    ...(conditions ? { conditions } : {}),
+    ...(fees ? { fees } : {}),
+    ...(exclusions ? { exclusions } : {}),
     ...(updatedAt ? { updatedAt } : {}),
   };
 }
 
-function fallbackCatalog(): ComparatorCatalogDto {
+function fallbackCatalog(errorMessage?: string): ComparatorCatalogDto {
   return {
     comparatorBaseUrl: baseUrl(),
     offers: [],
     fetchedAt: new Date().toISOString(),
     available: false,
+    ...(errorMessage ? { error: errorMessage } : {}),
   };
 }
 
@@ -186,12 +214,19 @@ export async function getComparatorCatalog(): Promise<ComparatorCatalogDto> {
     const catalog: ComparatorCatalogDto = { comparatorBaseUrl, offers, fetchedAt: new Date().toISOString(), available: true };
     catalogCache = { catalog, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
     return catalog;
-  } catch {
-    return catalogCache?.catalog ?? fallbackCatalog();
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err || 'Comparator fetch failed');
+    if (catalogCache?.catalog) {
+      return {
+        ...catalogCache.catalog,
+        error: `Użyto buforowanego katalogu po błędzie sieciowym: ${errMsg}`,
+      };
+    }
+    return fallbackCatalog(errMsg);
   }
 }
 
-export async function getComparatorStatus(): Promise<{ configured: boolean; comparatorBaseUrl: string; available: boolean; offerCount: number; cached: boolean; fetchedAt?: string }> {
+export async function getComparatorStatus(): Promise<{ configured: boolean; comparatorBaseUrl: string; available: boolean; offerCount: number; cached: boolean; fetchedAt?: string; error?: string }> {
   const catalog = await getComparatorCatalog();
   return {
     configured: Boolean(String(process.env.COMPARATOR_APP_URL || '').trim()),
@@ -200,6 +235,7 @@ export async function getComparatorStatus(): Promise<{ configured: boolean; comp
     offerCount: catalog.offers.length,
     cached: Boolean(catalogCache && catalogCache.expiresAt > Date.now()),
     ...(catalog.fetchedAt ? { fetchedAt: catalog.fetchedAt } : {}),
+    ...(catalog.error ? { error: catalog.error } : {}),
   };
 }
 

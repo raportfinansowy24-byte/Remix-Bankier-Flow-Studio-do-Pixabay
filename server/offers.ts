@@ -505,6 +505,63 @@ function extractProductKeywords(
   return Array.from(words);
 }
 
+function extractOfferTermDetailsFromHtml(
+  cardHtml: string,
+  title: string,
+  highlights: string[],
+): {
+  validUntil?: string;
+  conditions?: string[];
+  fees?: string[];
+  exclusions?: string[];
+} {
+  const plainCardText = decodeHtmlEntities(cardHtml);
+  const fullCorpus = `${title} ${highlights.join(' ')} ${plainCardText}`;
+
+  let validUntil: string | undefined;
+  const dmyMatch = fullCorpus.match(
+    /\b(?:do|ważn[ae]\s+do|obowiązuje\s+do|termin\s+promocji\s*:?)\s*(\d{1,2})[./](\d{1,2})[./](20\d{2})\b/i,
+  );
+  if (dmyMatch) {
+    const day = dmyMatch[1].padStart(2, '0');
+    const month = dmyMatch[2].padStart(2, '0');
+    const iso = `${dmyMatch[3]}-${month}-${day}T23:59:59.000Z`;
+    if (Number.isFinite(Date.parse(iso))) {
+      validUntil = iso;
+    }
+  } else {
+    const isoMatch = fullCorpus.match(/\b(?:do|ważn[ae]\s+do)\s*(20\d{2}-\d{2}-\d{2})\b/i);
+    if (isoMatch) {
+      const iso = `${isoMatch[1]}T23:59:59.000Z`;
+      if (Number.isFinite(Date.parse(iso))) {
+        validUntil = iso;
+      }
+    }
+  }
+
+  const conditions: string[] = [];
+  const fees: string[] = [];
+  const exclusions: string[] = [];
+
+  for (const line of highlights) {
+    const lower = line.toLowerCase();
+    if (/opłat|prowizj|koszt|0\s*zł\s+za\s+prowadzenie|darmow/i.test(lower)) {
+      fees.push(line);
+    } else if (/nowy(?:ch)?\s+klient|tylko\s+dla|limit|maksymaln|nie\s+łączy|wyłącz/i.test(lower)) {
+      exclusions.push(line);
+    } else {
+      conditions.push(line);
+    }
+  }
+
+  return {
+    ...(validUntil ? { validUntil } : {}),
+    ...(conditions.length > 0 ? { conditions: Array.from(new Set(conditions)).slice(0, 6) } : {}),
+    ...(fees.length > 0 ? { fees: Array.from(new Set(fees)).slice(0, 4) } : {}),
+    ...(exclusions.length > 0 ? { exclusions: Array.from(new Set(exclusions)).slice(0, 4) } : {}),
+  };
+}
+
 function parseCampaignCardHtml(
   cardHtml: string,
   ruleFallback: CategoryRule | undefined,
@@ -585,6 +642,7 @@ function parseCampaignCardHtml(
     highlights.length > 0
       ? highlights.join(' · ').slice(0, 180)
       : rule.defaultBenefit;
+  const termDetails = extractOfferTermDetailsFromHtml(cardHtml, title, highlights);
 
   const idSlug = targetUrl
     .replace(/^https?:\/\//i, '')
@@ -610,6 +668,7 @@ function parseCampaignCardHtml(
     ...(isPromoted ? { isPromoted: true } : {}),
     ...(isNew ? { isNew: true } : {}),
     ...(highlights.length > 0 ? { highlights } : {}),
+    ...termDetails,
   };
 }
 
@@ -689,8 +748,14 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
     const productByKey = new Map<string, AffiliateOffer>();
     let seq = 0;
 
+    const feedErrors: string[] = [];
     for (const settled of feedResults) {
-      if (settled.status !== 'fulfilled') continue;
+      if (settled.status !== 'fulfilled') {
+        feedErrors.push(
+          settled.reason instanceof Error ? settled.reason.message : String(settled.reason || 'Feed error'),
+        );
+        continue;
+      }
       const { task, cards } = settled.value;
 
       for (const cardHtml of cards) {
@@ -762,17 +827,19 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
         ? liveProducts.filter((p) => !previousLiveUrls.has(p.targetUrl)).length
         : 0;
     const newOffersCount = Math.max(portalNewCount, addedSinceLastSync);
+    const allFeedsFailed = feedErrors.length === feedResults.length && liveCount === 0;
 
     catalogState = {
       portalUrl: PORTAL_BASE_URL,
       offers: [...customOffers, ...liveProducts, ...categoryFallbacks],
       lastSyncedAt: nowIso,
       nextSyncAt: nextIso,
-      syncStatus: liveCount > 0 ? 'ok' : 'partial',
+      syncStatus: liveCount > 0 ? 'ok' : allFeedsFailed ? 'error' : 'partial',
       syncMessage:
         liveCount > 0
           ? `Zsynchronizowano na żywo ${liveCount} ofert bankowych (w tym ${portalNewCount} nowości w portalu toomasz-money.oferty-kredytowe.pl).`
           : 'Nie udało się odczytać feedów produktowych — użyto awaryjnego katalogu kategorii.',
+      ...(feedErrors.length > 0 ? { syncError: feedErrors.slice(0, 3).join('; ') } : {}),
       liveExtractedCount: liveCount,
       newOffersCount,
     };
@@ -787,8 +854,9 @@ export async function syncOffersFromPortal(): Promise<OfferCatalogState> {
       offers: [...customOffers, ...fallbackPortal],
       lastSyncedAt: nowIso,
       nextSyncAt: nextIso,
-      syncStatus: 'partial',
+      syncStatus: 'error',
       syncMessage: `Synchronizacja z panelem użyła awaryjnego katalogu kategorii (${msg}).`,
+      syncError: msg,
       liveExtractedCount: 0,
       newOffersCount: 0,
     };

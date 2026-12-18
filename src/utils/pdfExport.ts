@@ -1,6 +1,7 @@
 import { type jsPDF as JsPdfInstance } from 'jspdf';
 import { type GeneratedScript, type VisualAsset } from '../types.ts';
 import { buildDriveAssetFilename } from './drive.ts';
+import { importWithRetry } from './lazyWithRetry.ts';
 
 interface LoadedRobotoFonts {
   regular: string;
@@ -156,7 +157,7 @@ export async function buildScriptPdfBlob(params: {
   const { script, attachedAssets = [], sourceArticle, createdAt } = params;
 
   const [{ jsPDF }, fonts, resolvedImages] = await Promise.all([
-    import('jspdf'),
+    importWithRetry(() => import('jspdf')),
     loadRobotoFonts(),
     Promise.all(
       attachedAssets.map(async (asset) => {

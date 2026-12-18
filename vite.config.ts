@@ -88,6 +88,18 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'recharts',
+        'jspdf',
+        'firebase/app',
+        'firebase/auth',
+      ],
+    },
     build: {
       rolldownOptions: {
         output: {

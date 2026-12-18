@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Check,
@@ -21,8 +21,9 @@ import {
   inferNewsTypeFromContext,
   NEWS_TYPE_OPTIONS,
 } from '../utils/offerBestMatch.ts';
+import { lazyWithRetry } from '../utils/lazyWithRetry.ts';
 
-const OfferCtrChart = lazy(() =>
+const OfferCtrChart = lazyWithRetry(() =>
   import('./OfferCtrChart.tsx').then(({ OfferCtrChart: Chart }) => ({ default: Chart })),
 );
 

@@ -28,6 +28,7 @@ import {
   getGeminiKeyPool,
   getGeminiQuotaStatus,
   getOrderedKeyPool,
+  isEditorialCommercialV2Enabled,
   isQuotaOrAuthError,
   logGeminiKeyPoolStartupSummary,
   markKeyCooldown,
@@ -50,6 +51,11 @@ import {
   getUnifiedOfferCatalog,
   resolveOfferDecisionSnapshot,
 } from './server/offerDecision.ts';
+import {
+  checkStructuredOfferFreshness,
+  revalidateOfferBeforeApproval,
+  toStructuredOfferSnapshot,
+} from './server/freshnessGuard.ts';
 import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
 import { getComparatorContext, getComparatorStatus } from './server/comparator.ts';
 import {
@@ -82,27 +88,75 @@ import {
   sendManusMessage,
 } from './server/manus.ts';
 import {
+  fetchTrustedPipelineRunForLive,
   getSupabaseStatus,
   listCompletedShortsFromSupabase,
   persistPipelineRun,
   persistShortJob,
   updateShortMetadataInSupabase,
 } from './server/supabase.ts';
+import {
+  authorizeLiveWsUpgrade,
+  buildTrustedLiveSystemInstruction,
+  formatTrustedContextForLive,
+  getLiveWsAvailability,
+  loadAndVerifyTrustedLiveContext,
+  type TrustedLiveContext,
+} from './server/liveSecurity.ts';
 import type {
   CanonicalHookFormula,
   CanonicalVideoFormat,
   CtaDecisionMode,
+  EditorialSceneRole,
+  FinancialCalculation,
   GeminiTtsVoice,
   GeneratedScript,
   HookFormula,
+  MatchedOfferResult,
+  NewsFactItem,
   OfferDecisionSnapshot,
   OfferIntegrationMode,
+  OfferRelevanceAssessment,
+  SceneDataOrigin,
   StockSceneRole,
+  StructuredOfferSnapshot,
   VideoFormat,
 } from './src/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 3000);
+function resolveServerPort(): number {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--port' && args[i + 1]) {
+      const parsed = Number(args[i + 1]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        return parsed;
+      }
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        return parsed;
+      }
+    }
+  }
+
+  const envPort = process.env.PORT?.trim();
+  const nginxPort = process.env.NGINX_PORT?.trim();
+  if (envPort && (!nginxPort || envPort !== nginxPort)) {
+    const parsed = Number(envPort);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+
+  const defaultPort = Number(process.env.DEFAULT_APP_PORT || 3000);
+  return Number.isInteger(defaultPort) && defaultPort > 0 && defaultPort <= 65535
+    ? defaultPort
+    : 3000;
+}
+
+const PORT = resolveServerPort();
 
 async function bootstrap() {
   const app = express();
@@ -116,6 +170,22 @@ async function bootstrap() {
 
   app.get('/api/supabase/status', async (_req, res) => {
     res.json(await getSupabaseStatus());
+  });
+
+  app.get('/api/live/status', (_req, res) => {
+    const availability = getLiveWsAvailability();
+    res.json({
+      enabled: availability.enabled,
+      ...(availability.reason ? { reason: availability.reason } : {}),
+    });
+  });
+
+  app.post('/api/live/token', (_req, res) => {
+    const availability = getLiveWsAvailability();
+    res.status(availability.statusCode).json({
+      code: availability.code,
+      error: availability.reason,
+    });
   });
 
   app.get('/api/manus/status', (_req, res) => {
@@ -299,6 +369,7 @@ async function bootstrap() {
   app.post('/api/offers/sync', async (_req, res) => {
     try {
       const catalog = await syncOffersFromPortal();
+      await getUnifiedOfferCatalog(true, { persistDiskCache: true }).catch(() => {});
       res.json(catalog);
     } catch (err) {
       const message =
@@ -336,6 +407,61 @@ async function bootstrap() {
     });
   });
 
+  app.post('/api/offers/freshness-check', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        offerId?: unknown;
+        structuredOffer?: unknown;
+        forceRefreshCatalog?: unknown;
+        skipRemoteHttpCheck?: unknown;
+      };
+      const offerId = typeof body.offerId === 'string' ? body.offerId.trim() : '';
+      const hasStructured =
+        Boolean(body.structuredOffer) &&
+        typeof body.structuredOffer === 'object' &&
+        !Array.isArray(body.structuredOffer);
+
+      if (!offerId && !hasStructured) {
+        res.status(400).json({ error: 'Przekaż offerId lub obiekt structuredOffer do weryfikacji świeżości.' });
+        return;
+      }
+
+      const catalog = await getUnifiedOfferCatalog(Boolean(body.forceRefreshCatalog));
+      const skipRemoteHttpCheck = Boolean(body.skipRemoteHttpCheck);
+
+      if (hasStructured) {
+        const snap = body.structuredOffer as StructuredOfferSnapshot;
+        if (typeof snap.offer_id !== 'string' || !snap.offer_id.trim()) {
+          res.status(400).json({ error: 'Obiekt structuredOffer wymaga pola offer_id.' });
+          return;
+        }
+        const latestRecord =
+          catalog.offers.find((o) => o.id === snap.offer_id.trim()) ?? null;
+        const result = await revalidateOfferBeforeApproval(snap, latestRecord, {
+          skipRemoteHttpCheck,
+        });
+        res.json(result);
+        return;
+      }
+
+      const record = catalog.offers.find((o) => o.id === offerId) ?? null;
+      if (!record) {
+        res.status(404).json({
+          error: `Nie znaleziono oferty "${offerId}" w aktualnym katalogu.`,
+        });
+        return;
+      }
+      const snapshot = toStructuredOfferSnapshot(record);
+      const result = await checkStructuredOfferFreshness(snapshot, {
+        skipRemoteHttpCheck,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Błąd weryfikacji świeżości oferty.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.post('/api/offers/snapshot-resolve', async (req, res) => {
     try {
       const body = (req.body ?? {}) as {
@@ -347,7 +473,15 @@ async function bootstrap() {
         lockedOfferId?: string;
         lockedCategoryId?: string;
         forceRefreshCatalog?: boolean;
+        allowConditionalOffer60To79?: unknown;
       };
+      if (
+        body.allowConditionalOffer60To79 !== undefined &&
+        typeof body.allowConditionalOffer60To79 !== 'boolean'
+      ) {
+        res.status(400).json({ error: 'Pole allowConditionalOffer60To79 musi być typu boolean.' });
+        return;
+      }
       const resolved = await resolveOfferDecisionSnapshot({
         articleTitle: String(body.articleTitle || ''),
         articleSummary: String(body.articleSummary || ''),
@@ -357,11 +491,15 @@ async function bootstrap() {
         lockedOfferId: body.lockedOfferId ? String(body.lockedOfferId) : undefined,
         lockedCategoryId: body.lockedCategoryId ? String(body.lockedCategoryId) : undefined,
         forceRefreshCatalog: Boolean(body.forceRefreshCatalog),
+        allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
       });
       res.json({
         snapshot: resolved.snapshot,
         candidates: resolved.candidates,
+        structuredOffer: resolved.structuredOffer,
+        offerRelevance: resolved.offerRelevance,
         sourceVersion: resolved.catalog.sourceVersion,
+        featureFlagV2: isEditorialCommercialV2Enabled(),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Błąd rozwiązywania snapshotu CTA.';
@@ -371,7 +509,7 @@ async function bootstrap() {
 
   app.get('/api/offers/unified-catalog', async (req, res) => {
     const force = req.query.refresh === '1';
-    res.json(await getUnifiedOfferCatalog(force));
+    res.json(await getUnifiedOfferCatalog(force, { persistDiskCache: force }));
   });
 
   app.get('/api/offers/conversion-report', (_req, res) => {
@@ -541,6 +679,18 @@ async function bootstrap() {
         return;
       }
 
+      if (
+        body.allowConditionalOffer60To79 !== undefined &&
+        typeof body.allowConditionalOffer60To79 !== 'boolean'
+      ) {
+        res.status(400).json({ error: 'Pole allowConditionalOffer60To79 musi być typu boolean.' });
+        return;
+      }
+      if (body.newsFacts !== undefined && !Array.isArray(body.newsFacts)) {
+        res.status(400).json({ error: 'Pole newsFacts musi być tablicą zweryfikowanych faktów.' });
+        return;
+      }
+
       const comparatorContext = await getComparatorContext(
         body.articleTitle.trim(),
         effectiveText,
@@ -567,6 +717,11 @@ async function bootstrap() {
         lockedCategoryId: body.lockedCategoryId,
         ctaModeOverride: body.ctaModeOverride,
         offerDecisionSnapshot: body.offerDecisionSnapshot,
+        newsFacts: body.newsFacts,
+        structuredOffer: body.structuredOffer,
+        offerRelevance: body.offerRelevance,
+        calculation: body.calculation,
+        allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
         useSearchGrounding: body.useSearchGrounding ?? true,
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
         ...(systemPromptDirective ? { systemPromptDirective } : {}),
@@ -593,6 +748,13 @@ async function bootstrap() {
           source: 'bankier.pl',
           comparator: Boolean(comparatorContext),
           offerDecisionSnapshot: snapshot ?? null,
+          schemaVersion: result.schemaVersion ?? 'v1_legacy',
+          offerRelevance: result.offerRelevance ?? null,
+          claimValidation: result.claimValidation ?? null,
+          newsFacts: result.newsFacts ?? [],
+          structuredOffer: result.structuredOffer ?? null,
+          calculation: result.calculation ?? null,
+          socialMeta: result.socialMeta ?? null,
         },
         architecture: result.clips || [],
       }).catch((error) => console.warn('[Supabase] Nie zapisano przebiegu Flow:', error));
@@ -622,6 +784,8 @@ async function bootstrap() {
 
       res.json({
         ...result,
+        pipelineRunId,
+        featureFlagV2: isEditorialCommercialV2Enabled(),
         conversionContext: {
           comparatorBaseUrl: comparatorContext.comparatorBaseUrl,
           landingPath: derivedLandingPath,
@@ -657,6 +821,14 @@ async function bootstrap() {
         triggersUsed?: string[];
         ctaMode?: CtaDecisionMode;
         forceRegenerate?: boolean;
+        schemaVersion?: GeneratedScript['schemaVersion'];
+        newsFacts?: NewsFactItem[];
+        structuredOffer?: StructuredOfferSnapshot | null;
+        offerRelevance?: OfferRelevanceAssessment;
+        calculation?: FinancialCalculation | null;
+        matchedOffer?: MatchedOfferResult | null;
+        offerDecisionSnapshot?: OfferDecisionSnapshot;
+        socialMeta?: GeneratedScript['socialMeta'];
         clips?: Array<{
           clipIndex: number;
           text: string;
@@ -664,6 +836,13 @@ async function bootstrap() {
           onScreenText?: string;
           targetDurationSec?: number;
           sourceLabel?: string;
+          dataOrigin?: SceneDataOrigin;
+          sceneRole?: EditorialSceneRole;
+          factIds?: string[];
+          offerId?: string;
+          calculationId?: string;
+          protectedFactNumbers?: string[];
+          protectedConditionSummary?: string;
         }>;
       };
 
@@ -674,18 +853,26 @@ async function bootstrap() {
         'context',
         'payoff_cta',
       ]);
+      const validDataOrigins = new Set<SceneDataOrigin>([
+        'news',
+        'offer',
+        'calculation',
+        'editorial',
+      ]);
+      const validEditorialRoles = new Set<EditorialSceneRole>([
+        'hook',
+        'news_fact',
+        'viewer_impact',
+        'market_example',
+        'conditions',
+        'payoff',
+        'cta',
+      ]);
 
       const clips = Array.isArray(body.clips)
         ? body.clips
             .filter(
-              (c): c is {
-                clipIndex: number;
-                text: string;
-                role?: StockSceneRole;
-                onScreenText?: string;
-                targetDurationSec?: number;
-                sourceLabel?: string;
-              } =>
+              (c): c is NonNullable<typeof body.clips>[number] =>
                 Number.isInteger(c?.clipIndex) &&
                 c.clipIndex >= 1 &&
                 c.clipIndex <= 8 &&
@@ -703,6 +890,21 @@ async function bootstrap() {
                 : {}),
               ...(typeof c.sourceLabel === 'string' && c.sourceLabel.trim()
                 ? { sourceLabel: c.sourceLabel.trim() }
+                : {}),
+              ...(c.dataOrigin && validDataOrigins.has(c.dataOrigin) ? { dataOrigin: c.dataOrigin } : {}),
+              ...(c.sceneRole && validEditorialRoles.has(c.sceneRole) ? { sceneRole: c.sceneRole } : {}),
+              ...(Array.isArray(c.factIds)
+                ? { factIds: c.factIds.filter((f): f is string => typeof f === 'string') }
+                : {}),
+              ...(typeof c.offerId === 'string' && c.offerId.trim() ? { offerId: c.offerId.trim() } : {}),
+              ...(typeof c.calculationId === 'string' && c.calculationId.trim()
+                ? { calculationId: c.calculationId.trim() }
+                : {}),
+              ...(Array.isArray(c.protectedFactNumbers)
+                ? { protectedFactNumbers: c.protectedFactNumbers.filter((n): n is string => typeof n === 'string') }
+                : {}),
+              ...(typeof c.protectedConditionSummary === 'string' && c.protectedConditionSummary.trim()
+                ? { protectedConditionSummary: c.protectedConditionSummary.trim() }
                 : {}),
             }))
         : [];
@@ -723,6 +925,14 @@ async function bootstrap() {
         ctaMode: body.ctaMode,
         forceRegenerate: Boolean(body.forceRegenerate),
         requireStockReady: true,
+        schemaVersion: body.schemaVersion,
+        newsFacts: Array.isArray(body.newsFacts) ? body.newsFacts : undefined,
+        structuredOffer: body.structuredOffer,
+        offerRelevance: body.offerRelevance,
+        calculation: body.calculation,
+        matchedOffer: body.matchedOffer,
+        offerDecisionSnapshot: body.offerDecisionSnapshot,
+        socialMeta: body.socialMeta,
         clips,
       });
       res.json(result);
@@ -835,6 +1045,13 @@ async function bootstrap() {
         videoFormat?: VideoFormat | CanonicalVideoFormat;
         triggersUsed?: string[];
         offerDecisionSnapshot?: OfferDecisionSnapshot;
+        schemaVersion?: GeneratedScript['schemaVersion'];
+        newsFacts?: NewsFactItem[];
+        structuredOffer?: StructuredOfferSnapshot | null;
+        offerRelevance?: OfferRelevanceAssessment;
+        calculation?: FinancialCalculation | null;
+        matchedOffer?: MatchedOfferResult | null;
+        socialMeta?: GeneratedScript['socialMeta'];
         publisherContext?: {
           title?: string;
           scriptTitle?: string;
@@ -890,6 +1107,9 @@ async function bootstrap() {
 
       const sharedShortMetadata: Record<string, unknown> = {
         ...(body.offerDecisionSnapshot ? { offerDecisionSnapshot: body.offerDecisionSnapshot } : {}),
+        ...(body.schemaVersion ? { schemaVersion: body.schemaVersion } : {}),
+        ...(body.structuredOffer !== undefined ? { structuredOffer: body.structuredOffer } : {}),
+        ...(body.offerRelevance ? { offerRelevance: body.offerRelevance } : {}),
         ...(pubCtx ? { publisherContext: pubCtx } : {}),
       };
 
@@ -940,6 +1160,13 @@ async function bootstrap() {
               ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
               : undefined,
             offerDecisionSnapshot: body.offerDecisionSnapshot,
+            schemaVersion: body.schemaVersion,
+            newsFacts: Array.isArray(body.newsFacts) ? body.newsFacts : undefined,
+            structuredOffer: body.structuredOffer,
+            offerRelevance: body.offerRelevance,
+            calculation: body.calculation,
+            matchedOffer: body.matchedOffer,
+            socialMeta: (body.socialMeta ?? (pubCtx?.socialMeta as GeneratedScript['socialMeta'] | undefined)),
           });
           writeRenderJobStatus(body.jobId!, {
             status: 'completed',
@@ -1698,28 +1925,39 @@ async function bootstrap() {
     });
   }
 
-  // WebSocket bridge for Gemini 3.8 Live API voice conversations
+  // WebSocket bridge for Gemini 3.8 Live API voice conversations (strictly fail-closed HTTP 503 until real operator auth & non-URL WS transport exist)
   const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
+  const liveSessionOperators = new WeakMap<http.IncomingMessage, { operatorId: string; runId: string }>();
+
+  server.on('upgrade', (req, socket, _head) => {
     try {
       const reqUrl = new URL(req.url || '/', 'http://localhost');
       if (reqUrl.pathname === '/live') {
-        wss.handleUpgrade(req, socket, head, (ws) => {
-          wss.emit('connection', ws, req);
-        });
+        const auth = authorizeLiveWsUpgrade(req);
+        // Currently always fails closed (HTTP 503) because operator login + non-URL ticket/cookie + Supabase ACL are not yet implemented.
+        socket.write(
+          `HTTP/1.1 ${auth.statusCode} Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${auth.error}`,
+        );
+        socket.destroy();
       }
     } catch {
       socket.destroy();
     }
   });
 
-  wss.on('connection', (clientWs: WebSocket) => {
+  wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
     type LiveSession = Awaited<ReturnType<ReturnType<typeof createClientForSlot>['live']['connect']>>;
+    const verifiedSession = liveSessionOperators.get(req);
+    if (!verifiedSession) {
+      clientWs.close(1008, 'Asystent Live WebSocket (/live) jest zablokowany fail-closed (brak uwierzytelnionej sesji operatora).');
+      return;
+    }
+
     let liveSession: LiveSession | null = null;
     let activeSlot: GeminiKeySlot | null = null;
     let isClosed = false;
     let isReconnecting = false;
-    let baseStudioContext = '';
+    let trustedLiveContext: TrustedLiveContext | null = null;
     const triedSlotIndices = new Set<number>();
     const transcriptLog: Array<{ role: 'Twórca' | 'Asystent'; text: string }> = [];
 
@@ -1731,13 +1969,8 @@ async function bootstrap() {
 
     const buildContextSummary = (): string => {
       const parts: string[] = [];
-      if (baseStudioContext.trim()) {
-        const firstLines = baseStudioContext
-          .trim()
-          .split('\n')
-          .slice(0, 3)
-          .join(' | ');
-        parts.push(firstLines);
+      if (trustedLiveContext) {
+        parts.push(`${trustedLiveContext.runId}: ${trustedLiveContext.title}`);
       }
       if (transcriptLog.length > 0) {
         const recent = transcriptLog
@@ -1746,24 +1979,7 @@ async function bootstrap() {
           .join(' / ');
         parts.push(`Ostatni wątek rozmowy: ${recent}`);
       }
-      return parts.join(' — ') || 'Konsultacja głosowa skryptu 9:16 (Pixabay & Pexels)';
-    };
-
-    const buildSystemInstruction = (isFailoverContinuation: boolean): string => {
-      const studioSection = baseStudioContext.trim()
-        ? `\n\nAKTUALNY KONTEKST W STUDIO:\n${baseStudioContext.trim()}`
-        : '';
-      const historySection =
-        isFailoverContinuation && transcriptLog.length > 0
-          ? `\n\nKONTYNUACJA PO PRZEŁĄCZENIU KLUCZA API — DOTYCHCZASOWA ROZMOWA:\n${transcriptLog
-              .slice(-12)
-              .map((t) => `- ${t.role}: ${t.text}`)
-              .join('\n')}\nZacznij od krótkiego potwierdzenia po polsku, nad czym pracowaliśmy i płynnie kontynuuj bez powtarzania wszystkiego od zera.`
-          : '';
-
-      return `Jesteś polskim producentem i strategiem viralowych Shortów finansowych dla portalu raport-finansowy24.pl.
-Rozmawiasz głosowo na żywo z twórcą, pomagając mu dopracować ~22-sekundowy skrypt 9:16 złożony z 4 do 8 dynamicznych scen na pionowych klipach stockowych Full HD z Pixabay i Pexels.
-Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. scenie, konkretnych liczb z Bankier.pl oraz tego, by oferta partnerska z toomasz-money.oferty-kredytowe.pl pojawiała się naturalnie dopiero w ostatniej scenie CTA na raport-finansowy24.pl (bez zabijania retencji w pierwszych sekundach).${studioSection}${historySection}`;
+      return parts.join(' — ') || 'Konsultacja głosowa skryptu 9:16 (zweryfikowany kontekst serwerowy)';
     };
 
     const connectWithFailover = async (
@@ -1771,6 +1987,15 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
       switchedFromLabel?: string,
       switchReason?: string,
     ): Promise<void> => {
+      if (!trustedLiveContext) {
+        sendJson({
+          type: 'error',
+          code: 'TRUSTED_CONTEXT_UNAVAILABLE',
+          error: 'Brak zweryfikowanego kontekstu serwerowego przed połączeniem z Gemini Live.',
+        });
+        return;
+      }
+
       const ordered = getOrderedKeyPool(triedSlotIndices, 'standard', 'gemini-3.8-live');
       if (ordered.length === 0) {
         const configuredNames = getGeminiKeyPool()
@@ -1807,7 +2032,11 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
               },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
-              systemInstruction: buildSystemInstruction(isContinuation),
+              systemInstruction: buildTrustedLiveSystemInstruction({
+                ctx: trustedLiveContext,
+                transcriptLog,
+                isFailoverContinuation: isContinuation,
+              }),
             },
             callbacks: {
               onmessage: (message: LiveServerMessage) => {
@@ -1945,13 +2174,70 @@ Zawsze odpowiadaj zwięźle, konkretnie, po polsku. Pilnuj mocnego hooka w 1. sc
           type?: string;
           audio?: string;
           text?: string;
-          context?: string;
+          runId?: string;
+          studioData?: unknown;
         };
 
+        if (msg.studioData !== undefined) {
+          sendJson({
+            type: 'error',
+            code: 'UNTRUSTED_CLIENT_CONTEXT_REJECTED',
+            error: 'Niezweryfikowane dane studioData z przeglądarki są odrzucane. Kontekst pochodzi wyłącznie z zaufanego rekordu serwerowego.',
+          });
+          return;
+        }
+
         if (msg.type === 'start' && !liveSession && !isReconnecting) {
-          baseStudioContext = msg.context || '';
+          const requestedRunId =
+            typeof msg.runId === 'string' && msg.runId.trim()
+              ? msg.runId.trim()
+              : verifiedSession.runId;
+          const verified = await loadAndVerifyTrustedLiveContext({
+            runId: requestedRunId,
+            authorizedOperatorId: verifiedSession.operatorId,
+            fetchRunFn: fetchTrustedPipelineRunForLive,
+          });
+          if (!verified.ok) {
+            sendJson({
+              type: 'error',
+              code: verified.code,
+              error: verified.error,
+            });
+            clientWs.close(1008, verified.error);
+            return;
+          }
+          trustedLiveContext = verified.context;
           triedSlotIndices.clear();
           await connectWithFailover(false);
+          return;
+        }
+
+        if (msg.type === 'contextUpdate') {
+          const requestedRunId =
+            typeof msg.runId === 'string' && msg.runId.trim()
+              ? msg.runId.trim()
+              : verifiedSession.runId;
+          const verified = await loadAndVerifyTrustedLiveContext({
+            runId: requestedRunId,
+            authorizedOperatorId: verifiedSession.operatorId,
+            fetchRunFn: fetchTrustedPipelineRunForLive,
+          });
+          if (!verified.ok) {
+            sendJson({
+              type: 'error',
+              code: verified.code,
+              error: verified.error,
+            });
+            return;
+          }
+          trustedLiveContext = verified.context;
+          const refreshedSummary = formatTrustedContextForLive(trustedLiveContext);
+          if (liveSession && !isReconnecting && refreshedSummary) {
+            liveSession.sendRealtimeInput({
+              text: `[AKTUALIZACJA ZWERYFIKOWANEGO KONTEKSTU SERWEROWEGO — stosuj wyłącznie poniższe dane]\n${refreshedSummary}`,
+            });
+          }
+          sendJson({ type: 'contextAck' });
           return;
         }
 

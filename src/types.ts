@@ -91,6 +91,10 @@ export interface UnifiedOfferRecord {
   isPromoted?: boolean;
   updatedAt: string;
   expiresAt: string;
+  validUntil?: string;
+  conditions?: string[];
+  fees?: string[];
+  exclusions?: string[];
   sourceVersion: string;
   confirmedMetrics: boolean;
 }
@@ -113,6 +117,8 @@ export interface OfferDecisionSnapshot {
   displayCta: string;
   preFinalBarLabel?: string;
   preFinalBarValue?: string;
+  affiliateDisclosureLabel?: string;
+  affiliateDisclosureNotice?: string;
   sourceVersion: string;
   source: 'comparator+feed' | 'comparator' | 'offers-feed' | 'registry' | 'manual' | 'fallback';
   snapshotCreatedAt: string;
@@ -138,6 +144,10 @@ export interface OfferSnapshotCandidate {
   fitScore: number;
   fitReason: string;
   enabled: boolean;
+  confirmedMetrics?: boolean;
+  relevanceBand?: OfferRelevanceBand;
+  requiresConfirmation?: boolean;
+  blockingReasons?: string[];
 }
 
 export interface EndCardTimingSpec {
@@ -206,6 +216,10 @@ export interface AffiliateOffer {
   isPromoted?: boolean;
   isNew?: boolean;
   highlights?: string[];
+  validUntil?: string;
+  conditions?: string[];
+  fees?: string[];
+  exclusions?: string[];
   affiliateMetrics?: AffiliateLinkMetrics;
 }
 
@@ -216,6 +230,7 @@ export interface OfferCatalogState {
   nextSyncAt: string;
   syncStatus: 'ok' | 'partial' | 'error';
   syncMessage: string;
+  syncError?: string;
   liveExtractedCount: number;
   newOffersCount?: number;
 }

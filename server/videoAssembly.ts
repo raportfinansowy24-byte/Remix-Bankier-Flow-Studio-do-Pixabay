@@ -12,13 +12,21 @@ import {
   type CaptionRenderMode,
   type CaptionStyle,
   type CtaDecisionMode,
+  type EditorialSceneRole,
   type FailoverNotice,
+  type FinancialCalculation,
+  type GeneratedScript,
   type GeneratedTtsClipAudio,
   type GeminiTtsVoice,
   type GeneratedTtsResult,
   type HookFormula,
+  type MatchedOfferResult,
+  type NewsFactItem,
   type OfferDecisionSnapshot,
+  type OfferRelevanceAssessment,
+  type SceneDataOrigin,
   type StockSceneRole,
+  type StructuredOfferSnapshot,
   type VideoAssemblyQaReport,
   type VideoFormat,
 } from '../src/types.ts';
@@ -31,10 +39,19 @@ import {
 } from '../src/utils/scriptQa.ts';
 import { getCaptionColors } from '../src/utils/captionStyle.ts';
 import { formatReadableGeminiError, runWithGeminiFailover } from './gemini.ts';
+import {
+  checkStructuredOfferFreshness,
+  revalidateOfferBeforeApproval,
+  toStructuredOfferSnapshot,
+  type FreshnessGuardOptions,
+} from './freshnessGuard.ts';
 import { proxyMediaAsset } from './media.ts';
 import {
+  AFFILIATE_ENDCARD_DISCLOSURE_LABEL,
   computeVariant3Timings,
+  getUnifiedOfferCatalog,
   validateEndCardReadability,
+  type UnifiedOfferCatalog,
 } from './offerDecision.ts';
 
 const execFileAsync = promisify(execFile);
@@ -610,6 +627,13 @@ interface NormalizedTtsClipInput {
   onScreenText?: string;
   targetDurationSec?: number;
   sourceLabel?: string;
+  dataOrigin?: SceneDataOrigin;
+  sceneRole?: EditorialSceneRole;
+  factIds?: string[];
+  offerId?: string;
+  calculationId?: string;
+  protectedFactNumbers?: string[];
+  protectedConditionSummary?: string;
 }
 
 function normalizeTtsClipsInput(
@@ -620,6 +644,13 @@ function normalizeTtsClipsInput(
     onScreenText?: string;
     targetDurationSec?: number;
     sourceLabel?: string;
+    dataOrigin?: SceneDataOrigin;
+    sceneRole?: EditorialSceneRole;
+    factIds?: string[];
+    offerId?: string;
+    calculationId?: string;
+    protectedFactNumbers?: string[];
+    protectedConditionSummary?: string;
   }>,
 ): NormalizedTtsClipInput[] {
   return [...clips]
@@ -633,6 +664,13 @@ function normalizeTtsClipsInput(
           ? c.targetDurationSec
           : undefined,
       sourceLabel: typeof c.sourceLabel === 'string' && c.sourceLabel.trim() ? c.sourceLabel.trim() : undefined,
+      ...(c.dataOrigin ? { dataOrigin: c.dataOrigin } : {}),
+      ...(c.sceneRole ? { sceneRole: c.sceneRole } : {}),
+      ...(Array.isArray(c.factIds) ? { factIds: c.factIds } : {}),
+      ...(c.offerId ? { offerId: c.offerId } : {}),
+      ...(c.calculationId ? { calculationId: c.calculationId } : {}),
+      ...(Array.isArray(c.protectedFactNumbers) ? { protectedFactNumbers: c.protectedFactNumbers } : {}),
+      ...(c.protectedConditionSummary ? { protectedConditionSummary: c.protectedConditionSummary } : {}),
       text: ensureSentenceEnd(String(c.text || '')),
     }))
     .filter((c) => c.text.length > 0);
@@ -757,6 +795,98 @@ function resolveFallbackTtsClipFilename(jobId: string, clipIndex: number): strin
   return candidates[0]?.name || null;
 }
 
+export async function verifyOfferFreshnessForPreRenderGate(params: {
+  snapshot?: OfferDecisionSnapshot;
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  catalog?: UnifiedOfferCatalog;
+  freshnessOptions?: FreshnessGuardOptions;
+}): Promise<{ ok: true }> {
+  const isProductCardActive =
+    params.snapshot?.ctaMode === 'product_card' || Boolean(params.structuredOffer);
+
+  if (!isProductCardActive) {
+    return { ok: true };
+  }
+
+  if (params.snapshot?.isStale) {
+    throw new Error(
+      'QA_BLOCKED: Aktywna karta oferty jest oznaczona jako nieaktualna (stale). Odśwież ofertę lub przełącz CTA na wariant bez oferty.',
+    );
+  }
+
+  if (params.offerRelevance) {
+    if (params.offerRelevance.band === 'rejected') {
+      throw new Error(
+        `QA_BLOCKED: Oferta ma zbyt niską ocenę dopasowania (${params.offerRelevance.score}/100) do publikacji jako karta produktu.`,
+      );
+    }
+    if (
+      params.offerRelevance.band === 'requires_confirmation' &&
+      !params.offerRelevance.confirmedByUser
+    ) {
+      throw new Error(
+        `QA_BLOCKED: Oferta z przedziału 60–79 pkt (${params.offerRelevance.score}/100) wymaga ręcznego zatwierdzenia operatora przed TTS/renderem.`,
+      );
+    }
+  }
+
+  const targetOfferId = params.structuredOffer?.offer_id || params.snapshot?.offerId;
+  if (!targetOfferId) {
+    if (params.structuredOffer) {
+      const check = await checkStructuredOfferFreshness(
+        params.structuredOffer,
+        params.freshnessOptions ?? {},
+      );
+      if (check.status !== 'fresh') {
+        throw new Error(
+          `QA_BLOCKED: Oferta nie przeszła kontroli świeżości przed TTS/renderem (${check.status}): ${check.reason}`,
+        );
+      }
+    }
+    return { ok: true };
+  }
+
+  const catalog = params.catalog ?? (await getUnifiedOfferCatalog(false));
+  const latestRecord = catalog.offers.find((o) => o.id === targetOfferId) ?? null;
+
+  if (params.structuredOffer) {
+    const reval = await revalidateOfferBeforeApproval(
+      params.structuredOffer,
+      latestRecord,
+      params.freshnessOptions ?? {},
+    );
+    if (!reval.fresh_snapshot || reval.status !== 'fresh' || reval.changed_against_snapshot) {
+      throw new Error(
+        `QA_BLOCKED: Oferta ${targetOfferId} nie przeszła ponownej weryfikacji przed TTS/renderem (${reval.status}): ${reval.reason} Zastosuj wariant bez tej oferty lub odśwież katalog.`,
+      );
+    }
+    return { ok: true };
+  }
+
+  if (!latestRecord || !latestRecord.enabled) {
+    throw new Error(
+      `QA_BLOCKED: Starszy skrypt zawiera aktywną kartę oferty (${targetOfferId}), której nie znaleziono lub jest wyłączona w katalogu. Zaproponuj wariant bez tej oferty.`,
+    );
+  }
+
+  const latestSnapshot = toStructuredOfferSnapshot(
+    latestRecord,
+    params.freshnessOptions?.nowMs ?? Date.now(),
+  );
+  const freshness = await checkStructuredOfferFreshness(
+    latestSnapshot,
+    params.freshnessOptions ?? {},
+  );
+  if (freshness.status !== 'fresh') {
+    throw new Error(
+      `QA_BLOCKED: Oferta w starszym skrypcie (${targetOfferId}) jest nieaktualna (${freshness.status}): ${freshness.reason} Wybierz wariant bez oferty.`,
+    );
+  }
+
+  return { ok: true };
+}
+
 export async function generatePolishTtsForScript(params: {
   jobId?: string;
   voice?: GeminiTtsVoice;
@@ -766,6 +896,16 @@ export async function generatePolishTtsForScript(params: {
   ctaMode?: CtaDecisionMode;
   forceRegenerate?: boolean;
   requireStockReady?: boolean;
+  schemaVersion?: GeneratedScript['schemaVersion'];
+  newsFacts?: NewsFactItem[];
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  calculation?: FinancialCalculation | null;
+  matchedOffer?: MatchedOfferResult | null;
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
+  socialMeta?: GeneratedScript['socialMeta'];
+  catalog?: UnifiedOfferCatalog;
+  freshnessOptions?: FreshnessGuardOptions;
   clips: Array<{
     clipIndex: number;
     text: string;
@@ -773,6 +913,13 @@ export async function generatePolishTtsForScript(params: {
     onScreenText?: string;
     targetDurationSec?: number;
     sourceLabel?: string;
+    dataOrigin?: SceneDataOrigin;
+    sceneRole?: EditorialSceneRole;
+    factIds?: string[];
+    offerId?: string;
+    calculationId?: string;
+    protectedFactNumbers?: string[];
+    protectedConditionSummary?: string;
   }>;
 }): Promise<GeneratedTtsResult> {
   cleanupExpiredAssemblyJobs();
@@ -790,10 +937,37 @@ export async function generatePolishTtsForScript(params: {
     throw new Error('Brak tekstu lektora do wygenerowania mowy.');
   }
 
+  const resolvedHookFormula: HookFormula | undefined =
+    params.hookFormula === 'warning'
+      ? 'mistake_warning'
+      : params.hookFormula === 'ranking'
+      ? 'list_tease'
+      : params.hookFormula;
+
+  const sceneArcEntries = await enforcePreTtsEditorialAndFreshnessGates({
+    voice,
+    videoFormat: params.videoFormat,
+    hookFormula: params.hookFormula,
+    resolvedHookFormula,
+    triggersUsed: params.triggersUsed,
+    ctaMode: params.ctaMode,
+    schemaVersion: params.schemaVersion,
+    newsFacts: params.newsFacts,
+    structuredOffer: params.structuredOffer,
+    offerRelevance: params.offerRelevance,
+    calculation: params.calculation,
+    matchedOffer: params.matchedOffer,
+    offerDecisionSnapshot: params.offerDecisionSnapshot,
+    socialMeta: params.socialMeta,
+    catalog: params.catalog,
+    freshnessOptions: params.freshnessOptions,
+    nonEmptyClips,
+  });
+
   const signature = computeTtsSignature(voice, nonEmptyClips);
 
-  // HARD 1-TTS-PER-SHORT LOCK: if valid audio was already generated for this jobId,
-  // ALWAYS return it from disk (even if forceRegenerate=true or script/CTA text changed).
+  // HARD 1-TTS-PER-SHORT LOCK: only AFTER editorial/claim/freshness gates pass,
+  // reuse valid disk audio for this jobId without calling paid TTS again.
   const lockedCached = readValidCachedTtsResult(jobDir);
   if (lockedCached) {
     console.info(
@@ -813,11 +987,9 @@ export async function generatePolishTtsForScript(params: {
     voice,
     signature,
     videoFormat: params.videoFormat,
-    hookFormula: params.hookFormula,
-    triggersUsed: params.triggersUsed,
-    ctaMode: params.ctaMode,
     requireStockReady: params.requireStockReady,
     nonEmptyClips,
+    sceneArcEntries,
   }).finally(() => {
     ttsGenerationInFlight.delete(jobId);
   });
@@ -861,32 +1033,32 @@ function hasVerifiedStockClipsForTts(
   }
 }
 
-async function runGeneratePolishTtsForScriptInternal(params: {
-  jobId: string;
-  jobDir: string;
+async function enforcePreTtsEditorialAndFreshnessGates(params: {
   voice: GeminiTtsVoice;
-  signature: string;
   videoFormat?: VideoFormat | CanonicalVideoFormat;
   hookFormula?: HookFormula | CanonicalHookFormula;
+  resolvedHookFormula?: HookFormula;
   triggersUsed?: string[];
   ctaMode?: CtaDecisionMode;
-  requireStockReady?: boolean;
+  schemaVersion?: GeneratedScript['schemaVersion'];
+  newsFacts?: NewsFactItem[];
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  calculation?: FinancialCalculation | null;
+  matchedOffer?: MatchedOfferResult | null;
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
+  socialMeta?: GeneratedScript['socialMeta'];
+  catalog?: UnifiedOfferCatalog;
+  freshnessOptions?: FreshnessGuardOptions;
   nonEmptyClips: NormalizedTtsClipInput[];
-}): Promise<GeneratedTtsResult> {
-  const { jobId, jobDir, voice, signature, nonEmptyClips } = params;
+}) {
+  const { voice, nonEmptyClips, resolvedHookFormula } = params;
 
   if (nonEmptyClips.length < 4) {
     throw new Error(
       `QA_BLOCKED: Płatny lektor PL jest generowany wyłącznie dla kompletnego Shorta (min. 4 sceny; przekazano ${nonEmptyClips.length}).`,
     );
   }
-
-  const resolvedHookFormula: HookFormula | undefined =
-    params.hookFormula === 'warning'
-      ? 'mistake_warning'
-      : params.hookFormula === 'ranking'
-      ? 'list_tease'
-      : params.hookFormula;
 
   // Single-pass One-Take prompt with per-scene emotional arc (hook -> warm expert facts -> inviting CTA)
   const sceneArcEntries = nonEmptyClips.map((c, idx) => {
@@ -924,6 +1096,13 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     onScreenText: c.onScreenText,
     role: c.resolvedRole,
     sourceLabel: c.resolvedSourceLabel,
+    ...(c.dataOrigin ? { dataOrigin: c.dataOrigin } : {}),
+    ...(c.sceneRole ? { sceneRole: c.sceneRole } : {}),
+    ...(c.factIds ? { factIds: c.factIds } : {}),
+    ...(c.offerId ? { offerId: c.offerId } : {}),
+    ...(c.calculationId ? { calculationId: c.calculationId } : {}),
+    ...(c.protectedFactNumbers ? { protectedFactNumbers: c.protectedFactNumbers } : {}),
+    ...(c.protectedConditionSummary ? { protectedConditionSummary: c.protectedConditionSummary } : {}),
   }));
 
   const preTtsQa = evaluateRetentionQa({
@@ -940,12 +1119,28 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     videoFormat: params.videoFormat,
     triggersUsed: params.triggersUsed,
     ctaMode: params.ctaMode,
+    schemaVersion: params.schemaVersion,
+    newsFacts: params.newsFacts,
+    structuredOffer: params.structuredOffer,
+    offerRelevance: params.offerRelevance,
+    calculation: params.calculation,
+    matchedOffer: params.matchedOffer,
+    offerDecisionSnapshot: params.offerDecisionSnapshot,
+    socialMeta: params.socialMeta,
   });
 
   if (!preTtsQa.passed || preRenderQa.status === 'blocked') {
     const combinedErrors = [...new Set([...preTtsQa.errors, ...preRenderQa.errors])];
     throw new Error(`QA_BLOCKED: ${combinedErrors.join(' ')}`);
   }
+
+  await verifyOfferFreshnessForPreRenderGate({
+    snapshot: params.offerDecisionSnapshot,
+    structuredOffer: params.structuredOffer,
+    offerRelevance: params.offerRelevance,
+    catalog: params.catalog,
+    freshnessOptions: params.freshnessOptions,
+  });
 
   const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
   const collapsedSpeechText = combinedScriptText.replace(/\s+/g, ' ').trim();
@@ -962,6 +1157,22 @@ async function runGeneratePolishTtsForScriptInternal(params: {
       `QA_BLOCKED: Tekst lektora ma ${voiceoverCharCount} znaków (limit przed TTS: ${RETENTION_QA_HARD_MAX_CHARS} znaków). Skróć scenariusz zanim wywołamy płatnego lektora.`,
     );
   }
+
+  return sceneArcEntries;
+}
+
+async function runGeneratePolishTtsForScriptInternal(params: {
+  jobId: string;
+  jobDir: string;
+  voice: GeminiTtsVoice;
+  signature: string;
+  videoFormat?: VideoFormat | CanonicalVideoFormat;
+  requireStockReady?: boolean;
+  nonEmptyClips: NormalizedTtsClipInput[];
+  sceneArcEntries: Awaited<ReturnType<typeof enforcePreTtsEditorialAndFreshnessGates>>;
+}): Promise<GeneratedTtsResult> {
+  const { jobId, jobDir, voice, signature, nonEmptyClips, sceneArcEntries } = params;
+  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
 
   if (params.requireStockReady !== false && !hasVerifiedStockClipsForTts(jobDir, nonEmptyClips)) {
     throw new Error(
@@ -1731,7 +1942,7 @@ function buildAssSubtitlesContent(params: {
 
     const kickerLabel =
       ctaMode === 'product_card'
-        ? 'OFERTA Z KATALOGU'
+        ? AFFILIATE_ENDCARD_DISCLOSURE_LABEL
         : ctaMode === 'category_or_calculator_card'
         ? safeSnapshot?.calculatorId
           ? 'KALKULATOR FINANSOWY'
@@ -1766,6 +1977,8 @@ function buildAssSubtitlesContent(params: {
     const conditionsNotice =
       ctaMode === 'neutral_cta'
         ? cleanCanonicalDisplay
+        : ctaMode === 'product_card'
+        ? `${cleanCanonicalDisplay}\\NMateriał zawiera link partnerski · Warunki mogą się zmienić`
         : `${cleanCanonicalDisplay}\\NWarunki mogą się zmienić — sprawdź szczegóły`;
     const urlFs = ctaMode === 'neutral_cta'
       ? cleanCanonicalDisplay.length > 32
@@ -2204,6 +2417,13 @@ async function verifyRenderedVideoPostQa(params: {
 export interface RenderClipSpec {
   index: number;
   role?: StockSceneRole;
+  dataOrigin?: SceneDataOrigin;
+  sceneRole?: EditorialSceneRole;
+  factIds?: string[];
+  offerId?: string;
+  calculationId?: string;
+  protectedFactNumbers?: string[];
+  protectedConditionSummary?: string;
   sourceType: 'uploaded_video' | 'image_fallback';
   clipFilename?: string;
   imageUrl?: string;
@@ -2329,6 +2549,13 @@ export async function renderFinalShortVideo(params: {
   videoFormat?: VideoFormat | CanonicalVideoFormat;
   triggersUsed?: string[];
   offerDecisionSnapshot?: OfferDecisionSnapshot;
+  schemaVersion?: GeneratedScript['schemaVersion'];
+  newsFacts?: NewsFactItem[];
+  structuredOffer?: StructuredOfferSnapshot | null;
+  offerRelevance?: OfferRelevanceAssessment;
+  calculation?: FinancialCalculation | null;
+  matchedOffer?: MatchedOfferResult | null;
+  socialMeta?: GeneratedScript['socialMeta'];
 }): Promise<AssembledVideoResult> {
   cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
@@ -2383,11 +2610,25 @@ export async function renderFinalShortVideo(params: {
     videoFormat: params.videoFormat,
     triggersUsed: params.triggersUsed,
     ctaMode,
+    schemaVersion: params.schemaVersion,
+    newsFacts: params.newsFacts,
+    structuredOffer: params.structuredOffer,
+    offerRelevance: params.offerRelevance,
+    calculation: params.calculation,
+    matchedOffer: params.matchedOffer,
+    offerDecisionSnapshot: snapshot,
+    socialMeta: params.socialMeta,
   });
   if (preQa.status === 'blocked' || (params.strictQa && preQa.status !== 'pass')) {
     const reasons = [...preQa.errors, ...preQa.warnings].join(' ');
     throw new Error(`QA_BLOCKED: ${reasons || 'Skrypt nie przeszedł kontroli jakości przed montażem.'}`);
   }
+
+  await verifyOfferFreshnessForPreRenderGate({
+    snapshot,
+    structuredOffer: params.structuredOffer,
+    offerRelevance: params.offerRelevance,
+  });
 
   const ctaDomainText = (
     (snapshot?.ctaMode === 'neutral_cta' ? 'Źródło: Bankier.pl' : snapshot?.canonicalUrl || params.ctaDomainText) ||
