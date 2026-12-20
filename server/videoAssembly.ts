@@ -61,11 +61,40 @@ const FONTS_DIR = path.join(__dirname, '..', 'public', 'fonts');
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;
 const PAID_TTS_JOB_TTL_MS = 24 * 60 * 60 * 1000;
 const STALE_INTERMEDIATE_TTL_MS = 30 * 60 * 1000;
+const STUCK_RENDER_STATUS_MS = 2 * 60 * 60 * 1000;
+const ASSEMBLY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const OFFER_MEDIA_CACHE_DIR = path.join(ASSEMBLY_DATA_DIR, 'offer-media-cache');
 const OFFER_MEDIA_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
+export interface AssemblyCleanupStats {
+  removedJobs: number;
+  removedIntermediates: number;
+  removedCacheFiles: number;
+  freedBytes: number;
+}
+
 function isIntermediateAssemblyFile(filename: string): boolean {
-  return /^(?:merge-r\d+-|norm-|transition-sfx-|captions-|vignette-|cta-)/.test(filename);
+  return (
+    /^(?:merge-r\d+-|norm-|transition-sfx-|captions-|vignette-|cta-|fallback-img-|tts-raw-)/.test(
+      filename,
+    ) || /-rescue-(?:sil|tempo)-\d+\.wav$/.test(filename)
+  );
+}
+
+function measurePathBytes(targetPath: string): number {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return 0;
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    let total = 0;
+    for (const child of fs.readdirSync(targetPath, { withFileTypes: true })) {
+      total += measurePathBytes(path.join(targetPath, child.name));
+    }
+    return total;
+  } catch {
+    return 0;
+  }
 }
 
 async function resolveOfferLogoToCache(params: {
@@ -104,24 +133,32 @@ async function resolveOfferLogoToCache(params: {
   return cachedPath;
 }
 
-function cleanupOfferMediaCache(now: number): void {
+function cleanupOfferMediaCache(now: number): { removedFiles: number; freedBytes: number } {
+  let removedFiles = 0;
+  let freedBytes = 0;
   try {
-    if (!fs.existsSync(OFFER_MEDIA_CACHE_DIR)) return;
-    const files = fs
-      .readdirSync(OFFER_MEDIA_CACHE_DIR, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => {
-        const filePath = path.join(OFFER_MEDIA_CACHE_DIR, entry.name);
-        return { filePath, mtimeMs: fs.statSync(filePath).mtimeMs };
-      });
-    for (const file of files) {
-      if (now - file.mtimeMs > OFFER_MEDIA_CACHE_TTL_MS) {
-        fs.rmSync(file.filePath, { force: true });
+    if (!fs.existsSync(OFFER_MEDIA_CACHE_DIR)) return { removedFiles, freedBytes };
+    const entries = fs.readdirSync(OFFER_MEDIA_CACHE_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      const filePath = path.join(OFFER_MEDIA_CACHE_DIR, entry.name);
+      try {
+        const st = fs.statSync(filePath);
+        const isStaleTemp = /\.tmp-/.test(entry.name) && now - st.mtimeMs > STALE_INTERMEDIATE_TTL_MS;
+        const isExpiredCache = now - st.mtimeMs > OFFER_MEDIA_CACHE_TTL_MS;
+        if (isStaleTemp || isExpiredCache) {
+          freedBytes += st.size;
+          fs.rmSync(filePath, { force: true });
+          removedFiles += 1;
+        }
+      } catch {
+        // Non-fatal cache cleanup.
       }
     }
   } catch {
     // Non-fatal cache cleanup.
   }
+  return { removedFiles, freedBytes };
 }
 
 function ensureAssemblyRoot(): void {
@@ -226,44 +263,84 @@ export function resolveJobExportFilePath(jobId: string, filename: string): strin
   return resolveJobFilePath(jobId, filename);
 }
 
-export function cleanupExpiredAssemblyJobs(): void {
+let periodicCleanupTimer: ReturnType<typeof setInterval> | null = null;
+
+function isActiveRenderJob(fullPath: string, now: number, maxStuckStatusMs: number): boolean {
+  const statusPath = path.join(fullPath, 'render-status.json');
+  try {
+    const statusStat = fs.statSync(statusPath);
+    const status = JSON.parse(fs.readFileSync(statusPath, 'utf-8')) as {
+      status?: string;
+      updatedAt?: string;
+    };
+    if (status.status !== 'running' && status.status !== 'queued') {
+      return false;
+    }
+    const parsedUpdatedAt =
+      typeof status.updatedAt === 'string' ? Date.parse(status.updatedAt) : Number.NaN;
+    const lastActivityMs = Number.isFinite(parsedUpdatedAt)
+      ? Math.max(parsedUpdatedAt, statusStat.mtimeMs)
+      : statusStat.mtimeMs;
+    return now - lastActivityMs <= maxStuckStatusMs;
+  } catch {
+    // Missing or malformed status is handled as an inactive job.
+    return false;
+  }
+}
+
+export function cleanupExpiredAssemblyJobs(options?: {
+  nowMs?: number;
+  maxStuckStatusMs?: number;
+}): AssemblyCleanupStats {
+  const stats: AssemblyCleanupStats = {
+    removedJobs: 0,
+    removedIntermediates: 0,
+    removedCacheFiles: 0,
+    freedBytes: 0,
+  };
   try {
     ensureAssemblyRoot();
-    const now = Date.now();
-    cleanupOfferMediaCache(now);
+    const now = options?.nowMs ?? Date.now();
+    const maxStuckStatusMs = options?.maxStuckStatusMs ?? STUCK_RENDER_STATUS_MS;
+
+    const cacheStats = cleanupOfferMediaCache(now);
+    stats.removedCacheFiles += cacheStats.removedFiles;
+    stats.freedBytes += cacheStats.freedBytes;
+
     for (const entry of fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
+
       const fullPath = path.join(ASSEMBLY_DATA_DIR, entry.name);
       const stat = fs.statSync(fullPath);
       const hasPaidTts =
         fs.existsSync(path.join(fullPath, TTS_META_FILENAME)) ||
         fs.existsSync(path.join(fullPath, TTS_LOCK_FILENAME));
       const ttlMs = hasPaidTts ? PAID_TTS_JOB_TTL_MS : JOB_TTL_MS;
-      if (now - stat.mtimeMs > ttlMs) {
+      const renderInProgress = isActiveRenderJob(fullPath, now, maxStuckStatusMs);
+
+      if (!renderInProgress && now - stat.mtimeMs > ttlMs) {
+        stats.freedBytes += measurePathBytes(fullPath);
         fs.rmSync(fullPath, { recursive: true, force: true });
+        stats.removedJobs += 1;
         continue;
       }
 
-      // A failed render can leave large merge files behind. Keep the final MP4,
-      // TTS and source assets, but remove stale intermediates before disk fills up.
-      let renderInProgress = false;
-      try {
-        const statusPath = path.join(fullPath, 'render-status.json');
-        const status = JSON.parse(fs.readFileSync(statusPath, 'utf-8')) as { status?: string };
-        renderInProgress = status.status === 'running' || status.status === 'queued';
-      } catch {
-        // Missing or malformed status is handled as an inactive job.
-      }
+      // Skip active renders, but allow cleaning stale intermediates after
+      // stuck running/queued jobs have been inactive past maxStuckStatusMs.
       if (renderInProgress) continue;
 
       for (const file of fs.readdirSync(fullPath, { withFileTypes: true })) {
-        if (!file.isFile() || !isIntermediateAssemblyFile(file.name)) continue;
+        if (!file.isFile() || file.isSymbolicLink() || !isIntermediateAssemblyFile(file.name)) {
+          continue;
+        }
         const filePath = path.join(fullPath, file.name);
         try {
           const fileStat = fs.statSync(filePath);
           if (now - fileStat.mtimeMs > STALE_INTERMEDIATE_TTL_MS) {
+            stats.freedBytes += fileStat.size;
             fs.rmSync(filePath, { force: true });
+            stats.removedIntermediates += 1;
           }
         } catch {
           // Non-fatal cleanup; the render can continue.
@@ -272,6 +349,27 @@ export function cleanupExpiredAssemblyJobs(): void {
     }
   } catch {
     // Non-fatal cleanup
+  }
+  return stats;
+}
+
+function logCleanupSummary(stats: AssemblyCleanupStats, reason: string): void {
+  const totalRemoved = stats.removedJobs + stats.removedIntermediates + stats.removedCacheFiles;
+  if (totalRemoved === 0) return;
+  const freedMb = (stats.freedBytes / (1024 * 1024)).toFixed(1);
+  console.info(
+    `[Cleanup ${reason}] Usunięto: sesje=${stats.removedJobs}, pliki_tymczasowe=${stats.removedIntermediates}, cache=${stats.removedCacheFiles} (zwolniono ~${freedMb} MB).`,
+  );
+}
+
+export function startPeriodicAssemblyCleanup(intervalMs = ASSEMBLY_CLEANUP_INTERVAL_MS): void {
+  if (periodicCleanupTimer) return;
+  logCleanupSummary(cleanupExpiredAssemblyJobs(), 'start');
+  periodicCleanupTimer = setInterval(() => {
+    logCleanupSummary(cleanupExpiredAssemblyJobs(), 'cykliczny');
+  }, intervalMs);
+  if (typeof periodicCleanupTimer.unref === 'function') {
+    periodicCleanupTimer.unref();
   }
 }
 

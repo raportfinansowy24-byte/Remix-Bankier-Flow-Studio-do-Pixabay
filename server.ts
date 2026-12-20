@@ -78,6 +78,7 @@ import {
   resolveJobExportFilePath,
   resolveJobFilePath,
   savePublisherMeta,
+  startPeriodicAssemblyCleanup,
   writeRenderJobStatus,
   type PublisherContextMeta,
   type RenderClipSpec,
@@ -176,6 +177,7 @@ async function bootstrap() {
   app.use(express.json({ limit: '5mb' }));
 
   startPeriodicOfferSync();
+  startPeriodicAssemblyCleanup();
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true, service: 'bankier-flow-studio' });
