@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import { evaluateRetentionQa, getLiveRetentionQaReport, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
 import type { RetentionQaReport } from '../src/types.ts';
+import {
+  getSemanticRewriteMiddleSceneTarget,
+  shouldRunSemanticFinalRepair,
+} from '../server/semanticLengthQa.ts';
+
+assert.equal(getSemanticRewriteMiddleSceneTarget(8, 41), 4);
+assert.equal(getSemanticRewriteMiddleSceneTarget(7, 41), 5);
+assert.equal(getSemanticRewriteMiddleSceneTarget(4, 41), 10);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 34_452), true);
+assert.equal(shouldRunSemanticFinalRepair(52, 52, 34_452), false);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 46_999), true);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 47_000), false);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 55_000), false);
 
 const base = {
   hookFormula: 'warning',
