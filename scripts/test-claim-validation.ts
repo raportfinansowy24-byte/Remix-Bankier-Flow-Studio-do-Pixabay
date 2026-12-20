@@ -6,11 +6,16 @@ import {
   type StockSceneClip,
   type StructuredOfferSnapshot,
 } from '../src/types.ts';
+import { extractNumericTokensFromText } from '../server/editorialFacts.ts';
 import {
   inferEditorialRoleFromLegacyRole,
   mapEditorialRoleToLegacyRole,
   validateEditorialCommercialClaims,
 } from '../src/utils/claimValidator.ts';
+import {
+  evaluatePreRenderQa,
+  evaluateRetentionQa,
+} from '../src/utils/scriptQa.ts';
 
 function makeBaseNewsFacts(): NewsFactItem[] {
   return [
@@ -471,6 +476,146 @@ function main() {
   });
   assert.equal(strictDisclosureReport.passed, false);
   assert.ok(strictDisclosureReport.issues.some((i) => i.code === 'MISSING_AFFILIATE_DISCLOSURE'));
+
+  // Regression 1: "40 000 zł" in both voiceoverPl and onScreenText produces exactly 1 UNVERIFIED_NUMBER_IN_NARRATION issue (no duplicate, no phantom "40")
+  const duplicateNumberScript: GeneratedScript = {
+    ...editorialOnly,
+    clips: [
+      makeClip({
+        index: 1,
+        role: 'hook',
+        sceneRole: 'hook',
+        dataOrigin: 'news',
+        factIds: ['nf-1'],
+        voiceoverPl: 'Limit ulgi sięga 40 000 zł rocznie.',
+        onScreenText: 'LIMIT 40 000 ZŁ',
+      }),
+      ...editorialOnly.clips.slice(1),
+    ],
+  };
+  const duplicateNumberReport = validateEditorialCommercialClaims(duplicateNumberScript);
+  assert.equal(duplicateNumberReport.passed, false);
+  const unverifiedNumbers = duplicateNumberReport.issues.filter(
+    (i) => i.code === 'UNVERIFIED_NUMBER_IN_NARRATION',
+  );
+  assert.equal(
+    unverifiedNumbers.length,
+    1,
+    `Expected exactly 1 UNVERIFIED_NUMBER_IN_NARRATION issue, got: ${JSON.stringify(unverifiedNumbers)}`,
+  );
+  assert.ok(unverifiedNumbers[0].message.includes('40 000 zł'));
+
+  // Regression 2: extractNumericTokensFromText masks unit-number spans so "40 000 zł" never splits into 40 or 0
+  const extractedTokens = extractNumericTokensFromText('Kwota 40 000 zł dla osób 60 lat i 77 lat');
+  const extractedValues = extractedTokens.map((t) => t.value);
+  assert.deepEqual(extractedValues, [40000, 60, 77]);
+  assert.equal(extractedValues.includes(40), false);
+  assert.equal(extractedValues.includes(0), false);
+
+  // Regression 3: evaluatePreRenderQa with full v2 payload has 0 UNATTRIBUTED_NEWS_FACT and 0 UNVERIFIED_NUMBER_IN_NARRATION
+  const v2Facts: NewsFactItem[] = [
+    {
+      fact_id: 'nf-1',
+      claim: 'Kwota 40 000 zł dotyczy osób w wieku 60 lat i 77 lat.',
+      numeric_tokens: extractedTokens,
+      source_name: 'Bankier.pl',
+      source_url: 'https://www.bankier.pl/wiadomosc/przyklad.html',
+      publication_date: '2026-12-16T09:00:00.000Z',
+      retrieved_at: '2026-12-16T09:10:00.000Z',
+      verification_status: 'verified_source',
+    },
+  ];
+  const v2PreRenderClips = [
+    makeClip({
+      index: 1,
+      role: 'hook',
+      sceneRole: 'hook',
+      dataOrigin: 'news',
+      factIds: ['nf-1'],
+      voiceoverPl: 'Do 40 000 zł wsparcia?',
+      onScreenText: 'DO 40 000 ZŁ',
+    }),
+    makeClip({
+      index: 2,
+      role: 'fact',
+      sceneRole: 'news_fact',
+      dataOrigin: 'news',
+      factIds: ['nf-1'],
+      voiceoverPl: 'Według Bankiera limit obejmuje osoby 60 lat.',
+      onScreenText: 'WIEK 60 LAT (BANKIER.PL)',
+    }),
+    makeClip({
+      index: 3,
+      role: 'fact',
+      sceneRole: 'news_fact',
+      dataOrigin: 'news',
+      factIds: ['nf-1'],
+      voiceoverPl: 'Według źródła górny próg to 77 lat.',
+      onScreenText: 'PRÓG 77 LAT',
+    }),
+    makeClip({
+      index: 4,
+      role: 'payoff_cta',
+      sceneRole: 'cta',
+      dataOrigin: 'editorial',
+      voiceoverPl: 'Sprawdź zasady i obserwuj kanał.',
+      onScreenText: 'SPRAWDŹ ZASADY',
+    }),
+  ];
+  const v2PreRenderReport = evaluatePreRenderQa({
+    clips: v2PreRenderClips,
+    schemaVersion: 'v2_editorial_commercial',
+    newsFacts: v2Facts,
+    sourceLabel: 'Bankier.pl',
+  });
+  const v2ClaimIssues = v2PreRenderReport.claimValidation?.issues ?? [];
+  assert.equal(
+    v2ClaimIssues.filter((i) => i.code === 'UNATTRIBUTED_NEWS_FACT').length,
+    0,
+    `Unexpected UNATTRIBUTED_NEWS_FACT: ${JSON.stringify(v2ClaimIssues)}`,
+  );
+  assert.equal(
+    v2ClaimIssues.filter((i) => i.code === 'UNVERIFIED_NUMBER_IN_NARRATION').length,
+    0,
+    `Unexpected UNVERIFIED_NUMBER_IN_NARRATION: ${JSON.stringify(v2ClaimIssues)}`,
+  );
+
+  // Regression 4: >52-word error deduplicates identically between evaluateRetentionQa and evaluatePreRenderQa
+  const oversizedClips = [
+    makeClip({
+      index: 1,
+      role: 'hook',
+      voiceoverPl: 'Stopa 5% zmienia koszt każdej pożyczki gotówkowej już teraz.',
+      onScreenText: 'STOPA 5%',
+    }),
+    makeClip({
+      index: 2,
+      role: 'fact',
+      voiceoverPl: 'Klienci banków powinni dokładnie sprawdzać wszystkie zapisy umowy oraz prowizje dodatkowe zanim podpiszą nowy dokument kredytowy w oddziale albo aplikacji mobilnej.',
+      onScreenText: 'SPRAWDŹ UMOWĘ',
+    }),
+    makeClip({
+      index: 3,
+      role: 'context',
+      voiceoverPl: 'Porównanie kilku propozycji rynkowych pozwala uniknąć wysokich kosztów całkowitych i spokojnie zaplanować miesięczny budżet domowy na najbliższe lata bez zbędnego stresu.',
+      onScreenText: 'PORÓWNAJ KOSZTY',
+    }),
+    makeClip({
+      index: 4,
+      role: 'payoff_cta',
+      voiceoverPl: 'Zapisz ten film i obserwuj nasz kanał po kolejne praktyczne zestawienia finansowe przygotowane prostym językiem.',
+      onScreenText: 'OBSERWUJ KANAŁ',
+    }),
+  ];
+  const retentionReport = evaluateRetentionQa({ clips: oversizedClips });
+  const preRenderReport = evaluatePreRenderQa({ clips: oversizedClips });
+  const dedupedErrors = Array.from(new Set([...retentionReport.errors, ...preRenderReport.errors]));
+  const wordLimitErrors = dedupedErrors.filter((e) => e.includes('52 słów'));
+  assert.equal(
+    wordLimitErrors.length,
+    1,
+    `Expected exactly 1 deduplicated 52-word error, got: ${JSON.stringify(wordLimitErrors)}`,
+  );
 
   console.log('ALL CLAIM VALIDATION TESTS PASSED');
 }

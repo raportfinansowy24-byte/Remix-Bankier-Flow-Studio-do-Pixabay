@@ -996,6 +996,17 @@ function StudioApp({
         onScreenText: c.onScreenText,
         role: c.role,
         sourceLabel: resolvedSourceLabel,
+        ...(c.dataOrigin ? { dataOrigin: c.dataOrigin } : {}),
+        ...(c.sceneRole ? { sceneRole: c.sceneRole } : {}),
+        ...(Array.isArray(c.factIds) && c.factIds.length > 0 ? { factIds: c.factIds } : {}),
+        ...(c.offerId ? { offerId: c.offerId } : {}),
+        ...(c.calculationId ? { calculationId: c.calculationId } : {}),
+        ...(Array.isArray(c.protectedFactNumbers) && c.protectedFactNumbers.length > 0
+          ? { protectedFactNumbers: c.protectedFactNumbers }
+          : {}),
+        ...(c.protectedConditionSummary
+          ? { protectedConditionSummary: c.protectedConditionSummary }
+          : {}),
       };
     });
 
@@ -1018,6 +1029,16 @@ function StudioApp({
       videoFormat: targetScript.videoFormat ?? targetScript.hookAnalysis?.formatUsed,
       triggersUsed: targetScript.hookAnalysis?.triggersUsed,
       ctaMode: resolvedCtaMode,
+      offerDecisionSnapshot: targetScript.offerDecisionSnapshot,
+      schemaVersion: targetScript.schemaVersion,
+      newsFacts: targetScript.newsFacts,
+      structuredOffer: targetScript.structuredOffer,
+      offerRelevance: targetScript.offerRelevance,
+      calculation: targetScript.calculation,
+      matchedOffer: targetScript.matchedOffer,
+      scriptTitle: targetScript.scriptTitle,
+      sourceLabel: targetScript.sourceLabel,
+      socialMeta: targetScript.socialMeta,
     });
 
     const errors = [...new Set([...retentionQa.errors, ...preQa.errors])];
@@ -1113,6 +1134,14 @@ function StudioApp({
             hookFormula: targetScript.hookFormula ?? targetScript.hookAnalysis?.formulaUsed,
             triggersUsed: targetScript.hookAnalysis?.triggersUsed,
             ctaMode: resolvedCtaMode,
+            schemaVersion: targetScript.schemaVersion,
+            newsFacts: targetScript.newsFacts,
+            structuredOffer: targetScript.structuredOffer,
+            offerRelevance: targetScript.offerRelevance,
+            calculation: targetScript.calculation,
+            matchedOffer: targetScript.matchedOffer,
+            offerDecisionSnapshot: targetScript.offerDecisionSnapshot,
+            socialMeta: targetScript.socialMeta,
             forceRegenerate: false,
             clips: qaGate.normalizedClips.map((c) => ({
               clipIndex: c.index,
@@ -1121,6 +1150,15 @@ function StudioApp({
               onScreenText: c.onScreenText,
               targetDurationSec: c.targetDurationSec,
               sourceLabel: c.sourceLabel,
+              ...(c.dataOrigin ? { dataOrigin: c.dataOrigin } : {}),
+              ...(c.sceneRole ? { sceneRole: c.sceneRole } : {}),
+              ...(c.factIds ? { factIds: c.factIds } : {}),
+              ...(c.offerId ? { offerId: c.offerId } : {}),
+              ...(c.calculationId ? { calculationId: c.calculationId } : {}),
+              ...(c.protectedFactNumbers ? { protectedFactNumbers: c.protectedFactNumbers } : {}),
+              ...(c.protectedConditionSummary
+                ? { protectedConditionSummary: c.protectedConditionSummary }
+                : {}),
             })),
           }),
         });
@@ -1438,6 +1476,17 @@ function StudioApp({
             clip.role === 'fact' || clip.role === 'proof' || clip.role === 'context'
               ? clip.sourceLabel || targetScript.sourceLabel || 'Źródło: Bankier.pl'
               : undefined,
+          ...(clip.dataOrigin ? { dataOrigin: clip.dataOrigin } : {}),
+          ...(clip.sceneRole ? { sceneRole: clip.sceneRole } : {}),
+          ...(Array.isArray(clip.factIds) && clip.factIds.length > 0 ? { factIds: clip.factIds } : {}),
+          ...(clip.offerId ? { offerId: clip.offerId } : {}),
+          ...(clip.calculationId ? { calculationId: clip.calculationId } : {}),
+          ...(Array.isArray(clip.protectedFactNumbers) && clip.protectedFactNumbers.length > 0
+            ? { protectedFactNumbers: clip.protectedFactNumbers }
+            : {}),
+          ...(clip.protectedConditionSummary
+            ? { protectedConditionSummary: clip.protectedConditionSummary }
+            : {}),
           ttsFilename: ttsSeg?.filename,
           keepOriginalAudio: false,
         };
@@ -1472,6 +1521,13 @@ function StudioApp({
           triggersUsed: targetScript.hookAnalysis?.triggersUsed,
           ctaMode: resolvedCtaMode,
           offerDecisionSnapshot: targetScript.offerDecisionSnapshot,
+          schemaVersion: targetScript.schemaVersion,
+          newsFacts: targetScript.newsFacts,
+          structuredOffer: targetScript.structuredOffer,
+          offerRelevance: targetScript.offerRelevance,
+          calculation: targetScript.calculation,
+          matchedOffer: targetScript.matchedOffer,
+          socialMeta: targetScript.socialMeta,
           publisherContext: {
             title: targetScript.socialMeta?.youtubeShorts?.title || targetScript.scriptTitle,
             scriptTitle: targetScript.scriptTitle,

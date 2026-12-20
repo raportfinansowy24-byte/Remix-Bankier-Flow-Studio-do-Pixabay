@@ -687,7 +687,7 @@ export function evaluatePreRenderQa(params: {
   let wordBudgetOk = retentionQa.totalVoiceoverWords <= RETENTION_QA_HARD_MAX_WORDS;
   if (retentionQa.totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS) {
     errors.push(
-      `Łączna liczba słów lektora (${retentionQa.totalVoiceoverWords}) przekracza limit ${RETENTION_QA_HARD_MAX_WORDS} słów.`,
+      `Łączna liczba słów lektora (${retentionQa.totalVoiceoverWords}) przekracza twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów przed TTS dla Shorta 17–28s.`,
     );
   } else if (retentionQa.totalVoiceoverWords > RETENTION_QA_TARGET_WORDS) {
     warnings.push(

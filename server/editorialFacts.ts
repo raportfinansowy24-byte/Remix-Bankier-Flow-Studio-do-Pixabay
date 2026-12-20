@@ -51,20 +51,22 @@ export function extractNumericTokensFromText(rawText: string): NewsFactNumericTo
   const tokens: NewsFactNumericToken[] = [];
   const seen = new Set<string>();
 
-  for (const match of normalizedText.matchAll(NUMERIC_WITH_UNIT_REGEX)) {
-    const rawNum = match[1] || '';
-    const rawUnit = match[2] || '';
-    const value = normalizeNumericValue(rawNum);
-    const unit = normalizeClaimUnit(rawUnit);
-    if (value === null) continue;
-    const key = `${value}|${unit}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      tokens.push({ value, unit, raw: match[0].trim() });
-    }
-  }
+  const maskedForStandalone = normalizedText.replace(
+    NUMERIC_WITH_UNIT_REGEX,
+    (fullMatch, rawNum: string, rawUnit: string) => {
+      const value = normalizeNumericValue(rawNum || '');
+      const unit = normalizeClaimUnit(rawUnit || '');
+      if (value === null) return fullMatch;
+      const key = `${value}|${unit}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        tokens.push({ value, unit, raw: fullMatch.trim() });
+      }
+      return ' '.repeat(fullMatch.length);
+    },
+  );
 
-  for (const match of normalizedText.matchAll(STANDALONE_YEAR_OR_NUMBER_REGEX)) {
+  for (const match of maskedForStandalone.matchAll(STANDALONE_YEAR_OR_NUMBER_REGEX)) {
     const raw = match[1] || '';
     const value = normalizeNumericValue(raw);
     if (value === null) continue;

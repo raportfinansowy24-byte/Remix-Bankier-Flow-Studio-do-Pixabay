@@ -98,16 +98,24 @@ function extractNumericTokensFromNarration(rawText: string): ParsedNumericToken[
   const normalized = normalizeVoiceoverForKaraokeDisplay(rawText);
   const tokens: ParsedNumericToken[] = [];
   const matchedValuesWithUnits = new Set<number>();
+  const seenKeys = new Set<string>();
 
-  for (const m of normalized.matchAll(TOKEN_WITH_UNIT_RE)) {
-    const val = parseNumberStr(m[1] || '');
-    const unit = normalizeUnit(m[2] || '');
-    if (val === null) continue;
-    matchedValuesWithUnits.add(val);
-    tokens.push({ value: val, unit, raw: m[0].trim(), hasExplicitUnit: true });
-  }
+  const maskedForStandalone = normalized.replace(TOKEN_WITH_UNIT_RE, (fullMatch, rawNum: string, rawUnit: string) => {
+    const val = parseNumberStr(rawNum || '');
+    const unit = normalizeUnit(rawUnit || '');
+    if (val !== null) {
+      matchedValuesWithUnits.add(val);
+      const key = `${val}|${unit}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        tokens.push({ value: val, unit, raw: fullMatch.trim(), hasExplicitUnit: true });
+      }
+      return ' '.repeat(fullMatch.length);
+    }
+    return fullMatch;
+  });
 
-  for (const m of normalized.matchAll(STANDALONE_NUM_RE)) {
+  for (const m of maskedForStandalone.matchAll(STANDALONE_NUM_RE)) {
     const raw = m[1] || '';
     const val = parseNumberStr(raw);
     if (val === null) continue;
@@ -118,12 +126,16 @@ function extractNumericTokensFromNarration(rawText: string): ParsedNumericToken[
     if (!hasDecimal && !isLikelyYear && Math.abs(val) <= 1) continue;
     // Ignore common narrative idioms ("w 100%", "dwa razy", "nr 1", "krok 2")
     const matchIndex = m.index ?? 0;
-    const prefix = normalized.slice(Math.max(0, matchIndex - 14), matchIndex).toLowerCase();
+    const prefix = maskedForStandalone.slice(Math.max(0, matchIndex - 14), matchIndex).toLowerCase();
     if (/(?:krok|punkt|nr|numer|etap|scena)\s*$/i.test(prefix)) continue;
 
+    const unit = isLikelyYear ? 'rok' : '';
+    const key = `${val}|${unit}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
     tokens.push({
       value: val,
-      unit: isLikelyYear ? 'rok' : '',
+      unit,
       raw: raw.trim(),
       hasExplicitUnit: false,
     });

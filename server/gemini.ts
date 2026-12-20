@@ -32,6 +32,7 @@ import {
   hasConcreteNumericToken,
   normalizeCanonicalHookFormula,
   normalizeCanonicalVideoFormat,
+  RETENTION_QA_HARD_MAX_CHARS,
   RETENTION_QA_HARD_MAX_WORDS,
   RETENTION_QA_MAX_HOOK_WORDS,
   RETENTION_QA_TARGET_WORDS,
@@ -2339,8 +2340,10 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
           calculationId = calculation.calculation_id;
         }
 
-        if ((dataOrigin === 'news' || sceneRole === 'news_fact') && (!factIds || factIds.length === 0)) {
-          factIds = defaultFactIdList;
+        if (dataOrigin === 'news' || sceneRole === 'news_fact') {
+          const validFactIdSet = new Set(newsFacts.map((f) => f.fact_id));
+          const filteredIds = (factIds || []).filter((id) => validFactIdSet.has(id));
+          factIds = filteredIds.length > 0 ? filteredIds : defaultFactIdList;
         }
       }
 
@@ -2653,8 +2656,26 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     };
 
     const currentTotalWords = retentionQa.totalVoiceoverWords;
+    const currentTotalChars = finalClips
+      .map((c) => String(c.voiceoverPl || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(' ').length;
+    const newsFactsBlock =
+      newsFacts.length > 0
+        ? `- Zweryfikowane fakty newsFacts[] (używaj WYŁĄCZNIE liczb z tej listy w scenach news/hook):\n${newsFacts
+            .slice(0, 8)
+            .map((f) => {
+              const tokens = f.numeric_tokens ?? [];
+              return `  * [${f.fact_id}] ${f.claim}${
+                tokens.length > 0
+                  ? ` (liczby: ${tokens.map((t) => t.raw).join(', ')})`
+                  : ''
+              }`;
+            })
+            .join('\n')}`
+        : `- Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}`;
     const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, Pre-Render QA i Claim Validation, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
-OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: ${RETENTION_QA_HARD_MAX_WORDS} słowa łącznie, max 4–6 słów na scenę!).
+OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów / ${currentTotalChars} znaków — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: ${RETENTION_QA_HARD_MAX_WORDS} słowa ORAZ ${RETENTION_QA_HARD_MAX_CHARS} znaków łącznie, max 4–6 słów na scenę!).
 
 WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
@@ -2672,7 +2693,7 @@ ZASADY NAPRAWY:
         ? 'Zakończ neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę”) BEZ linku afiliacyjnego.'
         : 'Użyj konkretnego czasownika payoffu („Policz w kalkulatorze”, „Porównaj oferty”, „Sprawdź ranking”) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).'
     }
-- Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}
+${newsFactsBlock}
 ${
   activeStructuredOffer
     ? `- Warunki oferty ("${activeStructuredOffer.provider}"): ${[
