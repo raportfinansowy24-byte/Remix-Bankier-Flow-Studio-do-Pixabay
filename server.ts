@@ -1254,11 +1254,15 @@ async function bootstrap() {
           return result;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Nieznany błąd montażu 9:16.';
-          writeRenderJobStatus(body.jobId!, {
-            status: 'failed',
-            error: msg,
-            updatedAt: new Date().toISOString(),
-          });
+          try {
+            writeRenderJobStatus(body.jobId!, {
+              status: 'failed',
+              error: msg,
+              updatedAt: new Date().toISOString(),
+            });
+          } catch (statusError) {
+            console.error('[Render drain] Nie zapisano lokalnego statusu błędu renderowania:', statusError);
+          }
           await persistShortJob({
             id: body.jobId!,
             status: 'failed',
