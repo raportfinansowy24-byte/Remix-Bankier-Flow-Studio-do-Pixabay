@@ -190,6 +190,17 @@ async function bootstrap() {
     res.json({ ok: true, service: 'bankier-flow-studio' });
   });
 
+  app.use('/api', (_req, res, next) => {
+    if (!renderDrainTracker.isShuttingDown) {
+      next();
+      return;
+    }
+    res.setHeader('Connection', 'close');
+    res.setHeader('Retry-After', '60');
+    res.status(503).json({
+      error: 'Serwer przygotowuje się do wdrożenia. Spróbuj ponownie za chwilę.',
+    });
+  });
   app.use('/api/auth', createOperatorAuthRouter());
   app.use('/api', createApiAuthGate());
 
