@@ -1182,31 +1182,34 @@ async function bootstrap() {
         status: 'queued',
         updatedAt: new Date().toISOString(),
       });
-      void persistShortJob({
+      const queuedPersistence = persistShortJob({
         id: body.jobId,
         status: 'queued',
         title: pubCtx?.title || pubCtx?.scriptTitle,
         articleTitle: pubCtx?.articleTitle,
         articleUrl: pubCtx?.articleUrl,
         ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
-      })
-        .catch((error) => console.warn('[Supabase] Nie zapisano kolejki renderowania:', error));
+      }).catch((error) => {
+        console.warn('[Supabase] Nie zapisano kolejki renderowania:', error);
+      });
 
       void (async () => {
         try {
+          // Keep the durable status transitions ordered: a delayed queued or
+          // processing write must never overwrite a later completed/failed state.
+          await queuedPersistence;
           writeRenderJobStatus(body.jobId!, {
             status: 'running',
             updatedAt: new Date().toISOString(),
           });
-          void persistShortJob({
-          id: body.jobId!,
-          status: 'processing',
-          title: pubCtx?.title || pubCtx?.scriptTitle,
-          articleTitle: pubCtx?.articleTitle,
-          articleUrl: pubCtx?.articleUrl,
-          ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
-          })
-            .catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
+          await persistShortJob({
+            id: body.jobId!,
+            status: 'processing',
+            title: pubCtx?.title || pubCtx?.scriptTitle,
+            articleTitle: pubCtx?.articleTitle,
+            articleUrl: pubCtx?.articleUrl,
+            ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
+          }).catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
           const result = await renderFinalShortVideo({
             jobId: body.jobId!,
             clips,
