@@ -1282,6 +1282,9 @@ async function bootstrap() {
       })().catch((error) => {
         console.error('[Render drain] Nieobsłużony błąd zadania renderowania:', error);
       });
+      // From this point the background task owns tracker release; the request
+      // handler must not release it if the client disconnects while rendering.
+      registeredRenderJobId = null;
 
       res.status(202).json({
         jobId: body.jobId,
@@ -2394,7 +2397,7 @@ async function bootstrap() {
 
     await Promise.race([
       Promise.allSettled(
-        interruptedJobIds.map((id) => persistShortJob({
+        interruptedJobIds.map(async (id) => await persistShortJob({
           id,
           status: 'failed',
           error: errorMessage,
