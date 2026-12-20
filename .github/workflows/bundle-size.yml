@@ -79,6 +79,9 @@ jobs:
       - name: Operator auth and secure assembly export tests
         run: bun run test:operator-auth
 
+      - name: Graceful render drain regression tests
+        run: bun run test:render-drain
+
       - name: Production build
         run: bun run build
 
