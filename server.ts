@@ -83,6 +83,7 @@ import {
   type PublisherContextMeta,
   type RenderClipSpec,
 } from './server/videoAssembly.ts';
+import { createRenderDrainTracker } from './server/renderDrain.ts';
 import {
   createManusTask,
   getManusTask,
@@ -172,6 +173,8 @@ function resolveServerPort(): number {
 const PORT = resolveServerPort();
 
 async function bootstrap() {
+  const renderDrainTracker = createRenderDrainTracker();
+  let finishShutdownIfIdle = () => {};
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
@@ -1050,7 +1053,16 @@ async function bootstrap() {
   });
 
   app.post('/api/assembly/render', async (req, res) => {
+    let registeredRenderJobId: string | null = null;
     try {
+      if (renderDrainTracker.isShuttingDown) {
+        res.setHeader('Connection', 'close');
+        res.setHeader('Retry-After', '60');
+        res.status(503).json({
+          error: 'Serwer przygotowuje się do wdrożenia. Spróbuj ponownie za chwilę.',
+        });
+        return;
+      }
       const body = (req.body ?? {}) as {
         jobId?: string;
         clips?: RenderClipSpec[];
@@ -1110,6 +1122,24 @@ async function bootstrap() {
         return;
       }
 
+      if (!renderDrainTracker.begin(body.jobId)) {
+        if (renderDrainTracker.isShuttingDown) {
+          res.setHeader('Connection', 'close');
+          res.setHeader('Retry-After', '60');
+          res.status(503).json({
+            error: 'Serwer przygotowuje się do wdrożenia. Spróbuj ponownie za chwilę.',
+          });
+        } else {
+          res.status(202).json({
+            jobId: body.jobId,
+            renderStatus: 'running',
+            message: 'Montaż tego zadania jest już uruchomiony. Aplikacja sprawdza status w tle.',
+          });
+        }
+        return;
+      }
+      registeredRenderJobId = body.jobId;
+
       const pubCtx = body.publisherContext;
       if (pubCtx) {
         savePublisherMeta(
@@ -1152,20 +1182,20 @@ async function bootstrap() {
         .catch((error) => console.warn('[Supabase] Nie zapisano kolejki renderowania:', error));
 
       void (async () => {
-        writeRenderJobStatus(body.jobId!, {
-          status: 'running',
-          updatedAt: new Date().toISOString(),
-        });
-        void persistShortJob({
+        try {
+          writeRenderJobStatus(body.jobId!, {
+            status: 'running',
+            updatedAt: new Date().toISOString(),
+          });
+          void persistShortJob({
           id: body.jobId!,
           status: 'processing',
           title: pubCtx?.title || pubCtx?.scriptTitle,
           articleTitle: pubCtx?.articleTitle,
           articleUrl: pubCtx?.articleUrl,
           ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
-        })
-          .catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
-        try {
+          })
+            .catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
           const result = await renderFinalShortVideo({
             jobId: body.jobId!,
             clips,
@@ -1209,7 +1239,7 @@ async function bootstrap() {
               : typeof assembledRecord.durationSeconds === 'number'
               ? assembledRecord.durationSeconds
               : undefined;
-          void persistShortJob({
+          await persistShortJob({
             id: body.jobId!,
             status: 'completed',
             title: pubCtx?.title || pubCtx?.scriptTitle,
@@ -1229,7 +1259,7 @@ async function bootstrap() {
             error: msg,
             updatedAt: new Date().toISOString(),
           });
-          void persistShortJob({
+          await persistShortJob({
             id: body.jobId!,
             status: 'failed',
             title: pubCtx?.title || pubCtx?.scriptTitle,
@@ -1238,8 +1268,16 @@ async function bootstrap() {
             error: msg,
           })
             .catch((error) => console.warn('[Supabase] Nie zapisano błędu renderowania:', error));
+        } finally {
+          renderDrainTracker.complete(body.jobId!);
+          if (registeredRenderJobId === body.jobId) {
+            registeredRenderJobId = null;
+          }
+          finishShutdownIfIdle();
         }
-      })();
+      })().catch((error) => {
+        console.error('[Render drain] Nieobsłużony błąd zadania renderowania:', error);
+      });
 
       res.status(202).json({
         jobId: body.jobId,
@@ -1247,6 +1285,11 @@ async function bootstrap() {
         message: 'Montaż został uruchomiony. Możesz czekać na wynik — nie ma limitu 225 sekund.',
       });
     } catch (err) {
+      if (registeredRenderJobId) {
+        renderDrainTracker.complete(registeredRenderJobId);
+        registeredRenderJobId = null;
+        finishShutdownIfIdle();
+      }
       const msg = err instanceof Error ? err.message : '';
       const isQaBlocked = msg.startsWith('QA_BLOCKED:');
       const cleanMessage = isQaBlocked
@@ -2299,6 +2342,94 @@ async function bootstrap() {
       liveSession = null;
     });
   });
+
+  const configuredShutdownGraceMs = Number(process.env.RENDER_SHUTDOWN_GRACE_MS);
+  const shutdownGraceMs = Number.isFinite(configuredShutdownGraceMs) && configuredShutdownGraceMs >= 1_000
+    ? Math.min(Math.trunc(configuredShutdownGraceMs), 270_000)
+    : process.env.NODE_ENV === 'production'
+    ? 240_000
+    : 30_000;
+  let shutdownStarted = false;
+  let serverClosed = false;
+  let shutdownExitStarted = false;
+  let shutdownTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const maybeFinishShutdown = (): void => {
+    if (
+      !shutdownStarted ||
+      !serverClosed ||
+      renderDrainTracker.activeCount > 0 ||
+      shutdownExitStarted
+    ) {
+      return;
+    }
+    shutdownExitStarted = true;
+    if (shutdownTimer) clearTimeout(shutdownTimer);
+    console.info('[Shutdown] Serwer HTTP jest zamknięty, a wszystkie rendery zakończone.');
+    process.exit(0);
+  };
+  finishShutdownIfIdle = maybeFinishShutdown;
+
+  const forceFinishShutdown = async (): Promise<void> => {
+    const interruptedJobIds = renderDrainTracker.listActiveJobIds();
+    const interruptedAt = new Date().toISOString();
+    const errorMessage =
+      'Render przerwany: przekroczono czas wygaszania procesu podczas wdrożenia.';
+
+    for (const jobId of interruptedJobIds) {
+      try {
+        writeRenderJobStatus(jobId, {
+          status: 'failed',
+          error: errorMessage,
+          updatedAt: interruptedAt,
+        });
+      } catch (statusError) {
+        console.error(`[Shutdown] Nie zapisano statusu przerwanego renderu ${jobId}:`, statusError);
+      }
+    }
+
+    await Promise.race([
+      Promise.allSettled(
+        interruptedJobIds.map((id) => persistShortJob({
+          id,
+          status: 'failed',
+          error: errorMessage,
+        })),
+      ),
+      new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+    ]);
+
+    for (const client of wss.clients) client.terminate();
+    server.closeAllConnections?.();
+    console.error(
+      `[Shutdown] Wymuszone zamknięcie po ${shutdownGraceMs} ms; oznaczono jako failed: ${interruptedJobIds.length} renderów.`,
+    );
+    process.exit(0);
+  };
+
+  const beginGracefulShutdown = (signal: 'SIGTERM' | 'SIGINT'): void => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    const activeJobIds = renderDrainTracker.beginShutdown();
+    console.warn(
+      `[Shutdown] Otrzymano ${signal}. Odrzucam nowe rendery; aktywne zadania: ${activeJobIds.length}. Limit wygaszania: ${shutdownGraceMs} ms.`,
+    );
+
+    for (const client of wss.clients) client.close(1001, 'Serwer jest restartowany po wdrożeniu.');
+    wss.close();
+    server.close(() => {
+      serverClosed = true;
+      maybeFinishShutdown();
+    });
+    server.closeIdleConnections?.();
+    shutdownTimer = setTimeout(() => {
+      void forceFinishShutdown();
+    }, shutdownGraceMs);
+    maybeFinishShutdown();
+  };
+
+  process.once('SIGTERM', () => beginGracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => beginGracefulShutdown('SIGINT'));
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Bankier Flow Studio listening on http://0.0.0.0:${PORT}`);
