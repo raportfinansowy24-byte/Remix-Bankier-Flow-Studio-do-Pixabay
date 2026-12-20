@@ -1292,12 +1292,24 @@ async function bootstrap() {
         message: 'Montaż został uruchomiony. Możesz czekać na wynik — nie ma limitu 225 sekund.',
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Nieznany błąd przygotowania montażu.';
       if (registeredRenderJobId) {
-        renderDrainTracker.complete(registeredRenderJobId);
+        const failedJobId = registeredRenderJobId;
         registeredRenderJobId = null;
+        renderDrainTracker.complete(failedJobId);
+        try {
+          writeRenderJobStatus(failedJobId, {
+            status: 'failed',
+            error: msg,
+            updatedAt: new Date().toISOString(),
+          });
+        } catch (statusError) {
+          console.error('[Render drain] Nie zapisano statusu błędu przygotowania renderu:', statusError);
+        }
+        void persistShortJob({ id: failedJobId, status: 'failed', error: msg })
+          .catch((persistError) => console.warn('[Supabase] Nie zapisano błędu przygotowania renderu:', persistError));
         finishShutdownIfIdle();
       }
-      const msg = err instanceof Error ? err.message : '';
       const isQaBlocked = msg.startsWith('QA_BLOCKED:');
       const cleanMessage = isQaBlocked
         ? msg.replace(/^QA_BLOCKED:\s*/, '')
