@@ -488,7 +488,43 @@ function StudioApp({
     void (async () => {
       try {
         const res = await fetchWithTransientRetry(`/api/assembly/job/${encodeURIComponent(jobId)}`);
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        if (res.status === 404) {
+          setAssembledVideosByEntry((prev) => {
+            if (!(entryId in prev)) return prev;
+            const next = { ...prev };
+            delete next[entryId];
+            return next;
+          });
+          setTtsStateByEntry((prev) => {
+            if (!(entryId in prev)) return prev;
+            const next = { ...prev };
+            delete next[entryId];
+            return next;
+          });
+          setStockStateByEntry((prev) => {
+            if (!(entryId in prev)) return prev;
+            const next = { ...prev };
+            delete next[entryId];
+            return next;
+          });
+          setScriptHistory((prev) =>
+            prev.map((item) =>
+              item.id === entryId
+                ? {
+                    ...item,
+                    stockJobId: undefined,
+                    matchedStockClips: undefined,
+                    stockBundleDownloadUrl: undefined,
+                    assembledVideo: undefined,
+                    ttsResult: undefined,
+                  }
+                : item,
+            ),
+          );
+          return;
+        }
+        if (!res.ok) return;
         const data = (await parseJsonResponse(res)) as {
           exists?: boolean;
           hasStockScenes?: boolean;
