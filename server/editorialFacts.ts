@@ -188,9 +188,31 @@ export function buildStructuredNewsFacts(
   }));
 }
 
+const FACT_MATCH_STOP_WORDS = new Set([
+  'aby', 'albo', 'ale', 'ani', 'bo', 'by', 'byc', 'czy', 'dla', 'do', 'gdy', 'i', 'ich',
+  'ile', 'jak', 'jest', 'juz', 'lub', 'ma', 'moga', 'moze', 'na', 'nad', 'nie', 'oraz',
+  'od', 'oraz', 'po', 'pod', 'przed', 'przez', 'przy', 'się', 'sie', 'sa', 'ta', 'tak',
+  'te', 'ten', 'to', 'tu', 'w', 'we', 'z', 'za', 'ze', 'ze', 'zmiana', 'zmiany', 'nowy',
+  'nowa', 'nowe', 'osoba', 'osoby', 'rok', 'roku', 'lat', 'lata', 'kwota', 'kwoty', 'proc',
+  'procent', 'zloty', 'zl', 'pln',
+]);
+
+function factMatchTerms(text: string): Set<string> {
+  return new Set(
+    String(text || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLocaleLowerCase('pl-PL')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .filter((term) => term.length >= 4 && !FACT_MATCH_STOP_WORDS.has(term)),
+  );
+}
+
 /**
- * Links a scene to source facts that contain the same numeric values.
- * When the scene contains no match, retain only valid caller-provided fallback IDs.
+ * Links a scene to matching source facts. Numeric claims require a matching
+ * source value; non-numeric claims use conservative keyword overlap before a
+ * caller-provided, already-valid fallback ID is retained.
  */
 export function selectNewsFactIdsForText(
   text: string,
@@ -207,6 +229,27 @@ export function selectNewsFactIdsForText(
     )
     .map((fact) => fact.fact_id);
   if (matchingIds.length > 0) return Array.from(new Set(matchingIds));
+
+  if (values.length === 0) {
+    const sceneTerms = factMatchTerms(text);
+    if (sceneTerms.size > 0) {
+      const scored = validFacts.map((fact) => {
+        const factTerms = factMatchTerms(fact.claim);
+        const overlap = [...sceneTerms].filter((term) => factTerms.has(term));
+        return { fact, score: overlap.length, overlap };
+      });
+      const bestScore = Math.max(0, ...scored.map((entry) => entry.score));
+      if (bestScore >= 2) {
+        return scored.filter((entry) => entry.score === bestScore).map((entry) => entry.fact.fact_id);
+      }
+      if (bestScore === 1) {
+        const best = scored.filter((entry) => entry.score === bestScore);
+        const matchedTerm = best[0]?.overlap[0];
+        const termFrequency = validFacts.filter((fact) => factMatchTerms(fact.claim).has(matchedTerm || '')).length;
+        if (best.length === 1 && termFrequency === 1) return [best[0].fact.fact_id];
+      }
+    }
+  }
 
   const validIds = new Set(validFacts.map((fact) => fact.fact_id));
   return Array.from(new Set(fallbackFactIds.filter((id) => validIds.has(id))));

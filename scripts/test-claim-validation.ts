@@ -11,6 +11,7 @@ import {
   extractNumericTokensFromText,
   selectNewsFactIdsForText,
 } from '../server/editorialFacts.ts';
+import { selectProofScenePromotionIndices } from '../server/sceneQaNormalization.ts';
 import {
   inferEditorialRoleFromLegacyRole,
   mapEditorialRoleToLegacyRole,
@@ -569,6 +570,66 @@ function main() {
   assert.deepEqual(
     selectNewsFactIdsForText('Próg wynosi 40 000 zł.', unrelatedFacts, ['nf-1']),
     ['nf-extra'],
+  );
+
+  // Qualitative paraphrases can be linked by distinctive source terms, but an unrelated
+  // or invalid fallback must never silently become the first source attribution.
+  const qualitativeFacts: NewsFactItem[] = [
+    {
+      ...summaryFacts[0],
+      fact_id: 'nf-quality',
+      claim: 'Waloryzacja świadczeń obejmie seniorów.',
+      numeric_tokens: [],
+    },
+    {
+      ...summaryFacts[0],
+      fact_id: 'nf-other',
+      claim: 'Urząd opublikował projekt zmian podatkowych.',
+      numeric_tokens: [],
+    },
+  ];
+  assert.deepEqual(
+    selectNewsFactIdsForText('Waloryzacja obejmie seniorów.', qualitativeFacts, ['nf-other']),
+    ['nf-quality'],
+    'A distinctive qualitative match should override unrelated fallback IDs',
+  );
+  assert.deepEqual(
+    selectNewsFactIdsForText('Krótki komentarz redakcyjny.', qualitativeFacts),
+    [],
+    'No matching source must remain unattributed rather than receive an arbitrary first fact',
+  );
+  assert.deepEqual(
+    selectNewsFactIdsForText('Krótki komentarz redakcyjny.', qualitativeFacts, ['missing-id']),
+    [],
+    'Invalid fallback IDs must be discarded',
+  );
+
+  // A source-linked qualitative fact may satisfy a proof slot when the source has too few numbers.
+  const proofCandidates = [
+    { role: 'hook', dataOrigin: 'editorial' },
+    { role: 'proof', dataOrigin: 'news', factIds: ['nf-1'] },
+    { role: 'fact', dataOrigin: 'news', factIds: ['nf-2'] },
+    { role: 'fact', dataOrigin: 'editorial' },
+    { role: 'context', dataOrigin: 'news', factIds: ['missing-fact'] },
+    { role: 'payoff_cta', dataOrigin: 'editorial' },
+  ];
+  assert.deepEqual(
+    selectProofScenePromotionIndices({
+      clips: proofCandidates,
+      validNewsFactIds: new Set(['nf-1', 'nf-2']),
+      hasGroundedNumber: () => false,
+    }),
+    [2],
+    'The selector should promote a linked qualitative source fact, not an unsupported editorial scene',
+  );
+  assert.deepEqual(
+    selectProofScenePromotionIndices({
+      clips: [{ role: 'fact', dataOrigin: 'news', factIds: ['missing-fact'] }],
+      validNewsFactIds: new Set(['nf-1', 'nf-2']),
+      hasGroundedNumber: () => false,
+    }),
+    [],
+    'A scene with an invalid factId must not be promoted to proof',
   );
 
   // Regression 3: evaluatePreRenderQa with full v2 payload has 0 UNATTRIBUTED_NEWS_FACT and 0 UNVERIFIED_NUMBER_IN_NARRATION
