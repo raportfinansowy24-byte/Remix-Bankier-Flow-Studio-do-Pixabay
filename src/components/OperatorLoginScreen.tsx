@@ -108,12 +108,25 @@ export function OperatorLoginScreen({
               className="rounded-xl border border-amber-300/80 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5 leading-relaxed"
             >
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
-              <div>
-                <p className="font-semibold">Dostęp tymczasowo zablokowany</p>
-                <p className="mt-1">
-                  {serverError ||
-                    'Logowanie operatora nie jest skonfigurowane po stronie serwera. Ustaw zmienną OPERATOR_PASSWORD w konfiguracji środowiska.'}
+              <div className="space-y-1.5">
+                <p className="font-semibold">Dostęp tymczasowo zablokowany (brak hasła serwera)</p>
+                <p>
+                  {serverError || 'Logowanie operatora nie jest skonfigurowane po stronie serwera.'}
                 </p>
+                <p>
+                  Aby odblokować logowanie, ustaw zmienną środowiskową{' '}
+                  <code className="font-mono font-semibold bg-amber-100/80 dark:bg-amber-900/50 px-1 py-0.5 rounded">
+                    OPERATOR_PASSWORD
+                  </code>{' '}
+                  w panelu <strong>Secrets</strong> (AI Studio) lub <strong>Variables</strong> (Railway), a następnie zrestartuj i odśwież stronę.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="mt-1 inline-flex items-center px-2.5 py-1 rounded-md border border-amber-400/80 dark:border-amber-700 bg-white/80 dark:bg-amber-950/60 font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                >
+                  Sprawdź ponownie
+                </button>
               </div>
             </div>
           )}
