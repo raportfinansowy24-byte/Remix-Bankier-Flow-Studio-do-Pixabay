@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { evaluateRetentionQa, getLiveRetentionQaReport, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
 import type { RetentionQaReport } from '../src/types.ts';
 import {
+  getRetentionRepairWordBudget,
   getSemanticRewriteMiddleSceneTarget,
   shouldRunSemanticFinalRepair,
 } from '../server/semanticLengthQa.ts';
@@ -9,11 +10,25 @@ import {
 assert.equal(getSemanticRewriteMiddleSceneTarget(8, 41), 4);
 assert.equal(getSemanticRewriteMiddleSceneTarget(7, 41), 5);
 assert.equal(getSemanticRewriteMiddleSceneTarget(4, 41), 10);
-assert.equal(shouldRunSemanticFinalRepair(56, 52, 34_452), true);
-assert.equal(shouldRunSemanticFinalRepair(52, 52, 34_452), false);
-assert.equal(shouldRunSemanticFinalRepair(56, 52, 46_999), true);
-assert.equal(shouldRunSemanticFinalRepair(56, 52, 47_000), false);
-assert.equal(shouldRunSemanticFinalRepair(56, 52, 55_000), false);
+assert.deepEqual(getRetentionRepairWordBudget(8), {
+  maxTotalWords: 45,
+  hookMaxWords: 7,
+  middleMaxWords: 5,
+  ctaMaxWords: 8,
+});
+assert.deepEqual(getRetentionRepairWordBudget(4), {
+  maxTotalWords: 31,
+  hookMaxWords: 7,
+  middleMaxWords: 8,
+  ctaMaxWords: 8,
+});
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 380, 395, 34_452), true);
+assert.equal(shouldRunSemanticFinalRepair(52, 52, 380, 395, 34_452), false);
+assert.equal(shouldRunSemanticFinalRepair(45, 52, 396, 395, 34_452), true);
+assert.equal(shouldRunSemanticFinalRepair(45, 52, 395, 395, 34_452), false);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 400, 395, 46_999), true);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 400, 395, 47_000), false);
+assert.equal(shouldRunSemanticFinalRepair(56, 52, 400, 395, 55_000), false);
 
 const base = {
   hookFormula: 'warning',

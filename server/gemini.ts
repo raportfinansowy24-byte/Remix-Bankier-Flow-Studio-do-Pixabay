@@ -37,6 +37,7 @@ import {
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
 import {
+  getRetentionRepairWordBudget,
   getSemanticRewriteMiddleSceneTarget,
   shouldRunSemanticFinalRepair,
 } from './semanticLengthQa.ts';
@@ -2127,6 +2128,8 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       shouldRunSemanticFinalRepair(
         compactWordCount,
         semanticMaxAcceptableWords,
+        compactCharCount,
+        RETENTION_QA_HARD_MAX_CHARS,
         Date.now() - generationStartedAt,
       )
     ) {
@@ -2146,12 +2149,15 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       console.info(`[Script QA] Po final pass: ${compactWordCount} słów (${compactCharCount} znaków).`);
     }
 
-    if (compactWordCount > semanticMaxAcceptableWords) {
+    if (
+      compactWordCount > semanticMaxAcceptableWords ||
+      compactCharCount > RETENTION_QA_HARD_MAX_CHARS
+    ) {
       console.error(
-        `[Script QA] QA_BLOCKED po semantic rewrite: ${compactWordCount} słów (${compactCharCount} znaków), limit ${semanticMaxAcceptableWords} słów.`,
+        `[Script QA] QA_BLOCKED po semantic rewrite: ${compactWordCount} słów (${compactCharCount} znaków), limity ${semanticMaxAcceptableWords} słów / ${RETENTION_QA_HARD_MAX_CHARS} znaków.`,
       );
       throw new Error(
-        `QA_BLOCKED: Regeneracja scenariusza nadal ma ${compactWordCount} słów zamiast maksymalnie ${semanticMaxAcceptableWords}. Nie skrócono tekstu mechanicznie. Spróbuj ponownie.`,
+        `QA_BLOCKED: Regeneracja scenariusza ma ${compactWordCount} słów i ${compactCharCount} znaków; limity to ${semanticMaxAcceptableWords} słów i ${RETENTION_QA_HARD_MAX_CHARS} znaków. Nie skrócono tekstu mechanicznie. Spróbuj ponownie.`,
       );
     }
     console.info(`[Script QA] Regeneracja zakończona: ${compactWordCount} słów (${compactCharCount} znaków) lektora.`);
@@ -2731,22 +2737,36 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
             })
             .join('\n')}`
         : `- Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}`;
+    const repairBudget = getRetentionRepairWordBudget(finalClips.length);
+    const hardLengthFollowUp = passLabel.endsWith('-2');
+    const hookMaxWords = hardLengthFollowUp
+      ? Math.min(6, repairBudget.hookMaxWords)
+      : repairBudget.hookMaxWords;
+    const middleMaxWords = hardLengthFollowUp
+      ? Math.max(3, repairBudget.middleMaxWords - 1)
+      : repairBudget.middleMaxWords;
+    const ctaMaxWords = hardLengthFollowUp
+      ? Math.min(7, repairBudget.ctaMaxWords)
+      : repairBudget.ctaMaxWords;
+    const perSceneMaxTotal =
+      hookMaxWords + Math.max(0, finalClips.length - 2) * middleMaxWords + ctaMaxWords;
+    const targetMaxWords = Math.min(hardLengthFollowUp ? 42 : RETENTION_QA_TARGET_WORDS, perSceneMaxTotal);
     const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, Pre-Render QA i Claim Validation, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
-OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów / ${currentTotalChars} znaków — MUSISZ zmieścić całość w <= ${RETENTION_QA_TARGET_WORDS} słów (twardy sufit: ${RETENTION_QA_HARD_MAX_WORDS} słowa ORAZ ${RETENTION_QA_HARD_MAX_CHARS} znaków łącznie, max 4–6 słów na scenę!).
+OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów / ${currentTotalChars} znaków — MUSISZ zmieścić całość w <= ${targetMaxWords} słów i 340 znaków. Twardy walidator blokuje powyżej ${RETENTION_QA_HARD_MAX_WORDS} słów lub ${RETENTION_QA_HARD_MAX_CHARS} znaków. Budżety per scena są maksymalnymi limitami, nie celami do wypełnienia.
 
 WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 
 ZASADY NAPRAWY:
-- Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką, gdy naturalnie wzmacnia hook, albo konkretnej, opartej na faktach stawki/konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera lukę ciekawości). NIGDY nazwy banku/oferty w Scenie 1.
+- Scena 1 ("hook"): maksymalnie ${hookMaxWords} słów (twardy walidator dopuszcza ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką albo konkretnej, opartej na faktach konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem. NIGDY nazwy banku/oferty w Scenie 1.
 - Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
 - Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
 - Dla każdej sceny z dataOrigin="news" lub sceneRole="news_fact" zwróć factIds zawierające wyłącznie ID faktów z newsFacts[], które bezpośrednio wspierają tę scenę. Nie przypisuj pierwszego faktu domyślnie; jeśli brak wsparcia, przepisz scenę na zweryfikowaną treść albo usuń niepotwierdzone twierdzenie.
 - ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji").
 - Jeśli istnieje scena "market_example", MUSI zawierać jawne oznaczenie przykładu rynkowego (np. "Przykładowo w ofercie..."), a scena "conditions" MUSI zachować "protectedConditionSummary".
 - ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
-- Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): skondensuj po 4–6 słów na scenę, zero zbędnych przymiotników i ZERO CTA / nazwy raport-finansowy24.pl przed ostatnią sceną!
-- Ostatnia scena ("payoff_cta"): max 8–9 słów, ZERO formułek typu „dobrze sprawdź” ani gołego „sprawdź na raport...”. ${
+- Sceny środkowe (2..${Math.max(2, finalClips.length - 1)}): każda maksymalnie ${middleMaxWords} słów. Zachowaj najważniejszy zweryfikowany fakt, ale usuń powtórzenia i mniej istotne objaśnienia. ZERO CTA / nazwy raport-finansowy24.pl przed ostatnią sceną!
+- Ostatnia scena ("payoff_cta"): maksymalnie ${ctaMaxWords} słów, ZERO formułek typu „dobrze sprawdź” ani gołego „sprawdź na raport...”. ${
       isNeutralCta
         ? 'Zakończ neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę”) BEZ linku afiliacyjnego.'
         : 'Użyj konkretnego czasownika payoffu („Policz w kalkulatorze”, „Porównaj oferty”, „Sprawdź ranking”) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).'
@@ -2793,8 +2813,7 @@ ${JSON.stringify(
           model: 'gemini-3.1-flash-lite',
           contents: repairPrompt,
           config: {
-            systemInstruction:
-              'Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do 38–48 słów, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.',
+            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.`,
             responseMimeType: 'application/json',
             responseSchema: repairSchema,
           },
@@ -2802,7 +2821,8 @@ ${JSON.stringify(
       {
         model: 'gemini-3.1-flash-lite',
         timeoutMs: passLabel.endsWith('-2') ? 8_000 : 14_000,
-        maxTransientRetries: passLabel.endsWith('-2') ? 0 : 1,
+        deadlineAt: generationStartedAt + 55_000,
+        maxTransientRetries: 0,
       },
     );
 
