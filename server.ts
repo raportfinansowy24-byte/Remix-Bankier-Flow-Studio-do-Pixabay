@@ -2390,6 +2390,10 @@ async function bootstrap() {
   finishShutdownIfIdle = maybeFinishShutdown;
 
   const forceFinishShutdown = async (): Promise<void> => {
+    if (shutdownExitStarted) return;
+    // Prevent a just-finished render from exiting the process while forced
+    // failure statuses are still being persisted below.
+    shutdownExitStarted = true;
     const interruptedJobIds = renderDrainTracker.listActiveJobIds();
     const interruptedAt = new Date().toISOString();
     const errorMessage =
