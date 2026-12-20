@@ -29,7 +29,6 @@ import {
   evaluateCtaQuality,
   evaluatePreRenderQa,
   evaluateRetentionQa,
-  hasConcreteNumericToken,
   normalizeCanonicalHookFormula,
   normalizeCanonicalVideoFormat,
   RETENTION_QA_HARD_MAX_CHARS,
@@ -38,8 +37,13 @@ import {
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
-import { buildStructuredNewsFacts } from './editorialFacts.ts';
+import {
+  buildStructuredNewsFacts,
+  extractNumericTokensFromText,
+  selectNewsFactIdsForText,
+} from './editorialFacts.ts';
 import { reproduceCalculation } from './financialCalculator.ts';
+import { selectProofScenePromotionIndices } from './sceneQaNormalization.ts';
 import {
   AFFILIATE_CAPTION_DISCLOSURE_NOTICE,
   resolveOfferDecisionSnapshot,
@@ -1398,7 +1402,7 @@ Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które 
 
   const evidenceDirective =
     req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
-      ? 'W standardowych 8 scenach co najmniej dwie sceny typu "proof" muszą pokazać konkretne dowody liczbowe z newsu lub sekcji FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH: kwotę, zmianę procentową, stopę albo porównanie. Nie wymyślaj liczb. Gdy źródło nie podaje liczby, użyj sprawdzalnego faktu jakościowego zamiast sztucznego social proof.'
+      ? 'W standardowych 8 scenach zaplanuj co najmniej dwie sceny typu "proof". Preferuj odrębne, zweryfikowane dowody liczbowe z newsu lub Google Search. Jeśli źródło nie zawiera dwóch różnych liczb, użyj odrębnych, konkretnych i przypisanych do źródła faktów jakościowych; nie powtarzaj jednego faktu i nigdy nie wymyślaj liczb.'
       : 'Dowody liczbowe muszą wynikać wyłącznie z materiału źródłowego lub zweryfikowanych faktów; nie dopisuj danych.';
 
   const extractedFactsBlock =
@@ -2263,8 +2267,6 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     'payoff',
     'cta',
   ]);
-  const defaultFactIdList = newsFacts.length > 0 ? [newsFacts[0].fact_id] : undefined;
-
   const normalizeClipsTimeline = (
     rawClips: typeof parsed.clips,
   ) => {
@@ -2343,7 +2345,12 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         if (dataOrigin === 'news' || sceneRole === 'news_fact') {
           const validFactIdSet = new Set(newsFacts.map((f) => f.fact_id));
           const filteredIds = (factIds || []).filter((id) => validFactIdSet.has(id));
-          factIds = filteredIds.length > 0 ? filteredIds : defaultFactIdList;
+          const selectedIds = selectNewsFactIdsForText(
+            `${c.voiceoverPl || ''} ${c.onScreenText || ''}`,
+            newsFacts,
+            filteredIds,
+          );
+          factIds = selectedIds;
         }
       }
 
@@ -2371,55 +2378,34 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       };
     });
 
-    if (mapped.length >= 6) {
-      const sourceFactText = `${req.articleTitle} ${req.articleText} ${(req.articleFacts ?? []).join(' ')}`;
-      const sourceNumberTokens = [...sourceFactText.matchAll(/\d[\d\s.,]*/g)]
-        .map((match) => match[0].replace(/\s/g, '').replace(',', '.').replace(/[,\.]$/, ''))
-        .filter((token) => token.length >= 1);
-      const hasGroundedNumber = (clip: (typeof mapped)[number]): boolean => {
-        const clipText = `${clip.voiceoverPl} ${clip.onScreenText}`;
-        const clipNumbers = [...clipText.matchAll(/\d[\d\s.,]*/g)]
-          .map((match) => match[0].replace(/\s/g, '').replace(',', '.').replace(/[,\.]$/, ''))
-          .filter((token) => token.length >= 1);
-        return clipNumbers.some((number) => sourceNumberTokens.some((source) => source === number));
+    const validNewsFactIds = new Set(newsFacts.map((fact) => fact.fact_id));
+    const linkedFactValuesById = new Map(
+      newsFacts.map((fact) => [fact.fact_id, (fact.numeric_tokens || []).map((token) => token.value)]),
+    );
+    const promotedIndices = selectProofScenePromotionIndices({
+      clips: mapped,
+      validNewsFactIds,
+      activeOfferId: activeStructuredOffer?.offer_id,
+      activeCalculationId: calculation?.calculation_id,
+      hasGroundedNumber: (clip) => {
+        const clipValues = extractNumericTokensFromText(`${clip.voiceoverPl} ${clip.onScreenText}`).map(
+          (token) => token.value,
+        );
+        const sourceValues = (clip.factIds || []).flatMap((id) => linkedFactValuesById.get(id) || []);
+        return clipValues.some((value) => sourceValues.some((source) => Math.abs(source - value) <= 0.021));
+      },
+    });
+    for (const index of promotedIndices) {
+      const orig = mapped[index];
+      mapped[index] = {
+        ...orig,
+        role: 'proof',
+        roleLabel:
+          orig.roleLabel && !/fakt|kontekst/i.test(orig.roleLabel)
+            ? orig.roleLabel
+            : 'Dowód ze źródła',
+        sourceLabel: orig.sourceLabel || defaultSourceLabel,
       };
-      const middleIndices = mapped
-        .map((clip, idx) => ({ clip, idx }))
-        .filter(({ idx }) => idx > 0 && idx < mapped.length - 1);
-      let proofCount = middleIndices.filter(({ clip }) => clip.role === 'proof').length;
-      if (proofCount < 2) {
-        const candidates = middleIndices
-          .filter(
-            ({ clip }) =>
-              clip.role !== 'proof' &&
-              (hasGroundedNumber(clip) ||
-                hasConcreteNumericToken(`${clip.voiceoverPl} ${clip.onScreenText}`)),
-          )
-          .sort((a, b) => {
-            const scoreClip = (c: typeof a.clip, i: number) => {
-              const groundedBonus = hasGroundedNumber(c) ? 20 : 0;
-              const text = `${c.voiceoverPl} ${c.onScreenText}`;
-              const hasDigitOrUnit = /\d|%|procent|tysiąc|milion|złot|stopa|rata|kwot|emeryt|waloryzac/i.test(text) ? 10 : 0;
-              const roleScore = c.role === 'fact' ? 3 : 1;
-              return groundedBonus + hasDigitOrUnit + roleScore - i * 0.01;
-            };
-            return scoreClip(b.clip, b.idx) - scoreClip(a.clip, a.idx);
-          });
-        for (const candidate of candidates) {
-          if (proofCount >= 2) break;
-          const orig = mapped[candidate.idx];
-          mapped[candidate.idx] = {
-            ...orig,
-            role: 'proof',
-            roleLabel:
-              orig.roleLabel && !/fakt|kontekst/i.test(orig.roleLabel)
-                ? orig.roleLabel
-                : 'Dowód liczbowy',
-            sourceLabel: orig.sourceLabel || defaultSourceLabel,
-          };
-          proofCount += 1;
-        }
-      }
     }
 
     if (mapped.length > 0) {
@@ -2633,6 +2619,8 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
   let retentionQa = fullQa.retentionQa;
 
   const runRetentionQaRepairPass = async (passLabel: string) => {
+    const errorsBeforeRepair = [...fullQa.combinedErrors];
+    let repairApplied = false;
     console.warn(
       `[Retention QA] Skrypt ma usterki (${fullQa.combinedErrors.join(' | ')}) — uruchamiam auto-naprawę AI [${passLabel}].`,
     );
@@ -2647,6 +2635,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
               index: { type: Type.INTEGER },
               voiceoverPl: { type: Type.STRING },
               onScreenText: { type: Type.STRING },
+              factIds: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
             required: ['index', 'voiceoverPl', 'onScreenText'],
           },
@@ -2662,8 +2651,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       .join(' ').length;
     const newsFactsBlock =
       newsFacts.length > 0
-        ? `- Zweryfikowane fakty newsFacts[] (używaj WYŁĄCZNIE liczb z tej listy w scenach news/hook):\n${newsFacts
-            .slice(0, 8)
+        ? `- Zweryfikowane fakty newsFacts[] (używaj WYŁĄCZNIE treści i liczb z tej listy w scenach news/hook):\n${newsFacts
             .map((f) => {
               const tokens = f.numeric_tokens ?? [];
               return `  * [${f.fact_id}] ${f.claim}${
@@ -2684,6 +2672,7 @@ ZASADY NAPRAWY:
 - Scena 1 ("hook"): max 6–10 słów (twardy limit ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką, gdy naturalnie wzmacnia hook, albo konkretnej, opartej na faktach stawki/konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem (drugie zdanie otwiera lukę ciekawości). NIGDY nazwy banku/oferty w Scenie 1.
 - Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
 - Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
+- Dla każdej sceny z dataOrigin="news" lub sceneRole="news_fact" zwróć factIds zawierające wyłącznie ID faktów z newsFacts[], które bezpośrednio wspierają tę scenę. Nie przypisuj pierwszego faktu domyślnie; jeśli brak wsparcia, przepisz scenę na zweryfikowaną treść albo usuń niepotwierdzone twierdzenie.
 - ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji").
 - Jeśli istnieje scena "market_example", MUSI zawierać jawne oznaczenie przykładu rynkowego (np. "Przykładowo w ofercie..."), a scena "conditions" MUSI zachować "protectedConditionSummary".
 - ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
@@ -2713,6 +2702,7 @@ ${JSON.stringify(
     role: c.role,
     ...(c.sceneRole ? { sceneRole: c.sceneRole } : {}),
     ...(c.dataOrigin ? { dataOrigin: c.dataOrigin } : {}),
+    ...(Array.isArray(c.factIds) ? { factIds: c.factIds } : {}),
     words: String(c.voiceoverPl || '').trim().split(/\s+/).filter(Boolean).length,
     voiceoverPl: c.voiceoverPl,
     onScreenText: c.onScreenText,
@@ -2753,7 +2743,12 @@ ${JSON.stringify(
       .replace(/\s*```$/i, '')
       .trim();
     const repairedJson = JSON.parse(repairedRaw || '{}') as {
-      clips?: Array<{ index?: number; voiceoverPl?: string; onScreenText?: string }>;
+      clips?: Array<{
+        index?: number;
+        voiceoverPl?: string;
+        onScreenText?: string;
+        factIds?: string[];
+      }>;
     };
 
     if (Array.isArray(repairedJson.clips) && repairedJson.clips.length === finalClips.length) {
@@ -2764,6 +2759,7 @@ ${JSON.stringify(
           ...orig,
           voiceoverPl: String(match?.voiceoverPl || orig.voiceoverPl || '').trim(),
           onScreenText: String(match?.onScreenText || orig.onScreenText || '').trim(),
+          ...(Array.isArray(match?.factIds) ? { factIds: match.factIds } : {}),
         };
       });
       const recomputed = normalizeClipsTimeline(mergedForRecalc);
@@ -2771,7 +2767,30 @@ ${JSON.stringify(
       computedDurationSec = recomputed.totalDurationSec;
       fullQa = evaluateFullScriptQa(finalClips);
       retentionQa = fullQa.retentionQa;
+      repairApplied = true;
     }
+
+    const classifyError = (error: string): string => {
+      const claimCode = error.match(/^\[([A-Z0-9_]+)\]/)?.[1];
+      if (claimCode) return claimCode;
+      if (/hook/i.test(error)) return 'HOOK';
+      if (/słów|znaków|word|char/i.test(error)) return 'VOICEOVER_LENGTH';
+      if (/proof/i.test(error)) return 'PROOF_SCENES';
+      if (/cta/i.test(error)) return 'CTA';
+      if (/napis|powtórzon/i.test(error)) return 'DUPLICATE_OR_CAPTION';
+      return 'RETENTION_QA';
+    };
+    console.info(
+      `[Retention QA] Wynik auto-naprawy ${passLabel}: ${JSON.stringify({
+        applied: repairApplied,
+        passed: fullQa.passed,
+        errorsBefore: Array.from(new Set(errorsBeforeRepair.map(classifyError))),
+        errorsAfter: Array.from(new Set(fullQa.combinedErrors.map(classifyError))),
+        voiceoverWords: fullQa.retentionQa.totalVoiceoverWords,
+        clips: finalClips.length,
+        newsFacts: newsFacts.length,
+      })}`,
+    );
   };
 
   if (!fullQa.passed && Date.now() - generationStartedAt < 55_000) {
@@ -2853,6 +2872,25 @@ ${JSON.stringify(
   // increases quota pressure when the upstream model is already degraded.
 
   if (!fullQa.passed) {
+    const blockedSummary = {
+      issues: Array.from(
+        new Set(
+          fullQa.combinedErrors.map((error) => {
+            const claimCode = error.match(/^\[([A-Z0-9_]+)\]/)?.[1];
+            if (claimCode) return claimCode;
+            if (/hook/i.test(error)) return 'HOOK';
+            if (/słów|znaków|word|char/i.test(error)) return 'VOICEOVER_LENGTH';
+            if (/proof/i.test(error)) return 'PROOF_SCENES';
+            if (/cta/i.test(error)) return 'CTA';
+            return 'RETENTION_QA';
+          }),
+        ),
+      ),
+      voiceoverWords: fullQa.retentionQa.totalVoiceoverWords,
+      clips: finalClips.length,
+      newsFacts: newsFacts.length,
+    };
+    console.error(`[Retention QA] QA_BLOCKED po auto-naprawie: ${JSON.stringify(blockedSummary)}`);
     throw new Error(`QA_BLOCKED: ${fullQa.combinedErrors.join(' ')}`);
   }
 

@@ -6,7 +6,12 @@ import {
   type StockSceneClip,
   type StructuredOfferSnapshot,
 } from '../src/types.ts';
-import { extractNumericTokensFromText } from '../server/editorialFacts.ts';
+import {
+  buildStructuredNewsFacts,
+  extractNumericTokensFromText,
+  selectNewsFactIdsForText,
+} from '../server/editorialFacts.ts';
+import { selectProofScenePromotionIndices } from '../server/sceneQaNormalization.ts';
 import {
   inferEditorialRoleFromLegacyRole,
   mapEditorialRoleToLegacyRole,
@@ -511,6 +516,121 @@ function main() {
   assert.deepEqual(extractedValues, [40000, 60, 77]);
   assert.equal(extractedValues.includes(40), false);
   assert.equal(extractedValues.includes(0), false);
+
+  // Regression 5: numeric claims present in the source summary are retained even when articleFacts exist.
+  const summaryFacts = buildStructuredNewsFacts({
+    articleTitle: 'Zmiany w świadczeniu',
+    articleUrl: 'https://www.bankier.pl/wiadomosc/zmiany.html',
+    sourceName: 'Bankier.pl',
+    articleFacts: ['Rząd opisał plan zmian w świadczeniu.'],
+    summary: 'Nowe zasady mają wejść w 2037 r. i obejmą osoby do 77 lat.',
+    source: 'bankier-rss',
+  });
+  assert.ok(summaryFacts.some((fact) => fact.claim.includes('2037')));
+  assert.ok(summaryFacts.some((fact) => fact.claim.includes('77 lat')));
+  const summarySceneIds = selectNewsFactIdsForText(
+    'Zmiana ma wejść w 2037 r.; obejmie osoby do 77 lat.',
+    summaryFacts,
+  );
+  assert.ok(summarySceneIds.includes('nf-2'), `Expected summary fact ID, got ${summarySceneIds}`);
+  const summaryScript: GeneratedScript = {
+    ...editorialOnly,
+    newsFacts: summaryFacts,
+    clips: [
+      editorialOnly.clips[0],
+      makeClip({
+        index: 2,
+        role: 'fact',
+        sceneRole: 'news_fact',
+        dataOrigin: 'news',
+        factIds: summarySceneIds,
+        voiceoverPl: 'Zmiana wejdzie w 2037 r. dla osób do 77 lat.',
+        onScreenText: 'ZMIANY: 2037 R. · DO 77 LAT',
+      }),
+      ...editorialOnly.clips.slice(2),
+    ],
+  };
+  const summaryScriptReport = validateEditorialCommercialClaims(summaryScript);
+  assert.equal(
+    summaryScriptReport.passed,
+    true,
+    `Summary numbers with their matching source fact should pass: ${JSON.stringify(summaryScriptReport.issues)}`,
+  );
+
+  // The numeric scene links only the source fact(s) containing its number, not an unrelated first fact.
+  const unrelatedFacts = [
+    ...summaryFacts,
+    {
+      ...summaryFacts[1],
+      fact_id: 'nf-extra',
+      claim: 'Inny próg wynosi 40 000 zł.',
+      numeric_tokens: extractNumericTokensFromText('Inny próg wynosi 40 000 zł.'),
+    },
+  ];
+  assert.deepEqual(
+    selectNewsFactIdsForText('Próg wynosi 40 000 zł.', unrelatedFacts, ['nf-1']),
+    ['nf-extra'],
+  );
+
+  // Qualitative paraphrases can be linked by distinctive source terms, but an unrelated
+  // or invalid fallback must never silently become the first source attribution.
+  const qualitativeFacts: NewsFactItem[] = [
+    {
+      ...summaryFacts[0],
+      fact_id: 'nf-quality',
+      claim: 'Waloryzacja świadczeń obejmie seniorów.',
+      numeric_tokens: [],
+    },
+    {
+      ...summaryFacts[0],
+      fact_id: 'nf-other',
+      claim: 'Urząd opublikował projekt zmian podatkowych.',
+      numeric_tokens: [],
+    },
+  ];
+  assert.deepEqual(
+    selectNewsFactIdsForText('Waloryzacja obejmie seniorów.', qualitativeFacts, ['nf-other']),
+    ['nf-quality'],
+    'A distinctive qualitative match should override unrelated fallback IDs',
+  );
+  assert.deepEqual(
+    selectNewsFactIdsForText('Krótki komentarz redakcyjny.', qualitativeFacts),
+    [],
+    'No matching source must remain unattributed rather than receive an arbitrary first fact',
+  );
+  assert.deepEqual(
+    selectNewsFactIdsForText('Krótki komentarz redakcyjny.', qualitativeFacts, ['missing-id']),
+    [],
+    'Invalid fallback IDs must be discarded',
+  );
+
+  // A source-linked qualitative fact may satisfy a proof slot when the source has too few numbers.
+  const proofCandidates = [
+    { role: 'hook', dataOrigin: 'editorial' },
+    { role: 'proof', dataOrigin: 'news', factIds: ['nf-1'] },
+    { role: 'fact', dataOrigin: 'news', factIds: ['nf-2'] },
+    { role: 'fact', dataOrigin: 'editorial' },
+    { role: 'context', dataOrigin: 'news', factIds: ['missing-fact'] },
+    { role: 'payoff_cta', dataOrigin: 'editorial' },
+  ];
+  assert.deepEqual(
+    selectProofScenePromotionIndices({
+      clips: proofCandidates,
+      validNewsFactIds: new Set(['nf-1', 'nf-2']),
+      hasGroundedNumber: () => false,
+    }),
+    [2],
+    'The selector should promote a linked qualitative source fact, not an unsupported editorial scene',
+  );
+  assert.deepEqual(
+    selectProofScenePromotionIndices({
+      clips: [{ role: 'fact', dataOrigin: 'news', factIds: ['missing-fact'] }],
+      validNewsFactIds: new Set(['nf-1', 'nf-2']),
+      hasGroundedNumber: () => false,
+    }),
+    [],
+    'A scene with an invalid factId must not be promoted to proof',
+  );
 
   // Regression 3: evaluatePreRenderQa with full v2 payload has 0 UNATTRIBUTED_NEWS_FACT and 0 UNVERIFIED_NUMBER_IN_NARRATION
   const v2Facts: NewsFactItem[] = [
