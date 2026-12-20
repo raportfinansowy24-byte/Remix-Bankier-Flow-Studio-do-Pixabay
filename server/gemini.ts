@@ -36,6 +36,10 @@ import {
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
+import {
+  getSemanticRewriteMiddleSceneTarget,
+  shouldRunSemanticFinalRepair,
+} from './semanticLengthQa.ts';
 import { evaluateGeneratorPreRenderQa } from './generatorQa.ts';
 import {
   buildStructuredNewsFacts,
@@ -107,6 +111,7 @@ export interface GeminiFailoverOptions {
   bypassCooldown?: boolean;
   apiVersion?: string;
   timeoutMs?: number;
+  deadlineAt?: number;
   maxTransientRetries?: number;
 }
 
@@ -1011,13 +1016,20 @@ export async function runWithGeminiFailover<T>(
       const slot = slotsToTry[i];
       triedLabels.push(`${slot.envName}(...${slot.keySuffix})`);
       roundRobinCursor = (slot.index + 1) % totalPoolSize;
-      const ai = createClientForSlot(slot, options?.apiVersion, callTimeoutMs);
 
       try {
         await acquireSlotThrottle(slot.index, i > 0 ? FAILOVER_BACKOFF_MS : 0);
+        const remainingMs = options?.deadlineAt
+          ? options.deadlineAt - Date.now()
+          : callTimeoutMs;
+        if (remainingMs <= 0) {
+          throw new Error('Przekroczono łączny budżet czasu semantic rewrite.');
+        }
+        const attemptTimeoutMs = Math.max(1, Math.min(callTimeoutMs, remainingMs));
+        const ai = createClientForSlot(slot, options?.apiVersion, attemptTimeoutMs);
         const data = await withCallTimeout(
           operation(ai, slot),
-          callTimeoutMs,
+          attemptTimeoutMs,
           `${slot.envName} (${modelKey}/${scope})`,
         );
         clearKeyCooldown(slot.index, scope, modelKey);
@@ -1982,7 +1994,14 @@ Zasady spójności z zamrożonym snapshotem:
       required: ['clips'],
     };
 
-    const runSemanticRewritePass = async (passLabel: string, goalWords: string, maxChars: number) => {
+    const runSemanticRewritePass = async (
+      passLabel: string,
+      goalWords: string,
+      maxChars: number,
+      totalWordTarget: number,
+      timeoutMs = 18_000,
+      deadlineAt?: number,
+    ) => {
       const clipsForRewrite = (Array.isArray(parsed.clips) ? parsed.clips : []).map((clip, i) => ({
         index: clip.index ?? i + 1,
         role: clip.role,
@@ -1998,7 +2017,10 @@ Zasady spójności z zamrożonym snapshotem:
           ? { protectedConditionSummary: clip.protectedConditionSummary }
           : {}),
       }));
-      const targetPerScene = Math.max(4, Math.floor(40 / Math.max(1, clipsForRewrite.length)));
+      const targetPerScene = getSemanticRewriteMiddleSceneTarget(
+        clipsForRewrite.length,
+        totalWordTarget,
+      );
       const currentTotal = countVoiceoverWords(parsed);
       const currentChars = countVoiceoverChars(parsed);
       const compactRewritePrompt = `Skróć WYŁĄCZNIE teksty scen (voiceoverPl i onScreenText) tak, aby łączna suma słów w voiceoverPl WSZYSTKICH ${clipsForRewrite.length} scen zmieściła się w przedziale ${goalWords} słów (MAX ${maxChars} znaków łącznie).
@@ -2027,13 +2049,17 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
             model: 'gemini-3.1-flash-lite',
             contents: compactRewritePrompt,
             config: {
-              systemInstruction:
-                'Jesteś bezkompromisowym redaktorem krótkich filmów 9:16. Skracasz voiceoverPl do 38–45 słów łącznie (<=330 znaków) dla całego filmu, po 4–5 słów na scenę, zachowując chronione liczby, jednostki i warunki oferty oraz naturalne polskie zdania.',
+              systemInstruction: `Jesteś bezkompromisowym redaktorem krótkich filmów 9:16. Skracasz voiceoverPl do ${goalWords} słów łącznie (<=${maxChars} znaków), zachowując chronione liczby, jednostki i warunki oferty oraz naturalne polskie zdania.`,
               responseMimeType: 'application/json',
               responseSchema: compactClipsSchema,
             },
           }),
-        { model: 'gemini-3.1-flash-lite', timeoutMs: 18_000, maxTransientRetries: 0 },
+        {
+          model: 'gemini-3.1-flash-lite',
+          timeoutMs,
+          ...(deadlineAt ? { deadlineAt } : {}),
+          maxTransientRetries: 0,
+        },
       );
 
       if (compactResult.failoverNotice) {
@@ -2079,9 +2105,10 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       };
     };
 
-    await runSemanticRewritePass('semantic short-script rewrite', '38–45', 330);
+    await runSemanticRewritePass('semantic short-script rewrite', '38–45', 330, 41);
     let compactWordCount = countVoiceoverWords(parsed);
     let compactCharCount = countVoiceoverChars(parsed);
+    console.info(`[Script QA] Po semantic rewrite: ${compactWordCount} słów (${compactCharCount} znaków).`);
 
     if (
       Date.now() - generationStartedAt < 48_000 &&
@@ -2090,12 +2117,39 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       console.warn(
         `[Script QA] Po 1. przejściu scenariusz ma ${compactWordCount} słów (${compactCharCount} znaków) — uruchamiam szybką korektę docelową.`,
       );
-      await runSemanticRewritePass('semantic tight pass-2', '36–43', 310);
+      await runSemanticRewritePass('semantic tight pass-2', '36–43', 310, 39);
       compactWordCount = countVoiceoverWords(parsed);
       compactCharCount = countVoiceoverChars(parsed);
+      console.info(`[Script QA] Po tight pass: ${compactWordCount} słów (${compactCharCount} znaków).`);
+    }
+
+    if (
+      shouldRunSemanticFinalRepair(
+        compactWordCount,
+        semanticMaxAcceptableWords,
+        Date.now() - generationStartedAt,
+      )
+    ) {
+      console.warn(
+        `[Script QA] Po tight pass nadal ${compactWordCount} słów — uruchamiam ostatnią krótką korektę przed twardą blokadą.`,
+      );
+      await runSemanticRewritePass(
+        'semantic final pass-3',
+        '36–40',
+        300,
+        38,
+        8_000,
+        generationStartedAt + 55_000,
+      );
+      compactWordCount = countVoiceoverWords(parsed);
+      compactCharCount = countVoiceoverChars(parsed);
+      console.info(`[Script QA] Po final pass: ${compactWordCount} słów (${compactCharCount} znaków).`);
     }
 
     if (compactWordCount > semanticMaxAcceptableWords) {
+      console.error(
+        `[Script QA] QA_BLOCKED po semantic rewrite: ${compactWordCount} słów (${compactCharCount} znaków), limit ${semanticMaxAcceptableWords} słów.`,
+      );
       throw new Error(
         `QA_BLOCKED: Regeneracja scenariusza nadal ma ${compactWordCount} słów zamiast maksymalnie ${semanticMaxAcceptableWords}. Nie skrócono tekstu mechanicznie. Spróbuj ponownie.`,
       );
