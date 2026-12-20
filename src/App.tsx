@@ -252,6 +252,7 @@ function StudioApp() {
     null,
   );
 
+  const [liveAvailable, setLiveAvailable] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
   const [manusOpen, setManusOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'news' | 'studio' | 'preview'>('studio');
@@ -500,6 +501,21 @@ function StudioApp() {
 
   useEffect(() => {
     void loadOffers();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/live/status')
+      .then((res) => (res.ok ? res.json() : { enabled: false }))
+      .then((data: { enabled?: unknown }) => {
+        if (active) setLiveAvailable(data.enabled === true);
+      })
+      .catch(() => {
+        if (active) setLiveAvailable(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -2276,14 +2292,16 @@ function StudioApp() {
             >
               Podgląd 9:16
             </a>
-            <button
-              type="button"
-              onClick={() => setLiveOpen(true)}
-              className="inline-flex items-center gap-1.5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
-            >
-              <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              Asystent Live
-            </button>
+            {liveAvailable && (
+              <button
+                type="button"
+                onClick={() => setLiveOpen(true)}
+                className="inline-flex items-center gap-1.5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 py-1"
+              >
+                <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Asystent Live
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setManusOpen(true)}
@@ -2556,14 +2574,16 @@ function StudioApp() {
                     </p>
                   );
                 })()}
-                <button
-                  type="button"
-                  onClick={() => setLiveOpen(true)}
-                  className="w-full py-2 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800/80 rounded-lg transition-colors"
-                >
-                  <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  Otwórz Asystenta Głosowego Live
-                </button>
+                {liveAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => setLiveOpen(true)}
+                    className="w-full py-2 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800/80 rounded-lg transition-colors"
+                  >
+                    <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    Otwórz Asystenta Głosowego Live
+                  </button>
+                )}
               </div>
 
               <div className="pt-3.5 space-y-2.5">
@@ -2657,14 +2677,16 @@ function StudioApp() {
         />
       </Suspense>
 
-      <Suspense fallback={null}>
-        <LiveVoiceDrawer
-          open={liveOpen}
-          onClose={() => setLiveOpen(false)}
-          activeNews={activeNews}
-          script={script}
-        />
-      </Suspense>
+      {liveAvailable && liveOpen && (
+        <Suspense fallback={null}>
+          <LiveVoiceDrawer
+            open={liveOpen}
+            onClose={() => setLiveOpen(false)}
+            activeNews={activeNews}
+            script={script}
+          />
+        </Suspense>
+      )}
 
       <Suspense fallback={null}>
         <ManusAssistantDrawer open={manusOpen} onClose={() => setManusOpen(false)} />

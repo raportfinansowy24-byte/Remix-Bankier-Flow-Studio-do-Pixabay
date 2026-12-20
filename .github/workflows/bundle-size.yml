@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -61,6 +61,21 @@ jobs:
       - name: TTS protection and zero-waste audio rescue regression tests
         run: bun run test:tts-protection
 
+      - name: Offer catalog matching regression tests
+        run: bun run test:offer-catalog
+
+      - name: Editorial calculator and freshness guard regression tests
+        run: bun run test:editorial-freshness
+
+      - name: Claim validation regression tests
+        run: bun run test:claim-validation
+
+      - name: Etap 3.3 editorial commercial backend regression tests
+        run: bun run test:editorial-etap3
+
+      - name: Etap 3.3 security fail-closed live and TTS cache gate tests
+        run: bun run test:etap3-security
+
       - name: Production build
         run: bun run build
 
@@ -69,7 +84,7 @@ jobs:
 
       - name: Upload production build
         if: always() && hashFiles('dist/**') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: production-dist-${{ github.run_id }}
           path: dist

@@ -110,6 +110,16 @@ export default defineConfig(() => {
                 test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
                 priority: 20,
               },
+              {
+                name: 'vendor-d3',
+                test: /node_modules[\\/](?:d3-[^\\/]+|victory-vendor)[\\/]/,
+                priority: 15,
+              },
+              {
+                name: 'vendor-recharts',
+                test: /node_modules[\\/]recharts[\\/]/,
+                priority: 12,
+              },
             ],
           },
         },
