@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createDeterministicCalculation } from '../server/financialCalculator.ts';
+import { evaluateGeneratorPreRenderQa } from '../server/generatorQa.ts';
 import {
   type GeneratedScript,
   type NewsFactItem,
@@ -698,6 +699,48 @@ function main() {
     v2ClaimIssues.filter((i) => i.code === 'UNVERIFIED_NUMBER_IN_NARRATION').length,
     0,
     `Unexpected UNVERIFIED_NUMBER_IN_NARRATION: ${JSON.stringify(v2ClaimIssues)}`,
+  );
+
+  // Regression: the generation gate must pass its news facts and source metadata
+  // into Pre-Render QA; otherwise valid claims from these exact same scenes fail.
+  const generatorPreRenderReport = evaluateGeneratorPreRenderQa({
+    clips: v2PreRenderClips,
+    ctaMode: 'neutral_cta',
+    editorialContext: {
+      schemaVersion: 'v2_editorial_commercial',
+      newsFacts: v2Facts,
+      structuredOffer: null,
+      calculation: null,
+      matchedOffer: null,
+      offerDecisionSnapshot: editorialOnly.offerDecisionSnapshot!,
+      socialMeta: editorialOnly.socialMeta,
+      scriptTitle: 'Limit i progi wieku',
+      sourceLabel: 'Bankier.pl',
+      requireAffiliateDisclosure: false,
+    },
+  });
+  const generatorClaimIssues = generatorPreRenderReport.claimValidation?.issues ?? [];
+  assert.equal(
+    generatorClaimIssues.filter((i) => i.code === 'UNATTRIBUTED_NEWS_FACT').length,
+    0,
+    `Generator QA lost source attribution: ${JSON.stringify(generatorClaimIssues)}`,
+  );
+  assert.equal(
+    generatorClaimIssues.filter((i) => i.code === 'UNVERIFIED_NUMBER_IN_NARRATION').length,
+    0,
+    `Generator QA lost verified numbers: ${JSON.stringify(generatorClaimIssues)}`,
+  );
+
+  const generatorQaWithoutEvidence = evaluateGeneratorPreRenderQa({
+    clips: v2PreRenderClips,
+    ctaMode: 'neutral_cta',
+    editorialContext: null,
+  });
+  assert.ok(
+    generatorQaWithoutEvidence.claimValidation?.issues.some(
+      (i) => i.code === 'UNATTRIBUTED_NEWS_FACT',
+    ),
+    'Missing editorial evidence must still block source attribution rather than silently pass',
   );
 
   // Regression 4: >52-word error deduplicates identically between evaluateRetentionQa and evaluatePreRenderQa

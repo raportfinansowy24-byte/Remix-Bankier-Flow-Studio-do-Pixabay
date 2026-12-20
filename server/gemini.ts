@@ -27,7 +27,6 @@ import {
 } from '../src/utils/claimValidator.ts';
 import {
   evaluateCtaQuality,
-  evaluatePreRenderQa,
   evaluateRetentionQa,
   normalizeCanonicalHookFormula,
   normalizeCanonicalVideoFormat,
@@ -37,6 +36,7 @@ import {
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
+import { evaluateGeneratorPreRenderQa } from './generatorQa.ts';
 import {
   buildStructuredNewsFacts,
   extractNumericTokensFromText,
@@ -2562,12 +2562,27 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       requireStrategyTags: true,
       ctaMode: snapshot.ctaMode,
     });
-    const pQa = evaluatePreRenderQa({
+    const pQa = evaluateGeneratorPreRenderQa({
       clips: clipsToCheck,
       hookFormula: canonicalHookFormula,
       videoFormat: canonicalVideoFormat,
       triggersUsed: normalizedTriggers,
       ctaMode: snapshot.ctaMode,
+      editorialContext: v2Enabled
+        ? {
+            schemaVersion: 'v2_editorial_commercial',
+            newsFacts,
+            structuredOffer: activeStructuredOffer,
+            offerRelevance,
+            calculation,
+            matchedOffer,
+            offerDecisionSnapshot: snapshot,
+            socialMeta: normalizedSocialMeta,
+            scriptTitle: parsed.scriptTitle || req.articleTitle,
+            sourceLabel: defaultSourceLabel,
+            requireAffiliateDisclosure: snapshot.ctaMode === 'product_card',
+          }
+        : null,
     });
     let claimValidation: ClaimValidationReport | undefined;
     const claimCriticalErrors: string[] = [];
@@ -2730,7 +2745,11 @@ ${JSON.stringify(
             responseSchema: repairSchema,
           },
         }),
-      { model: 'gemini-3.1-flash-lite', timeoutMs: 14_000, maxTransientRetries: 1 },
+      {
+        model: 'gemini-3.1-flash-lite',
+        timeoutMs: passLabel.endsWith('-2') ? 8_000 : 14_000,
+        maxTransientRetries: passLabel.endsWith('-2') ? 0 : 1,
+      },
     );
 
     if (repairResult.failoverNotice) {
@@ -2804,6 +2823,28 @@ ${JSON.stringify(
     }
   }
 
+  const currentVoiceoverChars = finalClips
+    .map((c) => String(c.voiceoverPl || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' ').length;
+  const stillOverHardVoiceoverLimit =
+    retentionQa.totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS ||
+    currentVoiceoverChars > RETENTION_QA_HARD_MAX_CHARS;
+  if (
+    !fullQa.passed &&
+    stillOverHardVoiceoverLimit &&
+    Date.now() - generationStartedAt < 47_000
+  ) {
+    try {
+      await runRetentionQaRepairPass('retention-qa-repair-2');
+    } catch (repairErr) {
+      console.warn(
+        '[Retention QA] Krótka korekta długości AI #2 nie powiodła się:',
+        repairErr instanceof Error ? repairErr.message : String(repairErr),
+      );
+    }
+  }
+
   // Decision F.3 / word-budget rule: if conditions could not fit and only offer-condition blockers remain (and offer wasn't manually locked),
   // gracefully remove the concrete offer and fall back to category/calculator/neutral CTA instead of shipping a condition-free ad.
   if (
@@ -2868,8 +2909,8 @@ ${JSON.stringify(
     retentionQa = fullQa.retentionQa;
   }
 
-  // One bounded AI repair pass only. A second full generation materially
-  // increases quota pressure when the upstream model is already degraded.
+  // At most one full QA repair plus one short hard-length follow-up; never
+  // restart full script generation when the upstream model is degraded.
 
   if (!fullQa.passed) {
     const blockedSummary = {
