@@ -38,7 +38,7 @@ import {
   RETENTION_QA_TARGET_WORDS,
   sanitizeGeneratedScriptClips,
 } from '../src/utils/scriptQa.ts';
-import { buildStructuredNewsFacts } from './editorialFacts.ts';
+import { buildStructuredNewsFacts, selectNewsFactIdsForText } from './editorialFacts.ts';
 import { reproduceCalculation } from './financialCalculator.ts';
 import {
   AFFILIATE_CAPTION_DISCLOSURE_NOTICE,
@@ -2343,7 +2343,14 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         if (dataOrigin === 'news' || sceneRole === 'news_fact') {
           const validFactIdSet = new Set(newsFacts.map((f) => f.fact_id));
           const filteredIds = (factIds || []).filter((id) => validFactIdSet.has(id));
-          factIds = filteredIds.length > 0 ? filteredIds : defaultFactIdList;
+          factIds =
+            filteredIds.length > 0
+              ? filteredIds
+              : selectNewsFactIdsForText(
+                  `${c.voiceoverPl || ''} ${c.onScreenText || ''}`,
+                  newsFacts,
+                  defaultFactIdList,
+                );
         }
       }
 

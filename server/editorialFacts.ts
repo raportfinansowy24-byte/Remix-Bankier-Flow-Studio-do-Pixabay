@@ -149,13 +149,26 @@ export function buildStructuredNewsFacts(
     pushClaim(fact);
   }
 
-  if (candidates.length === 0 && input.summary) {
+  if (input.summary) {
     const sentences = String(input.summary)
       .split(/(?<=[.!?])\s+/)
       .map((s) => s.trim())
       .filter((s) => s.length >= 12);
-    for (const sentence of sentences.slice(0, 4)) {
-      pushClaim(sentence);
+    const articleFactNumbers = new Set(
+      candidates.flatMap((claim) => extractNumericTokensFromText(claim).map((token) => `${token.value}|${token.unit}`)),
+    );
+    for (const sentence of sentences) {
+      const sentenceTokens = extractNumericTokensFromText(sentence);
+      const addsUncoveredNumber = sentenceTokens.some(
+        (token) => !articleFactNumbers.has(`${token.value}|${token.unit}`),
+      );
+      if (addsUncoveredNumber) {
+        pushClaim(sentence);
+        for (const token of sentenceTokens) {
+          articleFactNumbers.add(`${token.value}|${token.unit}`);
+        }
+      }
+      if (candidates.length >= Math.max(4, (input.articleFacts || []).length + 4)) break;
     }
   }
 
@@ -173,6 +186,30 @@ export function buildStructuredNewsFacts(
     retrieved_at: retrievedAt,
     verification_status: verificationStatus,
   }));
+}
+
+/**
+ * Links a scene to source facts that contain the same numeric values.
+ * When the scene contains no match, retain only valid caller-provided fallback IDs.
+ */
+export function selectNewsFactIdsForText(
+  text: string,
+  facts: NewsFactItem[],
+  fallbackFactIds: string[] = [],
+): string[] {
+  const values = extractNumericTokensFromText(text).map((token) => token.value);
+  const validFacts = facts.filter((fact) => Boolean(String(fact.fact_id || '').trim()));
+  const matchingIds = validFacts
+    .filter((fact) =>
+      values.some((value) =>
+        (fact.numeric_tokens || []).some((token) => Math.abs(token.value - value) <= 0.021),
+      ),
+    )
+    .map((fact) => fact.fact_id);
+  if (matchingIds.length > 0) return Array.from(new Set(matchingIds));
+
+  const validIds = new Set(validFacts.map((fact) => fact.fact_id));
+  return Array.from(new Set(fallbackFactIds.filter((id) => validIds.has(id))));
 }
 
 export function buildStructuredNewsFactsFromNewsItem(
