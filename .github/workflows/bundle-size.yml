@@ -76,6 +76,9 @@ jobs:
       - name: Etap 3.3 security fail-closed live and TTS cache gate tests
         run: bun run test:etap3-security
 
+      - name: Operator auth and secure assembly export tests
+        run: bun run test:operator-auth
+
       - name: Production build
         run: bun run build
 

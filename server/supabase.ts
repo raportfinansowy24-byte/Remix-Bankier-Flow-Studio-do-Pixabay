@@ -294,4 +294,43 @@ export async function fetchTrustedPipelineRunForLive(runId: string): Promise<
   }
 }
 
+export async function fetchShortJobSocialMetaFromSupabase(jobId: string): Promise<
+  | { ok: true; found: boolean; socialMeta: unknown }
+  | { ok: false; code: 'SUPABASE_UNCONFIGURED' | 'SUPABASE_ERROR' }
+> {
+  if (!hasTrustedServerSupabaseConfig) {
+    return { ok: false, code: 'SUPABASE_UNCONFIGURED' };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return { ok: false, code: 'SUPABASE_UNCONFIGURED' };
+  }
+  try {
+    const { data, error } = await db
+      .from('short_jobs')
+      .select('id, short_metadata')
+      .eq('id', jobId)
+      .maybeSingle();
+    if (error) {
+      return { ok: false, code: 'SUPABASE_ERROR' };
+    }
+    if (!data) {
+      return { ok: true, found: false, socialMeta: null };
+    }
+    const sm =
+      data.short_metadata && typeof data.short_metadata === 'object' && !Array.isArray(data.short_metadata)
+        ? (data.short_metadata as Record<string, unknown>)
+        : null;
+    const pubCtx =
+      sm?.publisherContext && typeof sm.publisherContext === 'object' && !Array.isArray(sm.publisherContext)
+        ? (sm.publisherContext as Record<string, unknown>)
+        : null;
+    const socialMeta =
+      pubCtx && pubCtx.socialMeta !== undefined ? pubCtx.socialMeta : sm?.socialMeta ?? null;
+    return { ok: true, found: true, socialMeta };
+  } catch {
+    return { ok: false, code: 'SUPABASE_ERROR' };
+  }
+}
+
 

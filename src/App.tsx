@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
-import { Bot, Clapperboard, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Bot, Clapperboard, LogOut, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
 import {
   type AffiliateOffer,
   type AssembledVideoResult,
@@ -28,6 +28,7 @@ import {
 import { NewsSidebar } from './components/NewsSidebar.tsx';
 import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
+import { OperatorLoginScreen } from './components/OperatorLoginScreen.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
 import { importWithRetry, lazyWithRetry } from './utils/lazyWithRetry.ts';
@@ -177,18 +178,199 @@ function QuotaWidgetShell() {
 }
 
 export default function App() {
+  const { theme, toggleTheme } = useSyncedTheme();
   const isQuotaWidgetMode =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('widget') === 'quota';
+
+  const [authState, setAuthState] = useState<{
+    status: 'checking' | 'unauthenticated' | 'authenticated';
+    configured: boolean;
+    username: string | null;
+    serverError: string | null;
+    sessionExpired: boolean;
+  }>({
+    status: 'checking',
+    configured: true,
+    username: null,
+    serverError: null,
+    sessionExpired: false,
+  });
+
+  const handleSessionExpired = useCallback(() => {
+    setAuthState((prev) =>
+      prev.status === 'authenticated'
+        ? {
+            status: 'unauthenticated',
+            configured: true,
+            username: null,
+            serverError: null,
+            sessionExpired: true,
+          }
+        : prev,
+    );
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkSession = async () => {
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          configured?: boolean;
+          authenticated?: boolean;
+          username?: string;
+          error?: string;
+        };
+        if (cancelled) return;
+        if (res.status === 503 || data.configured === false) {
+          setAuthState({
+            status: 'unauthenticated',
+            configured: false,
+            username: null,
+            serverError: data.error || null,
+            sessionExpired: false,
+          });
+          return;
+        }
+        if (res.ok && data.authenticated) {
+          setAuthState({
+            status: 'authenticated',
+            configured: true,
+            username: data.username || 'operator',
+            serverError: null,
+            sessionExpired: false,
+          });
+          return;
+        }
+        setAuthState({
+          status: 'unauthenticated',
+          configured: true,
+          username: null,
+          serverError: null,
+          sessionExpired: false,
+        });
+      } catch {
+        if (cancelled) return;
+        setAuthState({
+          status: 'unauthenticated',
+          configured: false,
+          username: null,
+          serverError: 'Nie udało się sprawdzić statusu sesji logowania.',
+          sessionExpired: false,
+        });
+      }
+    };
+    void checkSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authState.status !== 'authenticated') return;
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const response = await originalFetch(input, init);
+      if (response.status === 401) {
+        try {
+          const rawUrl =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+              ? input.toString()
+              : input.url;
+          const resolved = new URL(rawUrl, window.location.origin);
+          if (
+            resolved.origin === window.location.origin &&
+            resolved.pathname.startsWith('/api/') &&
+            !resolved.pathname.startsWith('/api/auth/')
+          ) {
+            handleSessionExpired();
+          }
+        } catch {
+          // Ignore malformed URLs
+        }
+      }
+      return response;
+    };
+    return () => {
+      window.fetch = originalFetch;
+    };
+  }, [authState.status, handleSessionExpired]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+    } catch {
+      // Proceed to clear local UI state even if network request fails
+    }
+    setAuthState({
+      status: 'unauthenticated',
+      configured: true,
+      username: null,
+      serverError: null,
+      sessionExpired: false,
+    });
+  }, []);
+
+  if (authState.status === 'checking') {
+    return (
+      <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#0B101B] text-slate-600 dark:text-slate-300 flex items-center justify-center px-4">
+        <div className="text-sm font-medium">Sprawdzanie sesji operatora...</div>
+      </div>
+    );
+  }
+
+  if (authState.status !== 'authenticated') {
+    return (
+      <OperatorLoginScreen
+        configured={authState.configured}
+        serverError={authState.serverError}
+        sessionExpired={authState.sessionExpired}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onAuthenticated={(username) =>
+          setAuthState({
+            status: 'authenticated',
+            configured: true,
+            username,
+            serverError: null,
+            sessionExpired: false,
+          })
+        }
+      />
+    );
+  }
 
   if (isQuotaWidgetMode) {
     return <QuotaWidgetShell />;
   }
 
-  return <StudioApp />;
+  return (
+    <StudioApp
+      operatorUsername={authState.username || 'operator'}
+      onLogout={() => {
+        void handleLogout();
+      }}
+    />
+  );
 }
 
-function StudioApp() {
+function StudioApp({
+  operatorUsername,
+  onLogout,
+}: {
+  operatorUsername: string;
+  onLogout: () => void;
+}) {
   const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState(true);
   const [newsError, setNewsError] = useState<string | null>(null);
@@ -2343,6 +2525,16 @@ function StudioApp() {
             >
               <Tag className="w-3.5 h-3.5 shrink-0" />
               Katalog Ofert
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              aria-label={`Wyloguj operatora (${operatorUsername})`}
+              title={`Wyloguj (${operatorUsername})`}
+              className="h-9 w-9 sm:w-auto sm:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-700/80 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 dark:hover:border-rose-900/70 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Wyloguj</span>
             </button>
           </div>
         </div>

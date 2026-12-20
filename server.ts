@@ -75,6 +75,7 @@ import {
   readRenderJobStatus,
   renderFinalShortVideo,
   resolveExistingJobDir,
+  resolveJobExportFilePath,
   resolveJobFilePath,
   savePublisherMeta,
   writeRenderJobStatus,
@@ -88,6 +89,7 @@ import {
   sendManusMessage,
 } from './server/manus.ts';
 import {
+  fetchShortJobSocialMetaFromSupabase,
   fetchTrustedPipelineRunForLive,
   getSupabaseStatus,
   listCompletedShortsFromSupabase,
@@ -103,6 +105,16 @@ import {
   loadAndVerifyTrustedLiveContext,
   type TrustedLiveContext,
 } from './server/liveSecurity.ts';
+import {
+  createApiAuthGate,
+  createAssemblyFileHandler,
+  createAssemblyJobHandler,
+  createAssemblySocialMetaHandler,
+  createOperatorAuthRouter,
+  requireAssemblyExportKey,
+  requireAssemblyExportOrOperator,
+  validateStrictJobId,
+} from './server/operatorAuth.ts';
 import type {
   CanonicalHookFormula,
   CanonicalVideoFormat,
@@ -160,13 +172,21 @@ const PORT = resolveServerPort();
 
 async function bootstrap() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
 
   startPeriodicOfferSync();
 
+  app.get('/health', (_req, res) => {
+    res.json({ ok: true, service: 'bankier-flow-studio' });
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'bankier-flow-studio' });
   });
+
+  app.use('/api/auth', createOperatorAuthRouter());
+  app.use('/api', createApiAuthGate());
 
   app.get('/api/supabase/status', async (_req, res) => {
     res.json(await getSupabaseStatus());
@@ -1065,10 +1085,12 @@ async function bootstrap() {
         };
       };
 
-      if (!body.jobId) {
-        res.status(400).json({ error: 'Brak identyfikatora sesji montażu (jobId).' });
+      const validJobId = validateStrictJobId(body.jobId);
+      if (!validJobId) {
+        res.status(400).json({ error: 'Brak lub nieprawidłowy identyfikator sesji montażu (jobId).' });
         return;
       }
+      body.jobId = validJobId;
 
       const clips = Array.isArray(body.clips) ? body.clips : [];
       if (clips.length === 0) {
@@ -1237,32 +1259,33 @@ async function bootstrap() {
     }
   });
 
-  app.get('/api/assembly/job/:jobId', async (req, res) => {
-    try {
-      const status = await inspectAssemblyJob(req.params.jobId);
-      res.json(status);
-    } catch (err) {
-      res.status(500).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Nie udało się sprawdzić statusu plików montażu.',
-      });
-    }
-  });
+  app.get(
+    '/api/assembly/job/:jobId/social-meta',
+    requireAssemblyExportKey(),
+    createAssemblySocialMetaHandler({
+      readDiskSocialMeta: (jobId) => {
+        const exists = Boolean(resolveExistingJobDir(jobId));
+        if (!exists) {
+          return { exists: false, rawSocialMeta: null };
+        }
+        const meta = readPublisherMeta(jobId);
+        return { exists: true, rawSocialMeta: meta?.socialMeta ?? null };
+      },
+      readSupabaseSocialMeta: fetchShortJobSocialMetaFromSupabase,
+    }),
+  );
 
-  app.get('/api/assembly/files/:jobId/:filename', (req, res) => {
-    const filePath = resolveJobFilePath(req.params.jobId, req.params.filename);
-    if (!filePath) {
-      res.status(404).json({ error: 'Plik sesji montażu nie został znaleziony lub wygasł.' });
-      return;
-    }
-    if (req.query.download === '1') {
-      res.download(filePath, path.basename(filePath));
-      return;
-    }
-    res.sendFile(filePath);
-  });
+  app.get(
+    '/api/assembly/job/:jobId',
+    requireAssemblyExportOrOperator(),
+    createAssemblyJobHandler({ inspectAssemblyJob }),
+  );
+
+  app.get(
+    '/api/assembly/files/:jobId/:filename',
+    requireAssemblyExportOrOperator(),
+    createAssemblyFileHandler({ resolveJobExportFilePath }),
+  );
 
   app.post('/api/assembly/job/:jobId/drive-link', async (req, res) => {
     const jobId = String(req.params.jobId || '').trim();
@@ -1861,14 +1884,16 @@ async function bootstrap() {
             : typeof errObj?.statusCode === 'number'
             ? errObj.statusCode
             : 500;
+        const rawMessage = err instanceof Error ? err.message : '';
+        const leaksPath = /(?:^|[\s:'"])(?:\/[a-zA-Z0-9._-]+){2,}|[A-Za-z]:\\/.test(rawMessage);
         const message =
           errObj?.type === 'entity.too.large'
             ? 'Przesłane dane przekraczają dopuszczalny rozmiar żądania (5 MB).'
             : errObj?.type === 'entity.parse.failed'
             ? 'Przesłano nieprawidłowy format JSON w żądaniu API.'
-            : err instanceof Error && err.message
-            ? err.message
-            : 'Wewnętrzny błąd serwera API.';
+            : status >= 500 || leaksPath
+            ? 'Wewnętrzny błąd serwera API.'
+            : rawMessage || 'Nie udało się obsłużyć żądania API.';
         res.status(status).json({ error: message });
         return;
       }

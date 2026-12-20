@@ -152,14 +152,78 @@ export function getJobDir(jobId: string): string {
   return dir;
 }
 
+const EXPORT_ARTIFACT_EXTENSIONS = new Set([
+  '.mp4',
+  '.wav',
+  '.mp3',
+  '.m4a',
+  '.ass',
+  '.srt',
+  '.vtt',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.zip',
+]);
+
 export function resolveJobFilePath(jobId: string, filename: string): string | null {
   if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) return null;
-  const safeFile = sanitizeSafeFilename(filename);
-  const full = path.resolve(ASSEMBLY_DATA_DIR, jobId, safeFile);
-  const expectedPrefix = path.resolve(ASSEMBLY_DATA_DIR, jobId) + path.sep;
-  if (!full.startsWith(expectedPrefix)) return null;
-  if (!fs.existsSync(full)) return null;
-  return full;
+  if (typeof filename !== 'string' || !filename) return null;
+  if (
+    filename.includes('/') ||
+    filename.includes('\\') ||
+    filename.includes('..') ||
+    filename.includes('\0') ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}$/.test(filename)
+  ) {
+    return null;
+  }
+
+  const rootResolved = path.resolve(ASSEMBLY_DATA_DIR);
+  const jobDirCandidate = path.resolve(rootResolved, jobId);
+  if (!jobDirCandidate.startsWith(rootResolved + path.sep)) return null;
+  if (!fs.existsSync(jobDirCandidate)) return null;
+
+  let realRoot: string;
+  let realJobDir: string;
+  try {
+    realRoot = fs.realpathSync(rootResolved);
+    const jobLstat = fs.lstatSync(jobDirCandidate);
+    if (jobLstat.isSymbolicLink() || !jobLstat.isDirectory()) return null;
+    realJobDir = fs.realpathSync(jobDirCandidate);
+    if (path.dirname(realJobDir) !== realRoot) return null;
+  } catch {
+    return null;
+  }
+
+  const fileCandidate = path.resolve(realJobDir, filename);
+  if (path.dirname(fileCandidate) !== realJobDir || !fileCandidate.startsWith(realJobDir + path.sep)) {
+    return null;
+  }
+  if (!fs.existsSync(fileCandidate)) return null;
+
+  try {
+    const fileLstat = fs.lstatSync(fileCandidate);
+    if (fileLstat.isSymbolicLink() || !fileLstat.isFile()) return null;
+    const realFilePath = fs.realpathSync(fileCandidate);
+    if (
+      path.dirname(realFilePath) !== realJobDir ||
+      !realFilePath.startsWith(realJobDir + path.sep)
+    ) {
+      return null;
+    }
+    return realFilePath;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveJobExportFilePath(jobId: string, filename: string): string | null {
+  if (typeof filename !== 'string') return null;
+  const ext = path.extname(filename).toLowerCase();
+  if (!EXPORT_ARTIFACT_EXTENSIONS.has(ext)) return null;
+  return resolveJobFilePath(jobId, filename);
 }
 
 export function cleanupExpiredAssemblyJobs(): void {

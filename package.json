@@ -22,7 +22,8 @@
     "test:editorial-freshness": "tsx scripts/test-editorial-calculator-freshness.ts",
     "test:claim-validation": "tsx scripts/test-claim-validation.ts",
     "test:editorial-etap3": "tsx scripts/test-editorial-etap3-backend.ts",
-    "test:etap3-security": "tsx scripts/test-etap3-security-and-cache.ts"
+    "test:etap3-security": "tsx scripts/test-etap3-security-and-cache.ts",
+    "test:operator-auth": "tsx scripts/test-operator-auth.ts"
   },
   "dependencies": {
     "@google/genai": "^3.4.0",
