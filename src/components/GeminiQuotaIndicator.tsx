@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiFetch } from '../utils/apiFetch.ts';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -98,7 +99,7 @@ export function GeminiQuotaIndicator({
   const fetchQuotaStatus = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/quota-status', { cache: 'no-store' });
+      const res = await apiFetch('/api/quota-status', { cache: 'no-store' });
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (!res.ok || !contentType.includes('application/json')) return;
       const data = (await res.json()) as GeminiQuotaStatusResponse;

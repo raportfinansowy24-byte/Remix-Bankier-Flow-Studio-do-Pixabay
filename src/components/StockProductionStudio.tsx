@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../utils/apiFetch.ts';
 import {
   AlertTriangle,
   Archive,
@@ -105,7 +106,7 @@ export function StockProductionStudio({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/publisher/status', { cache: 'no-store' })
+    apiFetch('/api/publisher/status', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;

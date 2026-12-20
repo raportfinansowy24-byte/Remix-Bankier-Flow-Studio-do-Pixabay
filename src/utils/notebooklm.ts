@@ -1,4 +1,5 @@
 import { type GeneratedScript, type SavedScriptEntry, type VisualAsset } from '../types.ts';
+import { apiFetch } from './apiFetch.ts';
 
 export interface NotebookLmExportResult {
   notebookId: string;
@@ -211,7 +212,7 @@ export async function exportScriptToNotebookLm(params: {
     createdAt: entry.createdAt,
   });
 
-  const res = await fetch('/api/notebooklm/export', {
+  const res = await apiFetch('/api/notebooklm/export', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {

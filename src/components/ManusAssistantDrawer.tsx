@@ -1,5 +1,6 @@
 import { Bot, Loader2, Send, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { apiFetch } from '../utils/apiFetch.ts';
 
 type ChatMessage = { id: string; role: 'user' | 'assistant' | 'error'; content: string };
 
@@ -30,7 +31,7 @@ export function ManusAssistantDrawer({ open, onClose }: Props) {
   }, [messages, busy]);
 
   const refreshTask = async (id: string) => {
-    const data = await readJson(await fetch(`/api/manus/task/${encodeURIComponent(id)}`));
+    const data = await readJson(await apiFetch(`/api/manus/task/${encodeURIComponent(id)}`));
     if (Array.isArray(data.messages)) setMessages(data.messages as ChatMessage[]);
     if (typeof data.taskUrl === 'string') setTaskUrl(data.taskUrl);
     const status = String(data.status || 'running');
@@ -62,7 +63,7 @@ export function ManusAssistantDrawer({ open, onClose }: Props) {
     setBusy(true);
     try {
       if (!taskId) {
-        const data = await readJson(await fetch('/api/manus/task', {
+        const data = await readJson(await apiFetch('/api/manus/task', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt: content }),
@@ -75,7 +76,7 @@ export function ManusAssistantDrawer({ open, onClose }: Props) {
         startPolling(id);
       } else {
         setMessages((current) => [...current, { id: `local-${Date.now()}`, role: 'user', content }]);
-        await readJson(await fetch(`/api/manus/task/${encodeURIComponent(taskId)}/message`, {
+        await readJson(await apiFetch(`/api/manus/task/${encodeURIComponent(taskId)}/message`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt: content }),

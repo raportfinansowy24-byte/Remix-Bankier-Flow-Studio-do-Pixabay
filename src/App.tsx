@@ -30,6 +30,7 @@ import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { OperatorLoginScreen } from './components/OperatorLoginScreen.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { apiFetch, onOperatorSessionExpired } from './utils/apiFetch.ts';
 import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
 import { importWithRetry, lazyWithRetry } from './utils/lazyWithRetry.ts';
 import {
@@ -108,7 +109,7 @@ async function fetchWithTransientRetry(
   input: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> {
-  const res = await fetch(input, init);
+  const res = await apiFetch(input, init);
   const method = (init?.method || 'GET').toUpperCase();
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const shouldRetry =
@@ -120,7 +121,7 @@ async function fetchWithTransientRetry(
 
   if (!shouldRetry) return res;
   await new Promise((resolve) => setTimeout(resolve, 700));
-  return fetch(input, init);
+  return apiFetch(input, init);
 }
 
 function loadInitialTheme(): 'light' | 'dark' {
@@ -273,34 +274,7 @@ export default function App() {
 
   useEffect(() => {
     if (authState.status !== 'authenticated') return;
-    const originalFetch = window.fetch.bind(window);
-    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const response = await originalFetch(input, init);
-      if (response.status === 401) {
-        try {
-          const rawUrl =
-            typeof input === 'string'
-              ? input
-              : input instanceof URL
-              ? input.toString()
-              : input.url;
-          const resolved = new URL(rawUrl, window.location.origin);
-          if (
-            resolved.origin === window.location.origin &&
-            resolved.pathname.startsWith('/api/') &&
-            !resolved.pathname.startsWith('/api/auth/')
-          ) {
-            handleSessionExpired();
-          }
-        } catch {
-          // Ignore malformed URLs
-        }
-      }
-      return response;
-    };
-    return () => {
-      window.fetch = originalFetch;
-    };
+    return onOperatorSessionExpired(handleSessionExpired);
   }, [authState.status, handleSessionExpired]);
 
   const handleLogout = useCallback(async () => {
@@ -687,7 +661,7 @@ function StudioApp({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/live/status')
+    apiFetch('/api/live/status')
       .then((res) => (res.ok ? res.json() : { enabled: false }))
       .then((data: { enabled?: unknown }) => {
         if (active) setLiveAvailable(data.enabled === true);
@@ -706,7 +680,7 @@ function StudioApp({
       return;
     }
     const controller = new AbortController();
-    fetch('/api/offers/match-preview', {
+    apiFetch('/api/offers/match-preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -733,7 +707,7 @@ function StudioApp({
     setNewsError(null);
     setNewsErrorContext(null);
     try {
-      const res = await fetch('/api/news/search', {
+      const res = await apiFetch('/api/news/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query }),
@@ -774,7 +748,7 @@ function StudioApp({
 
     setEnrichingNewsId(item.id);
     try {
-      const res = await fetch('/api/news/enrich', {
+      const res = await apiFetch('/api/news/enrich', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ item }),
@@ -829,7 +803,7 @@ function StudioApp({
     setSyncingOffers(true);
     setOfferSyncError(null);
     try {
-      const res = await fetch('/api/offers/sync', {
+      const res = await apiFetch('/api/offers/sync', {
         method: 'POST',
         cache: 'no-store',
       });
@@ -848,7 +822,7 @@ function StudioApp({
   };
 
   const handleToggleOffer = async (id: string) => {
-    const res = await fetch(`/api/offers/${encodeURIComponent(id)}/toggle`, {
+    const res = await apiFetch(`/api/offers/${encodeURIComponent(id)}/toggle`, {
       method: 'PATCH',
     });
     if (res.ok) {
@@ -872,7 +846,7 @@ function StudioApp({
     targetUrl: string;
     keyBenefit: string;
   }) => {
-    const res = await fetch('/api/offers/custom', {
+    const res = await apiFetch('/api/offers/custom', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -883,7 +857,7 @@ function StudioApp({
   };
 
   const handleDeleteCustomOffer = async (id: string) => {
-    const res = await fetch(`/api/offers/custom/${encodeURIComponent(id)}`, {
+    const res = await apiFetch(`/api/offers/custom/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
     if (res.ok) {
@@ -904,7 +878,7 @@ function StudioApp({
     },
   ) => {
     try {
-      const res = await fetch(`/api/offers/${encodeURIComponent(offerId)}/track`, {
+      const res = await apiFetch(`/api/offers/${encodeURIComponent(offerId)}/track`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1129,7 +1103,7 @@ function StudioApp({
           targetScript.offerDecisionSnapshot?.ctaMode ??
           targetScript.matchedOffer?.ctaMode ??
           targetScript.conversionContext?.ctaMode;
-        const res = await fetch('/api/tts/generate', {
+        const res = await apiFetch('/api/tts/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1218,7 +1192,7 @@ function StudioApp({
 
     const task = (async (): Promise<MatchedStockVideoClip[] | null> => {
       try {
-        const res = await fetch('/api/stock/auto-match-and-download', {
+        const res = await apiFetch('/api/stock/auto-match-and-download', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1309,7 +1283,7 @@ function StudioApp({
     driveResult: DriveMp4UploadResult,
   ): Promise<void> => {
     try {
-      await fetch(`/api/assembly/job/${encodeURIComponent(jobId)}/drive-link`, {
+      await apiFetch(`/api/assembly/job/${encodeURIComponent(jobId)}/drive-link`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1482,7 +1456,7 @@ function StudioApp({
         targetScript.automationPack?.endScreenAndCards?.pinnedComment ||
         targetScript.matchedOffer?.pinnedCommentText;
 
-      const res = await fetch('/api/assembly/render', {
+      const res = await apiFetch('/api/assembly/render', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1698,7 +1672,7 @@ function StudioApp({
     };
 
     try {
-      const res = await fetch('/api/generate-script', {
+      const res = await apiFetch('/api/generate-script', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2184,7 +2158,7 @@ function StudioApp({
     const entryId = activeEntry.id;
     setUpdatingSnapshot(true);
     try {
-      const res = await fetch('/api/offers/snapshot-resolve', {
+      const res = await apiFetch('/api/offers/snapshot-resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
