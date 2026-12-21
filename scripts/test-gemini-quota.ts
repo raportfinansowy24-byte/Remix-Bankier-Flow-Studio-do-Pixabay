@@ -7,6 +7,7 @@ import {
   iterateUntriedGeminiSlots,
   getGeminiQuotaStatus,
   getOrderedKeyPool,
+  getReadyGeminiKeyPool,
   isQuotaOrAuthError,
   markKeyCooldown,
   runWithGeminiFailover,
@@ -165,6 +166,17 @@ try {
   );
 
   clearKeyCooldown(0, 'search', 'gemini-4-hydrogen');
+
+  // Live must not retry projects that are still cooling from a previous
+  // session. It may use only another project whose model/scope is ready.
+  markKeyCooldown(0, false, '429 RESOURCE_EXHAUSTED quota exceeded', 'standard', 'gemini-3.8-live');
+  const readyLiveSlots = getReadyGeminiKeyPool(undefined, 'standard', 'gemini-3.8-live');
+  assert.deepEqual(
+    readyLiveSlots.map((slot) => slot.index).sort(),
+    [2, 3, 4],
+    'Live ready-only selection must exclude all keys from a cooling project',
+  );
+  clearKeyCooldown(0, 'standard', 'gemini-3.8-live');
 
   // A 429 from one key must not cause another attempt with a second key from
   // the same project. Failover should move across the remaining project groups.
