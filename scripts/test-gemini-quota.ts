@@ -3,6 +3,7 @@ import {
   clearKeyCooldown,
   extractQuotaDiagnostics,
   getGeminiKeyPool,
+  getGeminiQuotaStatus,
   getOrderedKeyPool,
   isQuotaOrAuthError,
   markKeyCooldown,
@@ -180,6 +181,14 @@ try {
     authAttempts,
     ['GEMINI_API_KEY', 'GEMINI_API_KEY_2'],
     'a key-level auth failure must not block other keys in the same project',
+  );
+  const quotaStatus = getGeminiQuotaStatus();
+  const invalidKeyStatus = quotaStatus.keys.find((key) => key.envName === 'GEMINI_API_KEY');
+  const sameProjectHealthyKeyStatus = quotaStatus.keys.find((key) => key.envName === 'GEMINI_API_KEY_2');
+  assert.ok(invalidKeyStatus?.modelCooldowns?.some((cooldown) => cooldown.quotaKind === 'auth'));
+  assert.ok(
+    !sameProjectHealthyKeyStatus?.modelCooldowns?.some((cooldown) => cooldown.quotaKind === 'auth'),
+    'the healthy key in the same project must not display the first key auth failure',
   );
 } finally {
   for (const [name, value] of previous) {
