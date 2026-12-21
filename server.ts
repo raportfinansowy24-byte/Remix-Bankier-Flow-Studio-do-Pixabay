@@ -2119,6 +2119,9 @@ async function bootstrap() {
 
       for (const slot of ordered) {
         if (isClosed) return;
+        // The ordered list is a snapshot. Re-check the shared tried set so a
+        // 429 can skip later slots from the same project in this same loop.
+        if (triedSlotIndices.has(slot.index)) continue;
         const ai = createClientForSlot(slot);
 
         try {
