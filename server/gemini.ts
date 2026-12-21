@@ -466,8 +466,12 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   });
 
   const activeKeysCount = keys.filter((k) => k.status !== 'cooldown').length;
-  const usedInWindowTotal = keys.reduce((acc, k) => acc + k.usedInWindow, 0);
-  const quotaProjectGroupsCount = new Set(pool.map((slot) => slot.quotaGroupId)).size;
+  const quotaGroups = [...new Set(pool.map((slot) => slot.quotaGroupId))];
+  const usedInWindowTotal = quotaGroups.reduce(
+    (total, quotaGroupId) => total + pruneSlotHistory(quotaGroupId, now).length,
+    0,
+  );
+  const quotaProjectGroupsCount = quotaGroups.length;
   const unmappedKeysCount = pool.filter((slot) => !slot.quotaProjectConfigured).length;
   const capacityTotal = quotaProjectGroupsCount * MAX_RPM_PER_KEY;
 
@@ -640,8 +644,43 @@ function withCallTimeout<T>(promise: Promise<T>, timeoutMs: number, label: strin
   });
 }
 
+function getGeminiErrorDiagnosticText(
+  value: unknown,
+  depth = 0,
+  seen = new WeakSet<object>(),
+): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (!value || typeof value !== 'object' || depth > 4) return '';
+  if (seen.has(value as object)) return '[circular error detail]';
+  seen.add(value as object);
+
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 20)
+      .map((item) => getGeminiErrorDiagnosticText(item, depth + 1, seen))
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  const record = value as Record<string, unknown>;
+  const fields = [
+    'name', 'message', 'status', 'statusCode', 'code',
+    'details', 'errorDetails', 'error', 'cause',
+    'response', 'body', 'data', 'metadata',
+  ];
+  return fields
+    .filter((field) => field in record)
+    .map((field) => {
+      const fieldValue = getGeminiErrorDiagnosticText(record[field], depth + 1, seen);
+      return fieldValue ? `${field}: ${fieldValue}` : '';
+    })
+    .filter(Boolean)
+    .join(' | ');
+}
+
 export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boolean; isAuth: boolean; raw: string } {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = getGeminiErrorDiagnosticText(err).replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
   const isQuota =
     raw.includes('429') ||
     raw.includes('RESOURCE_EXHAUSTED') ||
@@ -669,7 +708,7 @@ function isInvalidApiKeyError(raw: string): boolean {
 }
 
 function isTransientServerError(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = getGeminiErrorDiagnosticText(err);
   return (
     raw.includes('503') ||
     raw.includes('504') ||
@@ -705,10 +744,12 @@ interface QuotaDiagnostics {
 }
 
 export function extractQuotaDiagnostics(
-  raw: string,
+  raw: unknown,
   isAuthError = false,
 ): QuotaDiagnostics {
-  const sanitized = raw.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]').trim();
+  const sanitized = getGeminiErrorDiagnosticText(raw)
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
+    .trim();
   let quotaMetric: string | undefined;
   let quotaId: string | undefined;
   let quotaValue: string | undefined;
@@ -972,7 +1013,12 @@ function summarizeAllCoolingReason(
   scope: GeminiCallScope,
   now: number,
 ): { message: string; dominantStatus: number } {
-  const records = ordered
+  const uniqueProjects = new Map<string, GeminiKeySlot>();
+  for (const slot of ordered) {
+    if (!uniqueProjects.has(slot.quotaGroupId)) uniqueProjects.set(slot.quotaGroupId, slot);
+  }
+  const projects = [...uniqueProjects.values()];
+  const records = projects
     .map((slot) => getSlotCooldownRecord(slot.index, model, scope, now))
     .filter((rec): rec is ModelCooldownRecord => Boolean(rec));
 
@@ -989,7 +1035,7 @@ function summarizeAllCoolingReason(
 
   const scopeNote = scope === 'search' ? ' (Google Search Grounding)' : '';
   const modelNote = model !== 'default' ? ` dla modelu ${model}` : '';
-  const slotLabels = ordered.map((s) => `${s.envName}(...${s.keySuffix})`).join(', ');
+  const slotLabels = projects.map((s) => `${s.envName}(...${s.keySuffix})`).join(', ');
 
   if (allAuth) {
     return {
@@ -1000,18 +1046,18 @@ function summarizeAllCoolingReason(
   if (allLimitZero) {
     return {
       dominantStatus: 429,
-      message: `Wszystkie ${ordered.length} klucze (${slotLabels}) mają limit=0${modelNote}${scopeNote} — ten model wymaga aktywnego limitu/projektu w Google AI.`,
+      message: `Wszystkie ${projects.length} projekty Google (${slotLabels}) mają limit=0${modelNote}${scopeNote} — ten model wymaga aktywnego limitu/projektu w Google AI.`,
     };
   }
   if (allDaily) {
     return {
       dominantStatus: 429,
-      message: `Wszystkie ${ordered.length} klucze (${slotLabels}) wyczerpały limit dzienny (PerDay)${modelNote}${scopeNote}. Kolejna próba za ok. ${minSec}s.`,
+      message: `Wszystkie ${projects.length} projekty Google (${slotLabels}) wyczerpały limit dzienny (PerDay)${modelNote}${scopeNote}. Kolejna próba za ok. ${minSec}s.`,
     };
   }
   return {
     dominantStatus: 429,
-    message: `Wszystkie ${ordered.length} klucze (${slotLabels}) oczekują w oknie cooldown 429${modelNote}${scopeNote} (odblokowanie za ok. ${minSec}s).`,
+    message: `Wszystkie ${projects.length} projekty Google (${slotLabels}) oczekują w oknie cooldown 429${modelNote}${scopeNote} (odblokowanie za ok. ${minSec}s).`,
   };
 }
 
