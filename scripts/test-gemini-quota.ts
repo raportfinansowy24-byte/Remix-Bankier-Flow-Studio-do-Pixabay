@@ -76,7 +76,7 @@ const projectNames = [
   'GEMINI_PROJECT_ID_5',
   'GEMINI_PROJECT_ID_6',
 ];
-const geminiEnvPattern = /^(?:GEMINI_API_KEY|GEMINI_PROJECT_ID)(?:_\\d+)?$/;
+const geminiEnvPattern = /^(?:GEMINI_API_KEY|GEMINI_PROJECT_ID)(?:_\d+)?$/;
 const names = new Set([
   ...Object.keys(process.env).filter((name) => geminiEnvPattern.test(name)),
   ...keyNames,
