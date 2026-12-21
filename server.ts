@@ -26,8 +26,10 @@ import {
   createClientForSlot,
   formatGeminiError,
   getGeminiKeyPool,
+  getGeminiQuotaGroupSlotIndices,
+  iterateUntriedGeminiSlots,
   getGeminiQuotaStatus,
-  getOrderedKeyPool,
+  getReadyGeminiKeyPool,
   isEditorialCommercialV2Enabled,
   isQuotaOrAuthError,
   logGeminiKeyPoolStartupSummary,
@@ -2099,7 +2101,7 @@ async function bootstrap() {
         return;
       }
 
-      const ordered = getOrderedKeyPool(triedSlotIndices, 'standard', 'gemini-3.8-live');
+      const ordered = getReadyGeminiKeyPool(triedSlotIndices, 'standard', 'gemini-3.8-live');
       if (ordered.length === 0) {
         const configuredNames = getGeminiKeyPool()
           .map((k) => k.envName)
@@ -2116,7 +2118,7 @@ async function bootstrap() {
       let prevFailedLabel = switchedFromLabel;
       let prevReason = switchReason;
 
-      for (const slot of ordered) {
+      for (const slot of iterateUntriedGeminiSlots(ordered, triedSlotIndices)) {
         if (isClosed) return;
         const ai = createClientForSlot(slot);
 
@@ -2228,7 +2230,12 @@ async function bootstrap() {
           const check = isQuotaOrAuthError(err);
           if (check.match) {
             markKeyCooldown(slot.index, check.isAuth, check.raw, 'standard', 'gemini-3.8-live');
-            triedSlotIndices.add(slot.index);
+            const skippedSlotIndices = check.isQuota && !check.isAuth
+              ? getGeminiQuotaGroupSlotIndices(slot.index)
+              : [slot.index];
+            for (const skippedSlotIndex of skippedSlotIndices) {
+              triedSlotIndices.add(skippedSlotIndex);
+            }
             if (!prevFailedLabel) {
               prevFailedLabel = slot.label;
               prevReason = check.isQuota
@@ -2258,7 +2265,12 @@ async function bootstrap() {
       isReconnecting = true;
       try {
         markKeyCooldown(failedSlot.index, isAuth, reason, 'standard', 'gemini-3.8-live');
-        triedSlotIndices.add(failedSlot.index);
+        const skippedSlotIndices = isAuth
+          ? [failedSlot.index]
+          : getGeminiQuotaGroupSlotIndices(failedSlot.index);
+        for (const skippedSlotIndex of skippedSlotIndices) {
+          triedSlotIndices.add(skippedSlotIndex);
+        }
         try {
           liveSession?.close();
         } catch {
