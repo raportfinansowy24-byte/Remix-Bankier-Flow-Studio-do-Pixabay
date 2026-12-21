@@ -17,7 +17,7 @@ assert.ok(
 
 // Different API keys mapped to one Google Cloud project must also share the
 // project-level RPM/pacing reservation.
-const geminiEnvPattern = /^(?:GEMINI_API_KEY|GEMINI_PROJECT_ID)(?:_\\d+)?$/;
+const geminiEnvPattern = /^(?:GEMINI_API_KEY|GEMINI_PROJECT_ID)(?:_\d+)?$/;
 const names = new Set([
   ...Object.keys(process.env).filter((name) => geminiEnvPattern.test(name)),
   'GEMINI_API_KEY',
