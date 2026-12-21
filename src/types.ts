@@ -491,6 +491,7 @@ export interface GeminiKeyQuotaSlotStatus {
   envName: string;
   label: string;
   keySuffix?: string;
+  quotaProjectConfigured: boolean;
   usedInWindow: number;
   maxRpm: number;
   status: 'ready' | 'throttled' | 'cooldown';
@@ -509,6 +510,8 @@ export interface GeminiQuotaStatusResponse {
   totalKeysCount: number;
   usedInWindowTotal: number;
   capacityTotal: number;
+  quotaProjectGroupsCount: number;
+  unmappedKeysCount: number;
   queuedCount: number;
   isQueueRunning: boolean;
   windowSec: number;
