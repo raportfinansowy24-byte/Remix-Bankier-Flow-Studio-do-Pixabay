@@ -84,6 +84,10 @@ const names = new Set([
 const previous = new Map([...names].map((name) => [name, process.env[name]]));
 
 try {
+  for (const name of Object.keys(process.env)) {
+    if (geminiEnvPattern.test(name)) delete process.env[name];
+  }
+
   // Five distinct API keys, but the first two are attached to the same
   // Google Cloud project and must therefore share quota/cooldown state.
   process.env.GEMINI_API_KEY = 'test-key-alpha';
