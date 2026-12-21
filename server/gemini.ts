@@ -202,8 +202,8 @@ function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
   return Math.max(globalWait, getSlotKeyPacingWaitMs(getQuotaGroupIdForSlot(slotIndex), now));
 }
 
-// Reserve per-key and global dispatch windows separately. A key waiting on its
-// own RPM reset must not block other healthy keys from using global capacity.
+// Reserve per-project and global dispatch windows separately. One exhausted
+// project's RPM window must not block another independent Google project.
 let keyThrottleReservationQueue: Promise<void> = Promise.resolve();
 let globalThrottleReservationQueue: Promise<void> = Promise.resolve();
 
@@ -1019,8 +1019,8 @@ export function getOrderedKeyPool(
     const distA = (a.index - cursor + poolSize) % poolSize;
     const distB = (b.index - cursor + poolSize) % poolSize;
     if (distA !== distB) return distA - distB;
-    const lastA = lastSlotDispatchAt.get(a.index) ?? 0;
-    const lastB = lastSlotDispatchAt.get(b.index) ?? 0;
+    const lastA = lastSlotDispatchAt.get(a.quotaGroupId) ?? 0;
+    const lastB = lastSlotDispatchAt.get(b.quotaGroupId) ?? 0;
     if (lastA !== lastB) return lastA - lastB;
     return a.index - b.index;
   });
