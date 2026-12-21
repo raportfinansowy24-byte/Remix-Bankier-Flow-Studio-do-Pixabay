@@ -4,6 +4,7 @@ import {
   extractQuotaDiagnostics,
   getGeminiKeyPool,
   getGeminiQuotaGroupSlotIndices,
+  iterateUntriedGeminiSlots,
   getGeminiQuotaStatus,
   getOrderedKeyPool,
   isQuotaOrAuthError,
@@ -120,6 +121,34 @@ try {
   assert.deepEqual(getGeminiQuotaGroupSlotIndices(0), [0, 1]);
   assert.deepEqual(getGeminiQuotaGroupSlotIndices(2), [2]);
   assert.deepEqual(getGeminiQuotaGroupSlotIndices(4), [4]);
+
+  // Live iterates a precomputed order. The generator must consult the tried
+  // set again after each yield, so newly skipped project slots are not retried.
+  const quotaSkipped = new Set<number>();
+  const liveQuotaIterator = iterateUntriedGeminiSlots(pool, quotaSkipped);
+  const firstLiveSlot = liveQuotaIterator.next().value;
+  assert.equal(firstLiveSlot?.index, 0);
+  for (const index of getGeminiQuotaGroupSlotIndices(firstLiveSlot!.index)) {
+    quotaSkipped.add(index);
+  }
+  assert.deepEqual(
+    [...liveQuotaIterator].map((slot) => slot.index),
+    [2, 3, 4],
+    'a 429 must dynamically skip remaining keys from the same project in a precomputed Live order',
+  );
+
+  // An auth failure only skips its own key; another key from the same project
+  // is still yielded and can recover.
+  const authSkipped = new Set<number>();
+  const liveAuthIterator = iterateUntriedGeminiSlots(pool, authSkipped);
+  const firstAuthSlot = liveAuthIterator.next().value;
+  assert.equal(firstAuthSlot?.index, 0);
+  authSkipped.add(firstAuthSlot!.index);
+  assert.deepEqual(
+    [...liveAuthIterator].map((slot) => slot.index),
+    [1, 2, 3, 4],
+    'a key-specific auth failure must not skip healthy project siblings in Live',
+  );
 
   markKeyCooldown(0, false, '429 RESOURCE_EXHAUSTED quota exceeded', 'search', 'gemini-4-hydrogen');
   const searchOrder = getOrderedKeyPool(undefined, 'search', 'gemini-4-hydrogen');
