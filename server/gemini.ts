@@ -636,23 +636,15 @@ function isTransientServerError(err: unknown): boolean {
 }
 
 export function shouldFallbackToLiteModel(err: unknown): boolean {
-  if (
-    err instanceof GeminiAllKeysExhaustedError &&
-    err.status === 403 &&
-    permanentlyInvalidAuthSlots.size >= Math.max(1, getGeminiKeyPool().length)
-  ) {
+  // Search Grounding quota exhaustion is not a model-availability failure.
+  // Switching models immediately repeats the grounded request across every key
+  // and can consume another independent quota window. Only transient provider
+  // availability failures may fall back to Flash Lite.
+  const check = isQuotaOrAuthError(err);
+  if (check.isQuota || check.isAuth || err instanceof GeminiAllKeysExhaustedError) {
     return false;
   }
-  const check = isQuotaOrAuthError(err);
-  return (
-    err instanceof GeminiAllKeysExhaustedError ||
-    isTransientServerError(err) ||
-    check.isQuota ||
-    check.raw.includes('504') ||
-    check.raw.includes('DEADLINE_EXCEEDED') ||
-    check.raw.includes('PERMISSION_DENIED') ||
-    check.raw.includes('403')
-  );
+  return isTransientServerError(err) || check.raw.includes('504') || check.raw.includes('DEADLINE_EXCEEDED');
 }
 
 interface QuotaDiagnostics {
