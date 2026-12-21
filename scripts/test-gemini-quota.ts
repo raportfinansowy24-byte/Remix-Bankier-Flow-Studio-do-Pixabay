@@ -75,8 +75,13 @@ const projectNames = [
   'GEMINI_PROJECT_ID_5',
   'GEMINI_PROJECT_ID_6',
 ];
-const names = [...keyNames, ...projectNames];
-const previous = new Map(names.map((name) => [name, process.env[name]]));
+const geminiEnvPattern = /^(?:GEMINI_API_KEY|GEMINI_PROJECT_ID)(?:_\\d+)?$/;
+const names = new Set([
+  ...Object.keys(process.env).filter((name) => geminiEnvPattern.test(name)),
+  ...keyNames,
+  ...projectNames,
+]);
+const previous = new Map([...names].map((name) => [name, process.env[name]]));
 
 try {
   // Five distinct API keys, but the first two are attached to the same
