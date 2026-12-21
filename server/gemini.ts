@@ -610,6 +610,21 @@ export function getGeminiKeyPool(): GeminiKeySlot[] {
   return scanGeminiEnvCandidates().pool;
 }
 
+/**
+ * Return all configured key-slot indices that consume the same Google Cloud
+ * project quota as the supplied slot. This is used by callers with their own
+ * failover loop (for example Gemini Live) to avoid retrying a second key from
+ * a project that has already returned 429.
+ */
+export function getGeminiQuotaGroupSlotIndices(slotIndex: number): number[] {
+  const pool = getGeminiKeyPool();
+  const slot = pool.find((candidate) => candidate.index === slotIndex);
+  if (!slot) return [slotIndex];
+  return pool
+    .filter((candidate) => candidate.quotaGroupId === slot.quotaGroupId)
+    .map((candidate) => candidate.index);
+}
+
 export function createClientForSlot(
   slot: GeminiKeySlot,
   apiVersion?: string,
