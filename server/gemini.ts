@@ -131,9 +131,9 @@ const AUTH_COOLDOWN_MS = 10 * 60_000;
 const DEFAULT_CALL_TIMEOUT_MS = 28_000;
 const SEARCH_CALL_TIMEOUT_MS = 24_000;
 const MIN_GLOBAL_GAP_MS = 350;
-const MIN_KEY_GAP_MS = 2_000;
+const MIN_PROJECT_GAP_MS = 2_000;
 const RPM_WINDOW_MS = 60_000;
-const MAX_RPM_PER_KEY = 10;
+const MAX_RPM_PER_PROJECT = 10;
 const FAILOVER_BACKOFF_MS = 350;
 const MAX_QUEUE_SIZE = 24;
 
@@ -186,12 +186,12 @@ function pruneSlotHistory(quotaGroupId: string, now: number): number[] {
   return pruned;
 }
 
-function getSlotKeyPacingWaitMs(quotaGroupId: string, now = Date.now()): number {
+function getQuotaGroupPacingWaitMs(quotaGroupId: string, now = Date.now()): number {
   const lastSlotAt = lastSlotDispatchAt.get(quotaGroupId) ?? 0;
-  const keyGapWait = Math.max(0, lastSlotAt + MIN_KEY_GAP_MS - now);
+  const keyGapWait = Math.max(0, lastSlotAt + MIN_PROJECT_GAP_MS - now);
   const history = pruneSlotHistory(quotaGroupId, now);
   const rpmWait =
-    history.length >= MAX_RPM_PER_KEY
+    history.length >= MAX_RPM_PER_PROJECT
       ? Math.max(0, history[0] + RPM_WINDOW_MS - now)
       : 0;
   return Math.max(keyGapWait, rpmWait);
@@ -199,12 +199,12 @@ function getSlotKeyPacingWaitMs(quotaGroupId: string, now = Date.now()): number 
 
 function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
   const globalWait = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
-  return Math.max(globalWait, getSlotKeyPacingWaitMs(getQuotaGroupIdForSlot(slotIndex), now));
+  return Math.max(globalWait, getQuotaGroupPacingWaitMs(getQuotaGroupIdForSlot(slotIndex), now));
 }
 
 // Reserve per-project and global dispatch windows separately. One exhausted
 // project's RPM window must not block another independent Google project.
-let keyThrottleReservationQueue: Promise<void> = Promise.resolve();
+let quotaGroupThrottleReservationQueue: Promise<void> = Promise.resolve();
 let globalThrottleReservationQueue: Promise<void> = Promise.resolve();
 
 export async function acquireSlotThrottle(
@@ -212,10 +212,10 @@ export async function acquireSlotThrottle(
   extraBackoffMs = 0,
 ): Promise<void> {
   const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
-  const keyReservation = keyThrottleReservationQueue.then(() => {
+  const quotaGroupReservation = quotaGroupThrottleReservationQueue.then(() => {
     const now = Date.now();
     const waitMs = Math.max(
-      getSlotKeyPacingWaitMs(quotaGroupId, now),
+      getQuotaGroupPacingWaitMs(quotaGroupId, now),
       Math.max(0, extraBackoffMs),
     );
     const reservedAt = now + waitMs;
@@ -225,8 +225,8 @@ export async function acquireSlotThrottle(
     slotDispatchHistory.set(quotaGroupId, history);
     return waitMs;
   });
-  keyThrottleReservationQueue = keyReservation.then(() => undefined, () => undefined);
-  const keyWaitMs = await keyReservation;
+  quotaGroupThrottleReservationQueue = quotaGroupReservation.then(() => undefined, () => undefined);
+  const keyWaitMs = await quotaGroupReservation;
   if (keyWaitMs > 0) await sleep(keyWaitMs);
 
   const globalReservation = globalThrottleReservationQueue.then(() => {
@@ -292,8 +292,8 @@ export function getGeminiThrottleStatus(): {
     queuedCount: requestQueue.length,
     isQueueRunning,
     configuredKeys: getGeminiKeyPool().length,
-    minKeyGapMs: MIN_KEY_GAP_MS,
-    maxRpmPerKey: MAX_RPM_PER_KEY,
+    minKeyGapMs: MIN_PROJECT_GAP_MS,
+    maxRpmPerKey: MAX_RPM_PER_PROJECT,
   };
 }
 
@@ -422,7 +422,7 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     let status: 'ready' | 'throttled' | 'cooldown' = 'ready';
     if (cooldownRemainingSec > 0) {
       status = 'cooldown';
-    } else if (usedInWindow >= MAX_RPM_PER_KEY || pacingWaitMs > 0) {
+    } else if (usedInWindow >= MAX_RPM_PER_PROJECT || pacingWaitMs > 0) {
       status = 'throttled';
     }
 
@@ -430,7 +430,7 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     const nextResetSec =
       cooldownRemainingSec > 0
         ? cooldownRemainingSec
-        : usedInWindow >= MAX_RPM_PER_KEY
+        : usedInWindow >= MAX_RPM_PER_PROJECT
         ? windowResetInSec
         : Math.max(windowResetInSec, pacingSec);
 
@@ -446,7 +446,7 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
       keySuffix: slot.keySuffix,
       quotaProjectConfigured: slot.quotaProjectConfigured,
       usedInWindow,
-      maxRpm: MAX_RPM_PER_KEY,
+      maxRpm: MAX_RPM_PER_PROJECT,
       status,
       windowResetInSec,
       cooldownRemainingSec,
@@ -473,7 +473,7 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   );
   const quotaProjectGroupsCount = quotaGroups.length;
   const unmappedKeysCount = pool.filter((slot) => !slot.quotaProjectConfigured).length;
-  const capacityTotal = quotaProjectGroupsCount * MAX_RPM_PER_KEY;
+  const capacityTotal = quotaProjectGroupsCount * MAX_RPM_PER_PROJECT;
 
   const resetCandidates =
     activeKeysCount === 0
