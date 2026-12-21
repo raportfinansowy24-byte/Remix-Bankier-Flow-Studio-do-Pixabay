@@ -625,6 +625,23 @@ export function getGeminiQuotaGroupSlotIndices(slotIndex: number): number[] {
     .map((candidate) => candidate.index);
 }
 
+/**
+ * Iterate a precomputed slot ordering while consulting the live tried set.
+ * Additions to triedSlotIndices during the loop are observed before the next
+ * yielded slot, which prevents a stale ordered array from retrying a project
+ * that has just returned 429.
+ */
+export function* iterateUntriedGeminiSlots<T extends { index: number }>(
+  orderedSlots: readonly T[],
+  triedSlotIndices: ReadonlySet<number>,
+): Generator<T, void, undefined> {
+  for (const slot of orderedSlots) {
+    if (!triedSlotIndices.has(slot.index)) {
+      yield slot;
+    }
+  }
+}
+
 export function createClientForSlot(
   slot: GeminiKeySlot,
   apiVersion?: string,
