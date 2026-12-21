@@ -644,23 +644,29 @@ function withCallTimeout<T>(promise: Promise<T>, timeoutMs: number, label: strin
   });
 }
 
-function getGeminiErrorDiagnosticText(
+function toSafeGeminiErrorValue(
   value: unknown,
   depth = 0,
   seen = new WeakSet<object>(),
-): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (!value || typeof value !== 'object' || depth > 4) return '';
+): unknown {
+  if (typeof value === 'string') {
+    return value.slice(0, 4_000).replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+  }
+  if (
+    value === null ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return value;
+  }
+  if (typeof value !== 'object' || depth > 8) return undefined;
   if (seen.has(value as object)) return '[circular error detail]';
   seen.add(value as object);
 
   if (Array.isArray(value)) {
     return value
-      .slice(0, 20)
-      .map((item) => getGeminiErrorDiagnosticText(item, depth + 1, seen))
-      .filter(Boolean)
-      .join(' ');
+      .slice(0, 30)
+      .map((item) => toSafeGeminiErrorValue(item, depth + 1, seen));
   }
 
   const record = value as Record<string, unknown>;
@@ -668,15 +674,37 @@ function getGeminiErrorDiagnosticText(
     'name', 'message', 'status', 'statusCode', 'code',
     'details', 'errorDetails', 'error', 'cause',
     'response', 'body', 'data', 'metadata',
+    'violations', 'quotaMetric', 'quotaId', 'quotaValue', 'retryDelay',
+    '@type', 'reason', 'domain', 'metadata',
   ];
-  return fields
-    .filter((field) => field in record)
-    .map((field) => {
-      const fieldValue = getGeminiErrorDiagnosticText(record[field], depth + 1, seen);
-      return fieldValue ? `${field}: ${fieldValue}` : '';
-    })
+  const output: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (field in record) {
+      const safeValue = toSafeGeminiErrorValue(record[field], depth + 1, seen);
+      if (safeValue !== undefined) output[field] = safeValue;
+    }
+  }
+  return output;
+}
+
+function getGeminiErrorDiagnosticText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+  }
+  if (!value || typeof value !== 'object') return String(value ?? '');
+  const record = value as Record<string, unknown>;
+  const message = value instanceof Error ? value.message : record.message;
+  const safePayload = toSafeGeminiErrorValue(value);
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(safePayload);
+  } catch {
+    serialized = '';
+  }
+  return [typeof message === 'string' ? message : '', serialized]
     .filter(Boolean)
-    .join(' | ');
+    .join('\\n')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
 }
 
 export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boolean; isAuth: boolean; raw: string } {
