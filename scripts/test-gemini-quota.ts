@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { extractQuotaDiagnostics, getGeminiKeyPool, isQuotaOrAuthError } from '../server/gemini.ts';
+import { extractQuotaDiagnostics, getGeminiKeyPool, isQuotaOrAuthError, shouldFallbackToLiteModel } from '../server/gemini.ts';
 
 const rpm = extractQuotaDiagnostics(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ violations: [{ quotaMetric: 'generativelanguage.googleapis.com/GenerateRequestsPerMinutePerProject', quotaValue: '10' }], retryDelay: '17s' }] } }));
 assert.equal(rpm.quotaKind, 'per_minute');
@@ -15,6 +15,12 @@ const zero = extractQuotaDiagnostics('429 RESOURCE_EXHAUSTED quotaValue: 0');
 assert.equal(zero.quotaKind, 'limit_zero');
 assert.equal(isQuotaOrAuthError(new Error('HTTP 400: API key not valid. Please pass a valid API key.')).isAuth, true);
 assert.equal(isQuotaOrAuthError(new Error('HTTP 400: Invalid API key')).isAuth, true);
+
+// Search Grounding quota exhaustion must not trigger a second full model/key sweep.
+assert.equal(shouldFallbackToLiteModel(new Error('429 RESOURCE_EXHAUSTED quota exceeded')), false);
+assert.equal(shouldFallbackToLiteModel(new Error('503 UNAVAILABLE temporary provider failure')), true);
+assert.equal(shouldFallbackToLiteModel(new Error('504 DEADLINE_EXCEEDED')), true);
+assert.equal(shouldFallbackToLiteModel(new Error('403 PERMISSION_DENIED')), false);
 
 const names = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'];
 const previous = new Map(names.map((name) => [name, process.env[name]]));
