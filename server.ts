@@ -27,6 +27,7 @@ import {
   formatGeminiError,
   getGeminiKeyPool,
   getGeminiQuotaGroupSlotIndices,
+  iterateUntriedGeminiSlots,
   getGeminiQuotaStatus,
   getOrderedKeyPool,
   isEditorialCommercialV2Enabled,
@@ -2117,11 +2118,8 @@ async function bootstrap() {
       let prevFailedLabel = switchedFromLabel;
       let prevReason = switchReason;
 
-      for (const slot of ordered) {
+      for (const slot of iterateUntriedGeminiSlots(ordered, triedSlotIndices)) {
         if (isClosed) return;
-        // The ordered list is a snapshot. Re-check the shared tried set so a
-        // 429 can skip later slots from the same project in this same loop.
-        if (triedSlotIndices.has(slot.index)) continue;
         const ai = createClientForSlot(slot);
 
         try {
