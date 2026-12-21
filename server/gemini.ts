@@ -69,6 +69,11 @@ export interface GeminiKeySlot {
   label: string;
   keySuffix: string;
   apiKey: string;
+  /** Google Cloud project that owns the key; Gemini quotas are project-scoped. */
+  quotaProjectId: string | null;
+  /** Explicit project group, or an isolated per-key fallback until mapped. */
+  quotaGroupId: string;
+  quotaProjectConfigured: boolean;
 }
 
 class GeminiAllKeysExhaustedError extends Error {
@@ -118,8 +123,8 @@ export interface GeminiFailoverOptions {
 
 const QUOTA_COOLDOWN_MS = 60_000;
 const LIMIT_ZERO_COOLDOWN_MS = 6 * 60 * 60_000;
-// Per-project daily limits can return retryDelay values of several hours.
-// Cooldowns are strictly scoped per (slotIndex, model, scope) so one model never blocks another.
+// Google quotas are project-scoped, not API-key-scoped. Multiple keys mapped to
+// one project share cooldowns and RPM pacing for the same model/scope.
 const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60_000;
 const SEARCH_QUOTA_COOLDOWN_MS = 120_000;
 const AUTH_COOLDOWN_MS = 10 * 60_000;
@@ -134,6 +139,7 @@ const MAX_QUEUE_SIZE = 24;
 
 interface ModelCooldownRecord {
   slotIndex: number;
+  quotaGroupId: string;
   model: string;
   scope: GeminiCallScope;
   until: number;
@@ -143,8 +149,8 @@ interface ModelCooldownRecord {
 }
 
 const modelCooldowns = new Map<string, ModelCooldownRecord>();
-const lastSlotDispatchAt = new Map<number, number>();
-const slotDispatchHistory = new Map<number, number[]>();
+const lastSlotDispatchAt = new Map<string, number>();
+const slotDispatchHistory = new Map<string, number[]>();
 const permanentlyInvalidAuthSlots = new Set<number>();
 const permanentAuthMessages = new Map<number, string>();
 let lastGlobalDispatchAt = 0;
@@ -165,20 +171,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function pruneSlotHistory(slotIndex: number, now: number): number[] {
+function getQuotaGroupIdForSlot(slotIndex: number): string {
+  const slot = getGeminiKeyPool().find((candidate) => candidate.index === slotIndex);
+  return slot?.quotaGroupId ?? `unmapped-slot:${slotIndex}`;
+}
+
+function pruneSlotHistory(quotaGroupId: string, now: number): number[] {
   const cutoff = now - RPM_WINDOW_MS;
-  const existing = slotDispatchHistory.get(slotIndex) ?? [];
+  const existing = slotDispatchHistory.get(quotaGroupId) ?? [];
   const pruned = existing.filter((ts) => ts > cutoff);
   if (pruned.length !== existing.length) {
-    slotDispatchHistory.set(slotIndex, pruned);
+    slotDispatchHistory.set(quotaGroupId, pruned);
   }
   return pruned;
 }
 
-function getSlotKeyPacingWaitMs(slotIndex: number, now = Date.now()): number {
-  const lastSlotAt = lastSlotDispatchAt.get(slotIndex) ?? 0;
+function getSlotKeyPacingWaitMs(quotaGroupId: string, now = Date.now()): number {
+  const lastSlotAt = lastSlotDispatchAt.get(quotaGroupId) ?? 0;
   const keyGapWait = Math.max(0, lastSlotAt + MIN_KEY_GAP_MS - now);
-  const history = pruneSlotHistory(slotIndex, now);
+  const history = pruneSlotHistory(quotaGroupId, now);
   const rpmWait =
     history.length >= MAX_RPM_PER_KEY
       ? Math.max(0, history[0] + RPM_WINDOW_MS - now)
@@ -188,7 +199,7 @@ function getSlotKeyPacingWaitMs(slotIndex: number, now = Date.now()): number {
 
 function getSlotPacingWaitMs(slotIndex: number, now = Date.now()): number {
   const globalWait = Math.max(0, lastGlobalDispatchAt + MIN_GLOBAL_GAP_MS - now);
-  return Math.max(globalWait, getSlotKeyPacingWaitMs(slotIndex, now));
+  return Math.max(globalWait, getSlotKeyPacingWaitMs(getQuotaGroupIdForSlot(slotIndex), now));
 }
 
 // Reserve per-key and global dispatch windows separately. A key waiting on its
@@ -200,17 +211,18 @@ export async function acquireSlotThrottle(
   slotIndex: number,
   extraBackoffMs = 0,
 ): Promise<void> {
+  const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
   const keyReservation = keyThrottleReservationQueue.then(() => {
     const now = Date.now();
     const waitMs = Math.max(
-      getSlotKeyPacingWaitMs(slotIndex, now),
+      getSlotKeyPacingWaitMs(quotaGroupId, now),
       Math.max(0, extraBackoffMs),
     );
     const reservedAt = now + waitMs;
-    lastSlotDispatchAt.set(slotIndex, reservedAt);
-    const history = pruneSlotHistory(slotIndex, now);
+    lastSlotDispatchAt.set(quotaGroupId, reservedAt);
+    const history = pruneSlotHistory(quotaGroupId, now);
     history.push(reservedAt);
-    slotDispatchHistory.set(slotIndex, history);
+    slotDispatchHistory.set(quotaGroupId, history);
     return waitMs;
   });
   keyThrottleReservationQueue = keyReservation.then(() => undefined, () => undefined);
@@ -291,11 +303,11 @@ function normalizeModelKey(model?: string): string {
 }
 
 function getCooldownBucketKey(
-  slotIndex: number,
+  quotaGroupId: string,
   model?: string,
   scope: GeminiCallScope = 'standard',
 ): string {
-  return `${slotIndex}::${scope}::${normalizeModelKey(model)}`;
+  return `${quotaGroupId}::${scope}::${normalizeModelKey(model)}`;
 }
 
 function pruneExpiredCooldowns(now = Date.now()): void {
@@ -312,14 +324,21 @@ function getSlotCooldownRecord(
   scope: GeminiCallScope = 'standard',
   now = Date.now(),
 ): ModelCooldownRecord | undefined {
-  const bucketKey = getCooldownBucketKey(slotIndex, model, scope);
-  const record = modelCooldowns.get(bucketKey);
-  if (!record) return undefined;
-  if (record.until <= now) {
-    modelCooldowns.delete(bucketKey);
-    return undefined;
+  const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
+  const projectBucketKey = getCooldownBucketKey(quotaGroupId, model, scope);
+  const keyBucketKey = getCooldownBucketKey(`key:${slotIndex}`, model, scope);
+  const records = [modelCooldowns.get(keyBucketKey), modelCooldowns.get(projectBucketKey)];
+  for (const record of records) {
+    if (!record) continue;
+    if (record.until <= now) {
+      modelCooldowns.delete(
+        record.isAuth ? keyBucketKey : projectBucketKey,
+      );
+      continue;
+    }
+    return record;
   }
-  return record;
+  return undefined;
 }
 
 function getActiveSlotCooldownRecords(
@@ -327,9 +346,14 @@ function getActiveSlotCooldownRecords(
   now = Date.now(),
 ): ModelCooldownRecord[] {
   pruneExpiredCooldowns(now);
+  const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
   const records: ModelCooldownRecord[] = [];
   for (const record of modelCooldowns.values()) {
-    if (record.slotIndex === slotIndex && record.until > now) {
+    if (
+      record.until > now &&
+      (record.quotaGroupId === quotaGroupId ||
+        (record.isAuth && record.slotIndex === slotIndex))
+    ) {
       records.push(record);
     }
   }
@@ -343,7 +367,7 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   pruneExpiredCooldowns(now);
 
   const keys: GeminiKeyQuotaSlotStatus[] = pool.map((slot) => {
-    const history = pruneSlotHistory(slot.index, now);
+    const history = pruneSlotHistory(slot.quotaGroupId, now);
     const usedInWindow = history.length;
     const oldestTs = history[0];
     const windowResetInSec =
@@ -420,6 +444,7 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
       envName: slot.envName,
       label: slot.label,
       keySuffix: slot.keySuffix,
+      quotaProjectConfigured: slot.quotaProjectConfigured,
       usedInWindow,
       maxRpm: MAX_RPM_PER_KEY,
       status,
@@ -442,7 +467,9 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
 
   const activeKeysCount = keys.filter((k) => k.status !== 'cooldown').length;
   const usedInWindowTotal = keys.reduce((acc, k) => acc + k.usedInWindow, 0);
-  const capacityTotal = keys.length * MAX_RPM_PER_KEY;
+  const quotaProjectGroupsCount = new Set(pool.map((slot) => slot.quotaGroupId)).size;
+  const unmappedKeysCount = pool.filter((slot) => !slot.quotaProjectConfigured).length;
+  const capacityTotal = quotaProjectGroupsCount * MAX_RPM_PER_KEY;
 
   const resetCandidates =
     activeKeysCount === 0
@@ -455,6 +482,8 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     totalKeysCount: keys.length,
     usedInWindowTotal,
     capacityTotal,
+    quotaProjectGroupsCount,
+    unmappedKeysCount,
     queuedCount: requestQueue.length,
     isQueueRunning,
     windowSec: Math.round(RPM_WINDOW_MS / 1000),
@@ -517,12 +546,19 @@ function scanGeminiEnvCandidates(): {
       continue;
     }
     seenKeys.set(trimmed, c.envName);
+    const projectEnvName = c.envName.replace(/^GEMINI_API_KEY/, 'GEMINI_PROJECT_ID');
+    const quotaProjectId = process.env[projectEnvName]?.trim() || null;
     pool.push({
       index: pool.length,
       envName: c.envName,
       label: `Klucz #${c.order} (${c.envName})`,
       keySuffix: maskKeySuffix(trimmed),
       apiKey: trimmed,
+      quotaProjectId,
+      quotaGroupId: quotaProjectId
+        ? `project:${quotaProjectId.toLowerCase()}`
+        : `unmapped-key:${c.envName}`,
+      quotaProjectConfigured: Boolean(quotaProjectId),
     });
   }
 
@@ -542,9 +578,20 @@ export function logGeminiKeyPoolStartupSummary(force = false): void {
   const slotSummary = pool
     .map((slot) => slot.envName)
     .join(', ');
+  const mappedCount = pool.filter((slot) => slot.quotaProjectConfigured).length;
+  const uniqueQuotaGroups = new Set(pool.map((slot) => slot.quotaGroupId)).size;
   console.info(
-    `[Gemini Pool] Załadowano ${pool.length} unikalnych kluczy API: ${slotSummary}`,
+    `[Gemini Pool] Załadowano ${pool.length} unikalnych kluczy API (${uniqueQuotaGroups} grup limitów projektu, ${mappedCount}/${pool.length} kluczy jawnie zmapowanych): ${slotSummary}`,
   );
+  if (mappedCount < pool.length) {
+    const missingMapping = pool
+      .filter((slot) => !slot.quotaProjectConfigured)
+      .map((slot) => slot.envName.replace(/^GEMINI_API_KEY/, 'GEMINI_PROJECT_ID'))
+      .join(', ');
+    console.warn(
+      `[Gemini Pool][CONFIG] Brak identyfikatorów projektów Google dla: ${missingMapping}. Do czasu ustawienia GEMINI_PROJECT_ID[_N] limity są traktowane per klucz, więc rotacja między kluczami z tego samego projektu może ponawiać ten sam limit.`,
+    );
+  }
   if (duplicates.length > 0) {
     console.warn(
       `[Gemini Pool][UWAGA] Wykryto duplikaty wartości kluczy (pominięto w puli): ${duplicates
@@ -821,9 +868,12 @@ export function markKeyCooldown(
     reasonMessage,
     scope,
   );
-  const bucketKey = getCooldownBucketKey(slotIndex, normalizedModel, scope);
+  const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
+  const bucketOwner = isAuthError ? `key:${slotIndex}` : quotaGroupId;
+  const bucketKey = getCooldownBucketKey(bucketOwner, normalizedModel, scope);
   modelCooldowns.set(bucketKey, {
     slotIndex,
+    quotaGroupId,
     model: normalizedModel,
     scope,
     until: Date.now() + durationMs,
@@ -838,8 +888,9 @@ export function clearKeyCooldown(
   scope: GeminiCallScope = 'standard',
   model = 'default',
 ): void {
-  const bucketKey = getCooldownBucketKey(slotIndex, model, scope);
-  modelCooldowns.delete(bucketKey);
+  const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
+  modelCooldowns.delete(getCooldownBucketKey(quotaGroupId, model, scope));
+  modelCooldowns.delete(getCooldownBucketKey(`key:${slotIndex}`, model, scope));
 }
 
 export function getOrderedKeyPool(
@@ -998,6 +1049,7 @@ export async function runWithGeminiFailover<T>(
     let switchReason = '';
     const triedLabels: string[] = [];
     const quotaKindsSeen = new Set<GeminiQuotaKind>();
+    const quotaExhaustedGroups = new Set<string>();
     const callTimeoutMs =
       options?.timeoutMs ??
       (scope === 'search' ? SEARCH_CALL_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS);
@@ -1007,6 +1059,7 @@ export async function runWithGeminiFailover<T>(
 
     for (let i = 0; i < slotsToTry.length; i++) {
       const slot = slotsToTry[i];
+      if (quotaExhaustedGroups.has(slot.quotaGroupId)) continue;
       triedLabels.push(`${slot.envName}(...${slot.keySuffix})`);
       roundRobinCursor = (slot.index + 1) % totalPoolSize;
 
@@ -1042,21 +1095,30 @@ export async function runWithGeminiFailover<T>(
         lastError = err;
         const check = isQuotaOrAuthError(err);
         if (check.match) {
-          const diag = extractQuotaDiagnostics(check.raw, check.isAuth);
+          const diag = extractQuotaDiagnostics(err, check.isAuth);
           quotaKindsSeen.add(diag.quotaKind);
           console.info(
-            `[Gemini Failover][${scope}][${modelKey}] ${slot.envName}(...${slot.keySuffix}) [${diag.quotaKind}${diag.quotaId ? ` ${diag.quotaId}` : ''}${diag.quotaValue !== undefined ? ` limit=${diag.quotaValue}` : ''}${diag.retryDelay ? ` retry=${diag.retryDelay}` : ''}]:`,
+            `[Gemini Failover][${scope}][${modelKey}] ${slot.envName}(...${slot.keySuffix}) [${diag.quotaKind}${diag.quotaMetric ? ` metric=${diag.quotaMetric}` : ''}${diag.quotaId ? ` id=${diag.quotaId}` : ''}${diag.quotaValue !== undefined ? ` limit=${diag.quotaValue}` : ''}${diag.retryDelay ? ` retry=${diag.retryDelay}` : ''}]:`,
             diag.readableMessage,
           );
           if (!bypassCooldown) {
             markKeyCooldown(slot.index, check.isAuth, check.raw, scope, modelKey);
             if (check.isAuth && isInvalidApiKeyError(check.raw)) {
-              // API_KEY_INVALID/UNAUTHENTICATED will not recover in this process.
+              // API_KEY_INVALID/UNAUTHENTICATED is key-specific and remains blocked in this process.
               permanentlyInvalidAuthSlots.add(slot.index);
               permanentAuthMessages.set(slot.index, diag.readableMessage);
             }
           }
-          if (i < slotsToTry.length - 1) {
+          if (check.isQuota) {
+            // A 429 is charged to the Google project, not to an API key.
+            // Do not retry another key that belongs to the same project.
+            quotaExhaustedGroups.add(slot.quotaGroupId);
+          }
+
+          const hasRemainingProject = slotsToTry
+            .slice(i + 1)
+            .some((candidate) => !quotaExhaustedGroups.has(candidate.quotaGroupId));
+          if (hasRemainingProject) {
             if (!switchedFromLabel) {
               switchedFromLabel = slot.label;
               switchReason = formatQuotaKindLabelPl(diag.quotaKind);
@@ -1072,22 +1134,26 @@ export async function runWithGeminiFailover<T>(
               (k) => k === 'per_day' || k === 'limit_zero',
             );
           const modelLabel = modelKey !== 'default' ? ` dla modelu ${modelKey}` : '';
+          const exhaustedProjectCount = quotaExhaustedGroups.size;
           throw new GeminiAllKeysExhaustedError(
             check.isQuota
               ? allLimitZero
-                ? `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) mają limit=0${modelLabel}.`
+                ? `Wszystkie ${exhaustedProjectCount} projekty Google (${triedLabels.join(', ')}) mają limit=0${modelLabel}.`
                 : allPerDay
-                ? `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) wyczerpały limit dzienny (PerDay)${modelLabel}.`
-                : `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) osiągnęły limit 429 RESOURCE_EXHAUSTED${modelLabel}.`
+                ? `Wszystkie ${exhaustedProjectCount} projekty Google (${triedLabels.join(', ')}) wyczerpały limit dzienny (PerDay)${modelLabel}.`
+                : `Wszystkie ${exhaustedProjectCount} projekty Google (${triedLabels.join(', ')}) osiągnęły limit 429 RESOURCE_EXHAUSTED${modelLabel}.`
               : `Wszystkie ${triedLabels.length} klucze (${triedLabels.join(', ')}) odrzuciły autoryzację${modelLabel}.`,
             check.isQuota ? 429 : 403,
             contextSummary,
             triedLabels,
           );
         }
+        const hasRemainingProject = slotsToTry
+          .slice(i + 1)
+          .some((candidate) => !quotaExhaustedGroups.has(candidate.quotaGroupId));
         if (
           isTransientServerError(err) &&
-          i < slotsToTry.length - 1 &&
+          hasRemainingProject &&
           transientRetries < maxTransientRetries
         ) {
           transientRetries += 1;
