@@ -1013,6 +1013,17 @@ export function clearKeyCooldown(
   modelCooldowns.delete(getCooldownBucketKey(`key:${slotIndex}`, model, scope));
 }
 
+export function getReadyGeminiKeyPool(
+  excludeIndices?: Set<number>,
+  scope: GeminiCallScope = 'standard',
+  model = 'default',
+): GeminiKeySlot[] {
+  const now = Date.now();
+  return getOrderedKeyPool(excludeIndices, scope, model).filter(
+    (slot) => !getSlotCooldownRecord(slot.index, model, scope, now),
+  );
+}
+
 export function getOrderedKeyPool(
   excludeIndices?: Set<number>,
   scope: GeminiCallScope = 'standard',
