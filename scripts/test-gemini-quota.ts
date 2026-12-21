@@ -3,6 +3,7 @@ import {
   clearKeyCooldown,
   extractQuotaDiagnostics,
   getGeminiKeyPool,
+  getGeminiQuotaGroupSlotIndices,
   getGeminiQuotaStatus,
   getOrderedKeyPool,
   isQuotaOrAuthError,
@@ -113,6 +114,12 @@ try {
   assert.equal(pool[0].quotaGroupId, pool[1].quotaGroupId, 'keys mapped to the same Google project share one quota group');
   assert.notEqual(pool[0].quotaGroupId, pool[2].quotaGroupId, 'different Google projects must remain independent');
   assert.equal(pool.every((slot) => slot.quotaProjectConfigured), true);
+
+  // The separate Gemini Live failover path uses this same helper to skip all
+  // API keys in the project that returned a quota error.
+  assert.deepEqual(getGeminiQuotaGroupSlotIndices(0), [0, 1]);
+  assert.deepEqual(getGeminiQuotaGroupSlotIndices(2), [2]);
+  assert.deepEqual(getGeminiQuotaGroupSlotIndices(4), [4]);
 
   markKeyCooldown(0, false, '429 RESOURCE_EXHAUSTED quota exceeded', 'search', 'gemini-4-hydrogen');
   const searchOrder = getOrderedKeyPool(undefined, 'search', 'gemini-4-hydrogen');
