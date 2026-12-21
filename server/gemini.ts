@@ -703,7 +703,7 @@ function getGeminiErrorDiagnosticText(value: unknown): string {
   }
   return [typeof message === 'string' ? message : '', serialized]
     .filter(Boolean)
-    .join('\\n')
+    .join('\n')
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
 }
 
@@ -788,15 +788,33 @@ export function extractQuotaDiagnostics(
   const jsonStart = sanitized.indexOf('{');
   if (jsonStart !== -1) {
     try {
-      const parsed = JSON.parse(sanitized.slice(jsonStart)) as {
-        error?: {
-          code?: number;
-          status?: string;
-          message?: string;
-          details?: Array<Record<string, unknown>>;
-        };
+      const parsed = JSON.parse(sanitized.slice(jsonStart)) as Record<string, unknown>;
+      const findProviderError = (
+        value: unknown,
+        depth = 0,
+        seen = new WeakSet<object>(),
+      ): Record<string, unknown> | undefined => {
+        if (!value || typeof value !== 'object' || depth > 8) return undefined;
+        if (seen.has(value as object)) return undefined;
+        seen.add(value as object);
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            const found = findProviderError(item, depth + 1, seen);
+            if (found) return found;
+          }
+          return undefined;
+        }
+        const record = value as Record<string, unknown>;
+        if (record.error && typeof record.error === 'object') {
+          return record.error as Record<string, unknown>;
+        }
+        for (const field of ['response', 'data', 'body', 'cause', 'details', 'errorDetails']) {
+          const found = findProviderError(record[field], depth + 1, seen);
+          if (found) return found;
+        }
+        return undefined;
       };
-      const errObj = parsed?.error;
+      const errObj = findProviderError(parsed);
       if (errObj) {
         const parts: string[] = [];
         if (errObj.code || errObj.status) {
