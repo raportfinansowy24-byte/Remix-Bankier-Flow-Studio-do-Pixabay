@@ -351,8 +351,9 @@ function getActiveSlotCooldownRecords(
   for (const record of modelCooldowns.values()) {
     if (
       record.until > now &&
-      (record.quotaGroupId === quotaGroupId ||
-        (record.isAuth && record.slotIndex === slotIndex))
+      (record.isAuth
+        ? record.slotIndex === slotIndex
+        : record.quotaGroupId === quotaGroupId)
     ) {
       records.push(record);
     }
