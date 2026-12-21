@@ -29,7 +29,7 @@ import {
   getGeminiQuotaGroupSlotIndices,
   iterateUntriedGeminiSlots,
   getGeminiQuotaStatus,
-  getOrderedKeyPool,
+  getReadyGeminiKeyPool,
   isEditorialCommercialV2Enabled,
   isQuotaOrAuthError,
   logGeminiKeyPoolStartupSummary,
@@ -2101,7 +2101,7 @@ async function bootstrap() {
         return;
       }
 
-      const ordered = getOrderedKeyPool(triedSlotIndices, 'standard', 'gemini-3.8-live');
+      const ordered = getReadyGeminiKeyPool(triedSlotIndices, 'standard', 'gemini-3.8-live');
       if (ordered.length === 0) {
         const configuredNames = getGeminiKeyPool()
           .map((k) => k.envName)
