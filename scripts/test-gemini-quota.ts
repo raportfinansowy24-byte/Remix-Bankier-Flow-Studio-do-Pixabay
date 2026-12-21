@@ -143,6 +143,35 @@ try {
     ['GEMINI_API_KEY', 'GEMINI_API_KEY_3', 'GEMINI_API_KEY_4', 'GEMINI_API_KEY_5'],
     'failover must try one key per Google project after quota exhaustion',
   );
+
+  // Authentication failures are key-specific: a second key from the same
+  // project must still be allowed after the first key is invalidated.
+  for (let index = 0; index < 5; index++) {
+    clearKeyCooldown(index, 'search', 'gemini-4-hydrogen');
+  }
+  const authAttempts: string[] = [];
+  const recovered = await runWithGeminiFailover(
+    'same-project key authentication recovery regression',
+    async (_ai, slot) => {
+      authAttempts.push(slot.envName);
+      if (slot.envName === 'GEMINI_API_KEY') {
+        throw new Error('HTTP 403 API_KEY_INVALID');
+      }
+      return 'recovered';
+    },
+    {
+      model: 'gemini-4-hydrogen',
+      scope: 'search',
+      timeoutMs: 1_000,
+      maxTransientRetries: 0,
+    },
+  );
+  assert.equal(recovered.data, 'recovered');
+  assert.deepEqual(
+    authAttempts,
+    ['GEMINI_API_KEY', 'GEMINI_API_KEY_2'],
+    'a key-level auth failure must not block other keys in the same project',
+  );
 } finally {
   for (const [name, value] of previous) {
     if (value === undefined) delete process.env[name];
