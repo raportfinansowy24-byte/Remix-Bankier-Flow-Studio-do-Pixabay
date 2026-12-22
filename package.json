@@ -25,7 +25,8 @@
     "test:etap3-security": "tsx scripts/test-etap3-security-and-cache.ts",
     "test:operator-auth": "tsx scripts/test-operator-auth.ts",
     "test:assembly-cleanup": "tsx scripts/test-assembly-cleanup.ts",
-    "test:render-drain": "tsx scripts/test-render-drain.ts"
+    "test:render-drain": "tsx scripts/test-render-drain.ts",
+    "check:gemini-keys": "tsx scripts/check-gemini-keys.ts"
   },
   "dependencies": {
     "@google/genai": "^3.4.0",

@@ -31,3 +31,5 @@ Keys belonging to the same Google Cloud project must have the same project ID va
 ## Verification
 
 Run `bun run test:gemini-quota`. The regression test checks duplicate key removal, shared project cooldown, independent project failover, and nested quota-error metadata.
+
+To audit active environment variables without printing raw keys (for example via `railway ssh`), run `bun run check:gemini-keys`. It compares SHA-256 fingerprints to flag duplicate key values and reports configured `GEMINI_PROJECT_ID[_N]` groups. Because the Gemini API does not expose the owning Google Cloud project ID from an API key, verify project ownership per Google account at `https://aistudio.google.com/apikey`.
