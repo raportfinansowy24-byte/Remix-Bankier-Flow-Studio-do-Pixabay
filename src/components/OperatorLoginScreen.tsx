@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { Lock, LogIn, Moon, ShieldAlert, Sun } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogIn, Moon, ShieldAlert, Sun } from 'lucide-react';
 
 interface OperatorLoginScreenProps {
   configured: boolean;
@@ -20,6 +20,7 @@ export function OperatorLoginScreen({
 }: OperatorLoginScreenProps) {
   const [username, setUsername] = useState('operator');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,6 +59,7 @@ export function OperatorLoginScreen({
       }
 
       setPassword('');
+      setShowPassword(false);
       onAuthenticated(data.username || username.trim() || 'operator');
     } catch {
       setError('Nie udało się połączyć z serwerem logowania. Spróbuj ponownie.');
@@ -177,19 +179,36 @@ export function OperatorLoginScreen({
               >
                 Hasło
               </label>
-              <input
-                id="operator-password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                autoFocus
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                disabled={!configured || submitting}
-                className="w-full h-10 px-3 rounded-lg bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 disabled:opacity-60"
-                placeholder="Wpisz hasło operatora"
-              />
+              <div className="relative">
+                <input
+                  id="operator-password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  autoFocus
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={!configured || submitting}
+                  className="w-full h-10 pl-3 pr-10 rounded-lg bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 disabled:opacity-60"
+                  placeholder="Wpisz hasło operatora"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  disabled={!configured || submitting}
+                  aria-label={showPassword ? 'Ukryj hasło' : 'Pokaż hasło'}
+                  aria-pressed={showPassword}
+                  title={showPassword ? 'Ukryj hasło' : 'Pokaż hasło'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <button
