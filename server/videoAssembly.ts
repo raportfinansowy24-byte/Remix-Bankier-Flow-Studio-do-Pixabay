@@ -38,7 +38,7 @@ import {
   RETENTION_QA_HARD_MAX_WORDS,
 } from '../src/utils/scriptQa.ts';
 import { getCaptionColors } from '../src/utils/captionStyle.ts';
-import { formatReadableGeminiError, runWithGeminiFailover } from './gemini.ts';
+import { formatReadableGeminiError, runWithGeminiFailover, shouldFallbackToLiteModel } from './gemini.ts';
 import {
   checkStructuredOfferFreshness,
   revalidateOfferBeforeApproval,
@@ -1444,6 +1444,12 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     );
     ttsProvider = 'gemini';
   } catch (flashTtsErr) {
+    const isEmptyAudioFallback =
+      flashTtsErr instanceof Error &&
+      flashTtsErr.message.includes('nie zwrócił ścieżki dźwiękowej');
+    if (!isEmptyAudioFallback && !shouldFallbackToLiteModel(flashTtsErr)) {
+      throw flashTtsErr;
+    }
     const flashErrSummary = formatReadableGeminiError(
       flashTtsErr instanceof Error ? flashTtsErr.message : String(flashTtsErr),
     );

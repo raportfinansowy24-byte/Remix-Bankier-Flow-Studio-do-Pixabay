@@ -148,11 +148,11 @@ interface ModelCooldownRecord {
   message: string;
 }
 
+const PERMANENT_AUTH_TTL_MS = 60 * 60_000;
 const modelCooldowns = new Map<string, ModelCooldownRecord>();
 const lastSlotDispatchAt = new Map<string, number>();
 const slotDispatchHistory = new Map<string, number[]>();
-const permanentlyInvalidAuthSlots = new Set<number>();
-const permanentAuthMessages = new Map<number, string>();
+const permanentlyInvalidAuthByEnv = new Map<string, { until: number; message: string }>();
 let lastGlobalDispatchAt = 0;
 let roundRobinCursor = 0;
 let hasLoggedKeyPoolSummary = false;
@@ -171,9 +171,39 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getSlotEnvName(slotIndex: number): string {
+  const slot = getGeminiKeyPool().find((candidate) => candidate.index === slotIndex);
+  return slot?.envName ?? `unmapped-slot:${slotIndex}`;
+}
+
 function getQuotaGroupIdForSlot(slotIndex: number): string {
   const slot = getGeminiKeyPool().find((candidate) => candidate.index === slotIndex);
   return slot?.quotaGroupId ?? `unmapped-slot:${slotIndex}`;
+}
+
+function getAuthBucketOwner(slotIndex: number): string {
+  return `auth-env:${getSlotEnvName(slotIndex)}`;
+}
+
+function pruneExpiredAuthBlocks(now = Date.now()): void {
+  for (const [envName, entry] of permanentlyInvalidAuthByEnv.entries()) {
+    if (entry.until <= now) {
+      permanentlyInvalidAuthByEnv.delete(envName);
+    }
+  }
+}
+
+function getActivePermanentAuthBlock(
+  envName: string,
+  now = Date.now(),
+): { until: number; message: string } | undefined {
+  const entry = permanentlyInvalidAuthByEnv.get(envName);
+  if (!entry) return undefined;
+  if (entry.until <= now) {
+    permanentlyInvalidAuthByEnv.delete(envName);
+    return undefined;
+  }
+  return entry;
 }
 
 function pruneSlotHistory(quotaGroupId: string, now: number): number[] {
@@ -326,7 +356,7 @@ function getSlotCooldownRecord(
 ): ModelCooldownRecord | undefined {
   const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
   const projectBucketKey = getCooldownBucketKey(quotaGroupId, model, scope);
-  const keyBucketKey = getCooldownBucketKey(`key:${slotIndex}`, model, scope);
+  const keyBucketKey = getCooldownBucketKey(getAuthBucketOwner(slotIndex), model, scope);
   const records = [modelCooldowns.get(keyBucketKey), modelCooldowns.get(projectBucketKey)];
   for (const record of records) {
     if (!record) continue;
@@ -347,12 +377,13 @@ function getActiveSlotCooldownRecords(
 ): ModelCooldownRecord[] {
   pruneExpiredCooldowns(now);
   const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
+  const authOwner = getAuthBucketOwner(slotIndex);
   const records: ModelCooldownRecord[] = [];
-  for (const record of modelCooldowns.values()) {
+  for (const [bucketKey, record] of modelCooldowns.entries()) {
     if (
       record.until > now &&
       (record.isAuth
-        ? record.slotIndex === slotIndex
+        ? bucketKey.startsWith(`${authOwner}::`)
         : record.quotaGroupId === quotaGroupId)
     ) {
       records.push(record);
@@ -366,7 +397,9 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   const pool = getGeminiKeyPool();
   const now = Date.now();
   pruneExpiredCooldowns(now);
+  pruneExpiredAuthBlocks(now);
 
+  const coolingModelKeys = new Set<string>();
   const keys: GeminiKeyQuotaSlotStatus[] = pool.map((slot) => {
     const history = pruneSlotHistory(slot.quotaGroupId, now);
     const usedInWindow = history.length;
@@ -377,18 +410,22 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
         : 0;
 
     const activeCooldowns = getActiveSlotCooldownRecords(slot.index, now);
-    const modelCooldownInfos: GeminiModelCooldownInfo[] = activeCooldowns.map((rec) => ({
-      model: rec.model,
-      scope: rec.scope,
-      quotaKind: rec.quotaKind,
-      cooldownRemainingSec: Math.max(1, Math.ceil((rec.until - now) / 1000)),
-      ...(rec.message ? { message: rec.message } : {}),
-    }));
+    const modelCooldownInfos: GeminiModelCooldownInfo[] = activeCooldowns.map((rec) => {
+      coolingModelKeys.add(`${rec.scope}:${rec.model}`);
+      return {
+        model: rec.model,
+        scope: rec.scope,
+        quotaKind: rec.quotaKind,
+        cooldownRemainingSec: Math.max(1, Math.ceil((rec.until - now) / 1000)),
+        ...(rec.message ? { message: rec.message } : {}),
+      };
+    });
 
     const standardCooldowns = activeCooldowns.filter((r) => r.scope === 'standard');
     const searchCooldowns = activeCooldowns.filter((r) => r.scope === 'search');
 
-    const isPermInvalid = permanentlyInvalidAuthSlots.has(slot.index);
+    const permAuthBlock = getActivePermanentAuthBlock(slot.envName, now);
+    const isPermInvalid = Boolean(permAuthBlock);
     const defaultStd = standardCooldowns.find((r) => r.model === 'default');
     const primaryStd = standardCooldowns.find((r) => r.model === 'gemini-4-hydrogen');
     const liteStd = standardCooldowns.find((r) => r.model === 'gemini-3.1-flash-lite');
@@ -403,8 +440,8 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
       ? [primaryStd, liteStd]
       : [];
 
-    const cooldownUntil = isPermInvalid
-      ? now + AUTH_COOLDOWN_MS
+    const cooldownUntil = permAuthBlock
+      ? permAuthBlock.until
       : blockingStdRecords.length > 0
       ? Math.min(...blockingStdRecords.map((r) => r.until))
       : 0;
@@ -435,8 +472,8 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
         ? windowResetInSec
         : Math.max(windowResetInSec, pacingSec);
 
-    const slotErrMessage = isPermInvalid
-      ? permanentAuthMessages.get(slot.index) || 'Nieprawidłowy klucz API (401/403).'
+    const slotErrMessage = permAuthBlock
+      ? permAuthBlock.message || 'Nieprawidłowy klucz API (401/403).'
       : blockingStdRecords[0]?.message;
     const searchErrMessage = searchCooldowns[0]?.message;
 
@@ -467,6 +504,9 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
   });
 
   const activeKeysCount = keys.filter((k) => k.status !== 'cooldown').length;
+  const anyModelCoolingCount = keys.filter(
+    (k) => (k.modelCooldowns?.length ?? 0) > 0 || k.status === 'cooldown',
+  ).length;
   const quotaGroups = [...new Set(pool.map((slot) => slot.quotaGroupId))];
   const usedInWindowTotal = quotaGroups.reduce(
     (total, quotaGroupId) => total + pruneSlotHistory(quotaGroupId, now).length,
@@ -489,6 +529,8 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     capacityTotal,
     quotaProjectGroupsCount,
     unmappedKeysCount,
+    coolingModelsCount: coolingModelKeys.size,
+    anyModelCoolingCount,
     queuedCount: requestQueue.length,
     isQueueRunning,
     windowSec: Math.round(RPM_WINDOW_MS / 1000),
@@ -500,6 +542,13 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
 
 function maskKeySuffix(apiKey: string): string {
   return apiKey.length >= 4 ? apiKey.slice(-4) : '****';
+}
+
+function normalizeEnvValue(raw?: string): string {
+  return (raw ?? '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
 }
 
 function scanGeminiEnvCandidates(): {
@@ -536,10 +585,7 @@ function scanGeminiEnvCandidates(): {
   }> = [];
 
   for (const c of candidates) {
-    const trimmed = c.raw
-      ?.trim()
-      .replace(/^['"]+|['"]+$/g, '')
-      .trim();
+    const trimmed = normalizeEnvValue(c.raw);
     if (!trimmed) continue;
     const existingEnv = seenKeys.get(trimmed);
     if (existingEnv) {
@@ -552,7 +598,7 @@ function scanGeminiEnvCandidates(): {
     }
     seenKeys.set(trimmed, c.envName);
     const projectEnvName = c.envName.replace(/^GEMINI_API_KEY/, 'GEMINI_PROJECT_ID');
-    const quotaProjectId = process.env[projectEnvName]?.trim() || null;
+    const quotaProjectId = normalizeEnvValue(process.env[projectEnvName]) || null;
     pool.push({
       index: pool.length,
       envName: c.envName,
@@ -740,21 +786,68 @@ function getGeminiErrorDiagnosticText(value: unknown): string {
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
 }
 
+function extractHttpStatusCodes(
+  value: unknown,
+  codes = new Set<number>(),
+  depth = 0,
+  seen = new WeakSet<object>(),
+): Set<number> {
+  if (!value || typeof value !== 'object' || depth > 8) return codes;
+  if (seen.has(value as object)) return codes;
+  seen.add(value as object);
+  if (Array.isArray(value)) {
+    for (const item of value) extractHttpStatusCodes(item, codes, depth + 1, seen);
+    return codes;
+  }
+  const record = value as Record<string, unknown>;
+  for (const field of ['status', 'statusCode', 'code']) {
+    const candidate = record[field];
+    if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 400 && candidate <= 599) {
+      codes.add(candidate);
+    } else if (typeof candidate === 'string' && /^\d{3}$/.test(candidate.trim())) {
+      const parsed = Number(candidate.trim());
+      if (parsed >= 400 && parsed <= 599) codes.add(parsed);
+    }
+  }
+  for (const field of ['error', 'response', 'data', 'body', 'cause', 'details', 'errorDetails']) {
+    if (field in record) extractHttpStatusCodes(record[field], codes, depth + 1, seen);
+  }
+  return codes;
+}
+
+function hasTextHttpStatusCode(raw: string, statusCode: number): boolean {
+  const escaped = String(statusCode);
+  return new RegExp(
+    `(?:\\bHTTP(?:\\/\\d(?:\\.\\d)?)?\\s+|["']?(?:status|statusCode|code)["']?\\s*[:=]\\s*["']?|^\\s*)${escaped}(?=$|[\\s:;,.)\\]}"'])`,
+    'im',
+  ).test(raw);
+}
+
 export function isQuotaOrAuthError(err: unknown): { match: boolean; isQuota: boolean; isAuth: boolean; raw: string } {
   const raw = getGeminiErrorDiagnosticText(err).replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
-  const isQuota =
-    raw.includes('429') ||
-    raw.includes('RESOURCE_EXHAUSTED') ||
-    raw.toLowerCase().includes('quota');
+  const statusCodes = extractHttpStatusCodes(err);
+  const has429Code = statusCodes.has(429) || hasTextHttpStatusCode(raw, 429);
+  const has401Code = statusCodes.has(401) || hasTextHttpStatusCode(raw, 401);
+  const has403Code = statusCodes.has(403) || hasTextHttpStatusCode(raw, 403);
+  const hasInvalidKeySignal = isInvalidApiKeyError(raw);
+  const hasResourceExhausted = /\bRESOURCE_EXHAUSTED\b/.test(raw);
+  const hasQuotaWord = /\bquota(?:\s+(?:exceeded|exhausted|value|metric|id)|Value|Metric|Id)\b|\btoo many requests\b|\brate limit\b/i.test(raw);
+
+  const rawIsQuota = has429Code || hasResourceExhausted || hasQuotaWord;
+  const rawIsAuth =
+    has401Code ||
+    has403Code ||
+    /\bUNAUTHENTICATED\b/.test(raw) ||
+    /\bPERMISSION_DENIED\b/.test(raw) ||
+    hasInvalidKeySignal;
+
+  // Resolve mixed signals cleanly: an explicit 429 / RESOURCE_EXHAUSTED without
+  // invalid-key indicators is a project-level quota error, not a key auth error.
+  const isQuota = rawIsQuota && !hasInvalidKeySignal;
   const isAuth =
-    raw.includes('401') ||
-    raw.includes('403') ||
-    raw.includes('UNAUTHENTICATED') ||
-    raw.includes('PERMISSION_DENIED') ||
-    raw.includes('API_KEY_INVALID') ||
-    /invalid\s+(google\s+)?api[ _-]?key/i.test(raw) ||
-    raw.toLowerCase().includes('api key not valid') ||
-    raw.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED');
+    rawIsAuth &&
+    !(has429Code || hasResourceExhausted) &&
+    !(rawIsQuota && !has401Code && !/\bPERMISSION_DENIED\b/.test(raw) && !hasInvalidKeySignal);
   return { match: isQuota || isAuth, isQuota, isAuth, raw };
 }
 
@@ -770,13 +863,24 @@ function isInvalidApiKeyError(raw: string): boolean {
 
 function isTransientServerError(err: unknown): boolean {
   const raw = getGeminiErrorDiagnosticText(err);
+  const statusCodes = extractHttpStatusCodes(err);
   return (
-    raw.includes('503') ||
-    raw.includes('504') ||
-    raw.includes('DEADLINE_EXCEEDED') ||
-    raw.includes('UNAVAILABLE') ||
+    statusCodes.has(500) ||
+    statusCodes.has(502) ||
+    statusCodes.has(503) ||
+    statusCodes.has(504) ||
+    hasTextHttpStatusCode(raw, 500) ||
+    hasTextHttpStatusCode(raw, 502) ||
+    hasTextHttpStatusCode(raw, 503) ||
+    hasTextHttpStatusCode(raw, 504) ||
+    /\bINTERNAL\b/.test(raw) ||
+    /\bBAD_GATEWAY\b/.test(raw) ||
+    /\bDEADLINE_EXCEEDED\b/.test(raw) ||
+    /\bUNAVAILABLE\b/.test(raw) ||
     raw.includes('Przekroczono czas oczekiwania') ||
     raw.toLowerCase().includes('timed out') ||
+    raw.toLowerCase().includes('bad gateway') ||
+    raw.toLowerCase().includes('internal server error') ||
     raw.toLowerCase().includes('high demand') ||
     raw.toLowerCase().includes('temporarily unavailable')
   );
@@ -989,7 +1093,7 @@ export function markKeyCooldown(
     scope,
   );
   const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
-  const bucketOwner = isAuthError ? `key:${slotIndex}` : quotaGroupId;
+  const bucketOwner = isAuthError ? getAuthBucketOwner(slotIndex) : quotaGroupId;
   const bucketKey = getCooldownBucketKey(bucketOwner, normalizedModel, scope);
   modelCooldowns.set(bucketKey, {
     slotIndex,
@@ -1009,8 +1113,10 @@ export function clearKeyCooldown(
   model = 'default',
 ): void {
   const quotaGroupId = getQuotaGroupIdForSlot(slotIndex);
+  const envName = getSlotEnvName(slotIndex);
   modelCooldowns.delete(getCooldownBucketKey(quotaGroupId, model, scope));
-  modelCooldowns.delete(getCooldownBucketKey(`key:${slotIndex}`, model, scope));
+  modelCooldowns.delete(getCooldownBucketKey(`auth-env:${envName}`, model, scope));
+  permanentlyInvalidAuthByEnv.delete(envName);
 }
 
 export function getReadyGeminiKeyPool(
@@ -1041,8 +1147,9 @@ export function getOrderedKeyPool(
   const poolSize = pool.length;
   const cursor = ((roundRobinCursor % poolSize) + poolSize) % poolSize;
 
+  pruneExpiredAuthBlocks(now);
   const candidates = pool.filter(
-    (slot) => !excludeIndices?.has(slot.index) && !permanentlyInvalidAuthSlots.has(slot.index),
+    (slot) => !excludeIndices?.has(slot.index) && !getActivePermanentAuthBlock(slot.envName, now),
   );
   const ready: GeminiKeySlot[] = [];
   const cooling: Array<{ slot: GeminiKeySlot; until: number }> = [];
@@ -1240,9 +1347,11 @@ export async function runWithGeminiFailover<T>(
           if (!bypassCooldown) {
             markKeyCooldown(slot.index, check.isAuth, check.raw, scope, modelKey);
             if (check.isAuth && isInvalidApiKeyError(check.raw)) {
-              // API_KEY_INVALID/UNAUTHENTICATED is key-specific and remains blocked in this process.
-              permanentlyInvalidAuthSlots.add(slot.index);
-              permanentAuthMessages.set(slot.index, diag.readableMessage);
+              // API_KEY_INVALID/UNAUTHENTICATED is key-specific (keyed by envName) with TTL recovery.
+              permanentlyInvalidAuthByEnv.set(slot.envName, {
+                until: Date.now() + PERMANENT_AUTH_TTL_MS,
+                message: diag.readableMessage,
+              });
             }
           }
           if (check.isQuota) {

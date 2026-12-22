@@ -512,6 +512,8 @@ export interface GeminiQuotaStatusResponse {
   capacityTotal: number;
   quotaProjectGroupsCount: number;
   unmappedKeysCount: number;
+  coolingModelsCount?: number;
+  anyModelCoolingCount?: number;
   queuedCount: number;
   isQueueRunning: boolean;
   windowSec: number;
