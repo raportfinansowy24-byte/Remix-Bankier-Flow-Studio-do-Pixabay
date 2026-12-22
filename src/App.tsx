@@ -658,7 +658,13 @@ function StudioApp({
                 stockStateByEntry[entryId]?.clips ??
                 activeEntry.matchedStockClips ??
                 [];
-              if (stockClips.length < activeEntry.script.clips.length) {
+              // A complete local history entry does not prove that the server-side
+              // job still has the corresponding stock files. If the job API reports
+              // no stock scenes, force a fresh match instead of reusing stale URLs.
+              if (
+                data.hasStockScenes === false ||
+                stockClips.length < activeEntry.script.clips.length
+              ) {
                 stockClips =
                   (await matchStockForEntry(entryId, activeEntry.script)) ?? [];
               }
