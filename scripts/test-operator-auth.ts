@@ -582,16 +582,161 @@ async function run(): Promise<void> {
       assert.equal(okRes.status, 200);
     });
 
-    await check('logout revokes session server-side so replaying the cookie fails with 401', async () => {
+    await check('invalid credentials (wrong username or wrong password) return 401 without Set-Cookie', async () => {
+      resetOperatorAuthStateForTests();
+      const prevUser = process.env.OPERATOR_USERNAME;
+      process.env.OPERATOR_USERNAME = 'admin-op';
+      try {
+        // Default "operator" must fail when OPERATOR_USERNAME is customized
+        const badUserRes = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'operator', password: TEST_PASSWORD }),
+        });
+        assert.equal(badUserRes.status, 401);
+        assert.equal(badUserRes.headers.get('set-cookie'), null);
+        assert.equal(badUserRes.headers.get('cache-control'), 'no-store');
+
+        // Valid custom username + wrong password must fail without issuing a cookie
+        const badPwRes = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'admin-op', password: 'not-the-password' }),
+        });
+        assert.equal(badPwRes.status, 401);
+        assert.equal(badPwRes.headers.get('set-cookie'), null);
+
+        // Missing password must fail with 401 without issuing a cookie
+        const emptyPwRes = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'admin-op', password: '' }),
+        });
+        assert.equal(emptyPwRes.status, 401);
+        assert.equal(emptyPwRes.headers.get('set-cookie'), null);
+      } finally {
+        if (prevUser === undefined) delete process.env.OPERATOR_USERNAME;
+        else process.env.OPERATOR_USERNAME = prevUser;
+        resetOperatorAuthStateForTests();
+      }
+    });
+
+    await check('/api/auth/session handles unauthenticated, valid, tampered, malformed, and expired sessions', async () => {
+      // No cookie -> 200 authenticated:false with Cache-Control: no-store
+      const noCookieRes = await fetch(`${baseUrl}/api/auth/session`);
+      assert.equal(noCookieRes.status, 200);
+      assert.equal(noCookieRes.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await noCookieRes.json(), {
+        configured: true,
+        authenticated: false,
+      });
+
+      // Valid cookie -> 200 authenticated:true with username and ISO expiresAt
+      const validSessRes = await fetch(`${baseUrl}/api/auth/session`, {
+        headers: { Cookie: validCookieHeader },
+      });
+      assert.equal(validSessRes.status, 200);
+      assert.equal(validSessRes.headers.get('cache-control'), 'no-store');
+      const validSessBody = (await validSessRes.json()) as {
+        configured: boolean;
+        authenticated: boolean;
+        username?: string;
+        expiresAt?: string;
+      };
+      assert.equal(validSessBody.configured, true);
+      assert.equal(validSessBody.authenticated, true);
+      assert.equal(validSessBody.username, 'operator');
+      assert(validSessBody.expiresAt && Number.isFinite(Date.parse(validSessBody.expiresAt)));
+
+      // Malformed and tampered cookies -> 200 authenticated:false
+      for (const badCookie of [
+        `${OPERATOR_SESSION_COOKIE_NAME}=not-a-valid-token`,
+        `${OPERATOR_SESSION_COOKIE_NAME}=bad.sig.extra`,
+        `${OPERATOR_SESSION_COOKIE_NAME}=%E0%A4%A`,
+        `unrelated_cookie=abc123`,
+      ]) {
+        const res = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: badCookie },
+        });
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), { configured: true, authenticated: false });
+      }
+
+      // Expired session over HTTP -> session returns authenticated:false and protected route returns 401
+      const expToken = createOperatorSessionToken('operator', fakeNowMs);
+      assert(expToken);
+      const expCookie = `${OPERATOR_SESSION_COOKIE_NAME}=${encodeURIComponent(expToken.token)}`;
+      const savedNow = fakeNowMs;
+      fakeNowMs += (OPERATOR_SESSION_TTL_SECONDS + 1) * 1000;
+      try {
+        const expiredSessRes = await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: expCookie },
+        });
+        assert.equal(expiredSessRes.status, 200);
+        assert.deepEqual(await expiredSessRes.json(), { configured: true, authenticated: false });
+
+        const expiredApiRes = await fetch(`${baseUrl}/api/news`, {
+          headers: { Cookie: expCookie },
+        });
+        assert.equal(expiredApiRes.status, 401);
+        const expiredApiBody = (await expiredApiRes.json()) as { code?: string };
+        assert.equal(expiredApiBody.code, 'OPERATOR_AUTH_REQUIRED');
+      } finally {
+        fakeNowMs = savedNow;
+      }
+    });
+
+    await check('/api/auth/logout enforces CSRF, clears cookies safely, revokes server-side, and is idempotent', async () => {
+      // Cross-origin CSRF logout must be rejected with 403 and must NOT revoke the active session
+      const csrfLogout = await fetch(`${baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: {
+          Cookie: validCookieHeader,
+          Origin: 'https://evil.example.com',
+        },
+      });
+      assert.equal(csrfLogout.status, 403);
+      assert.equal(csrfLogout.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        (await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: validCookieHeader } }))
+          .status,
+        200,
+      );
+      const stillValidBody = (await (
+        await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: validCookieHeader } })
+      ).json()) as { authenticated: boolean };
+      assert.equal(stillValidBody.authenticated, true);
+
+      // Logout without cookie / with malformed cookie safely returns 200 and clears cookie
+      for (const headers of [
+        {} as Record<string, string>,
+        { Cookie: `${OPERATOR_SESSION_COOKIE_NAME}=malformed.token` },
+      ]) {
+        const anonLogout = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST', headers });
+        assert.equal(anonLogout.status, 200);
+        assert.equal(anonLogout.headers.get('cache-control'), 'no-store');
+        const cleared = anonLogout.headers.get('set-cookie') || '';
+        assert(cleared.includes('Max-Age=0'));
+        assert(/;\s*HttpOnly/i.test(cleared));
+        assert(/;\s*SameSite=Strict/i.test(cleared));
+        assert(/;\s*Secure/i.test(cleared));
+        assert.deepEqual(await anonLogout.json(), { ok: true, authenticated: false });
+      }
+
+      // Valid logout revokes the token server-side
       const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
         method: 'POST',
         headers: { Cookie: validCookieHeader },
       });
       assert.equal(logoutRes.status, 200);
+      assert.equal(logoutRes.headers.get('cache-control'), 'no-store');
       const clearCookie = logoutRes.headers.get('set-cookie') || '';
       assert(clearCookie.includes('Max-Age=0'));
+      assert(/;\s*HttpOnly/i.test(clearCookie));
+      assert(/;\s*SameSite=Strict/i.test(clearCookie));
+      assert(/;\s*Secure/i.test(clearCookie));
 
-      // Replaying the revoked token must fail immediately
+      // Replaying the revoked token must fail immediately on API and /api/auth/session
       assert.equal(
         (await fetch(`${baseUrl}/api/news`, { headers: { Cookie: validCookieHeader } })).status,
         401,
@@ -602,6 +747,14 @@ async function run(): Promise<void> {
       assert.equal(sessRes.status, 200);
       const sessBody = (await sessRes.json()) as { authenticated: boolean };
       assert.equal(sessBody.authenticated, false);
+
+      // Second logout with already-revoked cookie is safely idempotent
+      const secondLogout = await fetch(`${baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Cookie: validCookieHeader },
+      });
+      assert.equal(secondLogout.status, 200);
+      assert.deepEqual(await secondLogout.json(), { ok: true, authenticated: false });
     });
 
     await check('tracked catalog and CTR data files remain unmodified', () => {
