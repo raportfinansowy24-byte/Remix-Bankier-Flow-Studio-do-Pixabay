@@ -532,6 +532,7 @@ function StudioApp({
           ttsFullAudioUrl?: string | null;
           ttsDurationSec?: number;
           ttsResult?: GeneratedTtsResult | null;
+          renderStatus?: { status?: 'queued' | 'running' | 'completed' | 'failed'; error?: string } | null;
         };
         if (cancelled) return;
 
@@ -629,6 +630,67 @@ function StudioApp({
               return { ...item, stockJobId: jobId, ttsResult: recoveredTts };
             }),
           );
+        }
+
+        // Resume the original automatic pipeline after a page reload or interrupted
+        // session: TTS may already be safely cached/locked while MP4 assembly never
+        // started. Never launch a duplicate render or regenerate paid audio here.
+        const resumableTts =
+          recoveredTts ??
+          activeEntry.ttsResult ??
+          ttsStateByEntry[entryId]?.result ??
+          null;
+        const renderAlreadyHandled =
+          Boolean(data.assembledVideo) ||
+          data.renderStatus?.status === 'queued' ||
+          data.renderStatus?.status === 'running' ||
+          data.renderStatus?.status === 'completed' ||
+          data.renderStatus?.status === 'failed';
+
+        if (
+          resumableTts?.fullAudioUrl &&
+          !renderAlreadyHandled &&
+          !assemblingByEntry[entryId]?.loading
+        ) {
+          void (async () => {
+            try {
+              let stockClips =
+                stockStateByEntry[entryId]?.clips ??
+                activeEntry.matchedStockClips ??
+                [];
+              if (stockClips.length < activeEntry.script.clips.length) {
+                stockClips =
+                  (await matchStockForEntry(entryId, activeEntry.script)) ?? [];
+              }
+              if (stockClips.length < activeEntry.script.clips.length) {
+                setAssemblingByEntry((prev) => ({
+                  ...prev,
+                  [entryId]: {
+                    loading: false,
+                    error: 'Automatyczny montaż wznowiony, ale nie udało się odzyskać kompletu klipów 9:16.',
+                  },
+                }));
+                return;
+              }
+              await assembleShortVideoForEntry(
+                entryId,
+                activeEntry.script,
+                resumableTts,
+                stockClips,
+              );
+            } catch (resumeErr) {
+              setAssemblingByEntry((prev) => ({
+                ...prev,
+                [entryId]: {
+                  loading: false,
+                  error:
+                    resumeErr instanceof Error
+                      ? resumeErr.message
+                      : 'Nie udało się wznowić automatycznego montażu MP4.',
+                },
+              }));
+            }
+          })();
         }
       } catch {
         // Non-fatal job recovery check
