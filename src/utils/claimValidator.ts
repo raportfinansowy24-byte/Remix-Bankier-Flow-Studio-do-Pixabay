@@ -12,18 +12,17 @@ import {
   type StructuredOfferSnapshot,
 } from '../types.ts';
 import { reproduceCalculation } from './financialCalculatorMath.ts';
-import { normalizeVoiceoverForKaraokeDisplay } from './scriptQa.ts';
+import {
+  type CanonicalNumericToken,
+  extractCanonicalNumericTokens,
+  getCanonicalTokensForFact,
+  matchNumericTokenAgainstPool,
+  normalizeClaimUnit,
+} from './numericClaims.ts';
 
 export interface ClaimValidationOptions {
   nowIso?: string;
   requireAffiliateDisclosure?: boolean;
-}
-
-interface ParsedNumericToken {
-  value: number;
-  unit: string;
-  raw: string;
-  hasExplicitUnit: boolean;
 }
 
 const EDITORIAL_TO_LEGACY_ROLE_MAP: Record<EditorialSceneRole, StockSceneRole> = {
@@ -66,146 +65,119 @@ function normalizePolish(text: string): string {
     .trim();
 }
 
-function normalizeUnit(rawUnit: string): string {
-  const lower = String(rawUnit || '').trim().toLowerCase();
-  if (!lower) return '';
-  if (lower === '%' || lower.startsWith('proc')) return '%';
-  if (lower.startsWith('p.p') || lower.includes('punkt')) return 'p.p.';
-  if (lower === 'zł' || lower === 'pln') return 'zł';
-  if (lower === 'eur') return 'EUR';
-  if (lower === 'usd') return 'USD';
-  if (lower === 'chf') return 'CHF';
-  if (lower.startsWith('tys')) return 'tys.';
-  if (lower === 'mln') return 'mln';
-  if (lower === 'mld') return 'mld';
-  if (lower.startsWith('lat') || lower === 'r.') return 'lata';
-  if (lower.startsWith('mies')) return 'mies.';
-  return lower;
+function extractNumericTokensFromNarration(rawText: string): CanonicalNumericToken[] {
+  return extractCanonicalNumericTokens(rawText, { ignoreTrivialSingles: true });
 }
 
-const TOKEN_WITH_UNIT_RE =
-  /(-?\d+(?:[.,\s\u00A0]\d+)*)\s*(%|p\.p\.|pkt|punkt(?:ów|y)?\s*proc\.?|zł|pln|eur|usd|chf|tys\.|mln|mld|lat(?:a)?|mies\.|miesi(?:ąc|ące|ęcy)|r\.)/gi;
-
-const STANDALONE_NUM_RE = /(?:^|[^\p{L}\p{N}])(-?\d+(?:[.,]\d+)?)(?=$|[^\p{L}\p{N}])/gu;
-
-function parseNumberStr(rawNum: string): number | null {
-  const cleaned = rawNum.replace(/[\s\u00A0]/g, '').replace(',', '.');
-  const parsed = Number(cleaned);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function extractNumericTokensFromNarration(rawText: string): ParsedNumericToken[] {
-  const normalized = normalizeVoiceoverForKaraokeDisplay(rawText);
-  const tokens: ParsedNumericToken[] = [];
-  const matchedValuesWithUnits = new Set<number>();
-  const seenKeys = new Set<string>();
-
-  const maskedForStandalone = normalized.replace(TOKEN_WITH_UNIT_RE, (fullMatch, rawNum: string, rawUnit: string) => {
-    const val = parseNumberStr(rawNum || '');
-    const unit = normalizeUnit(rawUnit || '');
-    if (val !== null) {
-      matchedValuesWithUnits.add(val);
-      const key = `${val}|${unit}`;
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        tokens.push({ value: val, unit, raw: fullMatch.trim(), hasExplicitUnit: true });
-      }
-      return ' '.repeat(fullMatch.length);
-    }
-    return fullMatch;
-  });
-
-  for (const m of maskedForStandalone.matchAll(STANDALONE_NUM_RE)) {
-    const raw = m[1] || '';
-    const val = parseNumberStr(raw);
-    if (val === null) continue;
-    if (matchedValuesWithUnits.has(val)) continue;
-    // Ignore trivial scene-ordering/structural single digits like "1" unless fractional/large
-    const hasDecimal = /[.,]/.test(raw);
-    const isLikelyYear = Number.isInteger(val) && val >= 1990 && val <= 2040;
-    if (!hasDecimal && !isLikelyYear && Math.abs(val) <= 1) continue;
-    // Ignore common narrative idioms ("w 100%", "dwa razy", "nr 1", "krok 2")
-    const matchIndex = m.index ?? 0;
-    const prefix = maskedForStandalone.slice(Math.max(0, matchIndex - 14), matchIndex).toLowerCase();
-    if (/(?:krok|punkt|nr|numer|etap|scena)\s*$/i.test(prefix)) continue;
-
-    const unit = isLikelyYear ? 'rok' : '';
-    const key = `${val}|${unit}`;
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    tokens.push({
-      value: val,
-      unit,
-      raw: raw.trim(),
-      hasExplicitUnit: false,
-    });
+function dedupeTokens(tokens: CanonicalNumericToken[]): CanonicalNumericToken[] {
+  const result: CanonicalNumericToken[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    const key = `${tok.value}|${tok.unit}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(tok);
   }
-
-  return tokens;
+  return result;
 }
 
-function collectAllowedValuesFromFacts(facts: NewsFactItem[]): number[] {
-  const values = new Set<number>();
+function collectAllowedTokensFromFacts(facts: NewsFactItem[]): CanonicalNumericToken[] {
+  const collected: CanonicalNumericToken[] = [];
   for (const fact of facts) {
-    for (const tok of fact.numeric_tokens || []) {
-      if (Number.isFinite(tok.value)) values.add(tok.value);
-    }
-    for (const tok of extractNumericTokensFromNarration(fact.claim)) {
-      values.add(tok.value);
-    }
+    collected.push(...getCanonicalTokensForFact(fact));
   }
-  return Array.from(values);
+  return dedupeTokens(collected);
 }
 
-function collectAllowedValuesFromOffer(offer: StructuredOfferSnapshot | null | undefined): number[] {
+function collectAllowedTokensFromOffer(
+  offer: StructuredOfferSnapshot | null | undefined,
+): CanonicalNumericToken[] {
   if (!offer) return [];
-  const values = new Set<number>();
+  const collected: CanonicalNumericToken[] = [];
   if (typeof offer.value === 'number' && Number.isFinite(offer.value)) {
-    values.add(offer.value);
+    const unit = normalizeClaimUnit(offer.unit || '', offer.value);
+    collected.push({
+      value: offer.value,
+      unit,
+      raw: `${offer.value}${offer.unit ? ` ${offer.unit}` : ''}`,
+      hasExplicitUnit: Boolean(unit),
+    });
   }
   const combinedTexts = [...offer.conditions, ...offer.fees, ...offer.exclusions];
   for (const text of combinedTexts) {
-    for (const tok of extractNumericTokensFromNarration(text)) {
-      values.add(tok.value);
-    }
+    collected.push(...extractCanonicalNumericTokens(text));
   }
-  return Array.from(values);
+  return dedupeTokens(collected);
 }
 
-function collectAllowedValuesFromCalculation(
+function inferCalcInputUnit(key: string): string {
+  const lower = String(key || '').toLowerCase();
+  if (lower.endsWith('pln') || lower.includes('amountpln') || lower.includes('depositpln') || lower.includes('loanpln')) {
+    return 'zł';
+  }
+  if (lower.includes('percent') || lower.includes('rate')) return '%';
+  if (lower === 'months' || lower.endsWith('months')) return 'mies.';
+  if (lower === 'years' || lower.endsWith('years')) return 'lata';
+  if (lower === 'days' || lower.endsWith('days')) return 'dni';
+  return '';
+}
+
+function collectAllowedTokensFromCalculation(
   calc: FinancialCalculation | null | undefined,
-): number[] {
+): CanonicalNumericToken[] {
   if (!calc) return [];
-  const values = new Set<number>();
-  for (const raw of Object.values(calc.input_values || {})) {
+  const collected: CanonicalNumericToken[] = [];
+  for (const [key, raw] of Object.entries(calc.input_values || {})) {
     if (typeof raw === 'number' && Number.isFinite(raw)) {
-      values.add(raw);
+      const unit = inferCalcInputUnit(key);
+      collected.push({
+        value: raw,
+        unit,
+        raw: unit ? `${raw} ${unit}` : String(raw),
+        hasExplicitUnit: Boolean(unit),
+      });
     }
   }
   if (typeof calc.result?.primary_value === 'number' && Number.isFinite(calc.result.primary_value)) {
-    values.add(calc.result.primary_value);
-    values.add(Math.abs(calc.result.primary_value));
-    values.add(Math.round(calc.result.primary_value));
-    values.add(Math.round(Math.abs(calc.result.primary_value)));
+    const primaryUnit = normalizeClaimUnit(calc.result.unit || '', calc.result.primary_value);
+    const vals = new Set([
+      calc.result.primary_value,
+      Math.abs(calc.result.primary_value),
+      Math.round(calc.result.primary_value),
+      Math.round(Math.abs(calc.result.primary_value)),
+    ]);
+    for (const v of vals) {
+      collected.push({
+        value: v,
+        unit: primaryUnit,
+        raw: `${v}${primaryUnit ? ` ${primaryUnit}` : ''}`,
+        hasExplicitUnit: Boolean(primaryUnit),
+      });
+    }
   }
   for (const item of calc.result?.breakdown || []) {
     if (typeof item.value === 'number' && Number.isFinite(item.value)) {
-      values.add(item.value);
-      values.add(Math.abs(item.value));
-      values.add(Math.round(item.value));
-      values.add(Math.round(Math.abs(item.value)));
+      const itemUnit = normalizeClaimUnit(item.unit || '', item.value);
+      const vals = new Set([
+        item.value,
+        Math.abs(item.value),
+        Math.round(item.value),
+        Math.round(Math.abs(item.value)),
+      ]);
+      for (const v of vals) {
+        collected.push({
+          value: v,
+          unit: itemUnit,
+          raw: `${v}${itemUnit ? ` ${itemUnit}` : ''}`,
+          hasExplicitUnit: Boolean(itemUnit),
+        });
+      }
     }
   }
   for (const assumption of calc.assumptions || []) {
-    for (const tok of extractNumericTokensFromNarration(assumption)) {
-      values.add(tok.value);
-    }
+    collected.push(...extractCanonicalNumericTokens(assumption));
   }
-  return Array.from(values);
-}
-
-function valueMatchesPool(candidate: number, pool: number[]): boolean {
-  return pool.some((allowed) => Math.abs(allowed - candidate) <= 0.021);
+  return dedupeTokens(collected);
 }
 
 function isValidHttpUrl(raw: string): boolean {
@@ -393,10 +365,12 @@ export function validateEditorialCommercialClaims(
   }
 
   const newsFacts = script.newsFacts || [];
+  const articleNewsFacts = newsFacts.filter((f) => f.scope !== 'headline_hook_only');
   const factById = new Map<string, NewsFactItem>(newsFacts.map((f) => [f.fact_id, f]));
-  const allNewsNumbers = collectAllowedValuesFromFacts(newsFacts);
-  const allOfferNumbers = collectAllowedValuesFromOffer(structuredOffer);
-  const allCalcNumbers = collectAllowedValuesFromCalculation(script.calculation);
+  const allNewsTokens = collectAllowedTokensFromFacts(newsFacts);
+  const articleNewsTokens = collectAllowedTokensFromFacts(articleNewsFacts);
+  const allOfferTokens = collectAllowedTokensFromOffer(structuredOffer);
+  const allCalcTokens = collectAllowedTokensFromCalculation(script.calculation);
 
   // Freshness & relevance checks when an offer is active
   if (hasActiveProductOffer) {
@@ -491,16 +465,24 @@ export function validateEditorialCommercialClaims(
 
     // Rule 1: Every editorial fact must have a verified source URL & date
     if (origin === 'news' || role === 'news_fact') {
-      const linkedFacts = (clip.factIds || [])
+      const linkedFactsRaw = (clip.factIds || [])
         .map((id) => factById.get(id))
         .filter((f): f is NewsFactItem => Boolean(f));
+      const linkedFacts =
+        role === 'hook'
+          ? linkedFactsRaw
+          : linkedFactsRaw.filter((f) => f.scope !== 'headline_hook_only');
 
       if (!clip.factIds || clip.factIds.length === 0 || linkedFacts.length === 0) {
+        const usedHookOnlyOutOfScope =
+          role !== 'hook' && linkedFactsRaw.some((f) => f.scope === 'headline_hook_only');
         pushIssue({
           code: 'UNATTRIBUTED_NEWS_FACT',
           severity: 'critical',
           clipIndex: clip.index,
-          message: `Scena ${clip.index} (${role}) przedstawia fakt z newsa bez powiązanego factIds w newsFacts[].`,
+          message: usedHookOnlyOutOfScope
+            ? `Scena ${clip.index} (${role}) odwołuje się do faktu wyłącznie z tytułu artykułu (headline_hook_only), który wolno używać tylko w scenie 1 (hook).`
+            : `Scena ${clip.index} (${role}) przedstawia fakt z newsa bez powiązanego factIds w newsFacts[].`,
         });
       } else {
         for (const fact of linkedFacts) {
@@ -547,18 +529,27 @@ export function validateEditorialCommercialClaims(
 
         if (
           typeof structuredOffer.value === 'number' &&
-          origin === 'news' &&
-          !valueMatchesPool(structuredOffer.value, allNewsNumbers)
+          origin === 'news'
         ) {
-          const tokensInClip = extractNumericTokensFromNarration(combinedClipText);
-          if (tokensInClip.some((t) => Math.abs(t.value - structuredOffer.value!) <= 0.021)) {
-            pushIssue({
-              code: 'OFFER_PRESENTED_AS_NEWS_FACT',
-              severity: 'critical',
-              clipIndex: clip.index,
-              message: `Scena ${clip.index} (${role}) przypisuje wartość liczbową oferty (${structuredOffer.value} ${structuredOffer.unit}) do faktu redakcyjnego.`,
-              evidence: clip.voiceoverPl,
-            });
+          const offerUnit = normalizeClaimUnit(structuredOffer.unit || '', structuredOffer.value);
+          const offerToken: CanonicalNumericToken = {
+            value: structuredOffer.value,
+            unit: offerUnit,
+            raw: `${structuredOffer.value} ${structuredOffer.unit}`,
+            hasExplicitUnit: Boolean(offerUnit),
+          };
+          const scopeNewsPool = role === 'hook' ? allNewsTokens : articleNewsTokens;
+          if (matchNumericTokenAgainstPool(offerToken, scopeNewsPool).status !== 'exact_match') {
+            const tokensInClip = extractNumericTokensFromNarration(combinedClipText);
+            if (tokensInClip.some((t) => Math.abs(t.value - structuredOffer.value!) <= 0.021)) {
+              pushIssue({
+                code: 'OFFER_PRESENTED_AS_NEWS_FACT',
+                severity: 'critical',
+                clipIndex: clip.index,
+                message: `Scena ${clip.index} (${role}) przypisuje wartość liczbową oferty (${structuredOffer.value} ${structuredOffer.unit}) do faktu redakcyjnego.`,
+                evidence: clip.voiceoverPl,
+              });
+            }
           }
         }
       }
@@ -585,32 +576,45 @@ export function validateEditorialCommercialClaims(
       }
     }
 
-    // Rule 2 & Rule 4: Numeric verification & unit accuracy
+    // Rule 2 & Rule 4: Canonical (value, unit) verification & unit accuracy
     const clipTokens = extractNumericTokensFromNarration(combinedClipText);
-    let allowedNumbersForClip: number[] = [];
+    let allowedTokensForClip: CanonicalNumericToken[] = [];
     if (origin === 'news') {
       const linkedFacts = (clip.factIds || [])
         .map((id) => factById.get(id))
-        .filter((f): f is NewsFactItem => Boolean(f));
-      allowedNumbersForClip = collectAllowedValuesFromFacts(
-        linkedFacts.length > 0 ? linkedFacts : newsFacts,
+        .filter((f): f is NewsFactItem => Boolean(f))
+        .filter((f) => role === 'hook' || f.scope !== 'headline_hook_only');
+      const fallbackFacts = role === 'hook' ? newsFacts : articleNewsFacts;
+      allowedTokensForClip = collectAllowedTokensFromFacts(
+        linkedFacts.length > 0 ? linkedFacts : fallbackFacts,
       );
     } else if (origin === 'offer') {
-      allowedNumbersForClip = allOfferNumbers;
+      allowedTokensForClip = allOfferTokens;
     } else if (origin === 'calculation') {
-      allowedNumbersForClip = allCalcNumbers;
+      allowedTokensForClip = allCalcTokens;
     } else {
-      // 'editorial' framing scenes can reference verified news facts or calculations, never invent new numbers
-      allowedNumbersForClip = [...allNewsNumbers, ...allCalcNumbers];
+      // 'editorial' framing scenes can reference verified facts or calculations, never invent new numbers.
+      // Title-only (`headline_hook_only`) facts are permitted solely in Scene 1 (`hook`).
+      const scopedNewsTokens = role === 'hook' ? allNewsTokens : articleNewsTokens;
+      allowedTokensForClip = [...scopedNewsTokens, ...allCalcTokens];
     }
 
     for (const token of clipTokens) {
-      if (!valueMatchesPool(token.value, allowedNumbersForClip)) {
+      const matchResult = matchNumericTokenAgainstPool(token, allowedTokensForClip);
+      if (matchResult.status === 'not_found') {
         pushIssue({
           code: 'UNVERIFIED_NUMBER_IN_NARRATION',
           severity: 'critical',
           clipIndex: clip.index,
           message: `Niezweryfikowana liczba "${token.raw}" w scenie ${clip.index} (${role} / ${origin}) — brak potwierdzenia w przypisanym źródle danych.`,
+          evidence: combinedClipText,
+        });
+      } else if (matchResult.status === 'unit_mismatch') {
+        pushIssue({
+          code: 'INVALID_OR_MISSING_UNIT',
+          severity: 'critical',
+          clipIndex: clip.index,
+          message: `Niezgodna jednostka lub waluta dla "${token.raw}" w scenie ${clip.index} (${role} / ${origin}) — w przypisanym źródle występuje "${matchResult.expectedUnits.join(' / ')}", a nie "${token.unit}".`,
           evidence: combinedClipText,
         });
       }
@@ -790,13 +794,21 @@ export function validateEditorialCommercialClaims(
     }
 
     const ctaTokens = extractNumericTokensFromNarration(ctaText);
-    const allowedCtaPool = [...allOfferNumbers, ...allCalcNumbers, ...allNewsNumbers];
+    const allowedCtaPool = [...allOfferTokens, ...allCalcTokens, ...articleNewsTokens];
     for (const tok of ctaTokens) {
-      if (!valueMatchesPool(tok.value, allowedCtaPool)) {
+      const matchResult = matchNumericTokenAgainstPool(tok, allowedCtaPool);
+      if (matchResult.status === 'not_found') {
         pushIssue({
           code: 'CTA_UNSUPPORTED_PROMISE',
           severity: 'critical',
           message: `CTA wymienia niepotwierdzoną wartość liczbową "${tok.raw}" nieobecną w danych oferty/obliczenia.`,
+          evidence: tok.raw,
+        });
+      } else if (matchResult.status === 'unit_mismatch') {
+        pushIssue({
+          code: 'INVALID_OR_MISSING_UNIT',
+          severity: 'critical',
+          message: `CTA używa niezgodnej jednostki lub waluty dla "${tok.raw}" (oczekiwano "${matchResult.expectedUnits.join(' / ')}", otrzymano "${tok.unit}").`,
           evidence: tok.raw,
         });
       }

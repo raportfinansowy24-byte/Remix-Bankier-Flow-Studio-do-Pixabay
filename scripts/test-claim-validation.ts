@@ -10,8 +10,14 @@ import {
 import {
   buildStructuredNewsFacts,
   extractNumericTokensFromText,
+  resolveHookNewsAttribution,
   selectNewsFactIdsForText,
 } from '../server/editorialFacts.ts';
+import {
+  extractCanonicalNumericTokens,
+  getCanonicalTokensForFact,
+  matchNumericTokenAgainstPool,
+} from '../src/utils/numericClaims.ts';
 import { selectProofScenePromotionIndices } from '../server/sceneQaNormalization.ts';
 import {
   inferEditorialRoleFromLegacyRole,
@@ -778,6 +784,282 @@ function main() {
     wordLimitErrors.length,
     1,
     `Expected exactly 1 deduplicated 52-word error, got: ${JSON.stringify(wordLimitErrors)}`,
+  );
+
+  // Regression 6: Canonical scale + currency normalization (tys./mln/mld + Polish word forms)
+  const okiTitleTok = extractCanonicalNumericTokens('Nowe konto OKI: Inwestuj do 100 tys. zł bez podatku Belki');
+  const okiDigitsTok = extractCanonicalNumericTokens('Do 100 000 zł bez podatku.');
+  const okiWordsTok = extractCanonicalNumericTokens('Inwestuj do stu tysięcy złotych bez podatku.');
+  assert.deepEqual(
+    okiTitleTok.map((t) => [t.value, t.unit]),
+    [[100000, 'zł']],
+  );
+  assert.deepEqual(
+    okiDigitsTok.map((t) => [t.value, t.unit]),
+    [[100000, 'zł']],
+  );
+  assert.deepEqual(
+    okiWordsTok.map((t) => [t.value, t.unit]),
+    [[100000, 'zł']],
+  );
+  assert.equal(matchNumericTokenAgainstPool(okiDigitsTok[0], okiTitleTok).status, 'exact_match');
+  assert.equal(matchNumericTokenAgainstPool(okiWordsTok[0], okiTitleTok).status, 'exact_match');
+
+  const mlnTok = extractCanonicalNumericTokens('Program na 2,5 mln zł');
+  const mlnFullTok = extractCanonicalNumericTokens('Kwota 2 500 000 zł');
+  assert.equal(mlnTok[0].value, 2_500_000);
+  assert.equal(mlnTok[0].unit, 'zł');
+  assert.equal(matchNumericTokenAgainstPool(mlnFullTok[0], mlnTok).status, 'exact_match');
+
+  const mldEuroTok = extractCanonicalNumericTokens('Wartość 1,2 mld euro');
+  const mldEurFullTok = extractCanonicalNumericTokens('Wynosi 1 200 000 000 EUR');
+  assert.equal(mldEuroTok[0].value, 1_200_000_000);
+  assert.equal(mldEuroTok[0].unit, 'EUR');
+  assert.equal(matchNumericTokenAgainstPool(mldEurFullTok[0], mldEuroTok).status, 'exact_match');
+
+  const fiftyThousandWordsTok = extractCanonicalNumericTokens('Limit 50 tysięcy złotych');
+  assert.deepEqual(
+    fiftyThousandWordsTok.map((t) => [t.value, t.unit]),
+    [[50000, 'zł']],
+  );
+
+  // Legacy stored token `{ value: 100, unit: 'tys.' }` still resolves to canonical 100000|zł from claim text
+  const legacyOkiFact: NewsFactItem = {
+    fact_id: 'nf-legacy-oki',
+    claim: 'Nowe konto OKI: Inwestuj do 100 tys. zł bez podatku Belki',
+    numeric_tokens: [{ value: 100, unit: 'tys.', raw: '100 tys.' }],
+    source_name: 'Bankier.pl',
+    source_url: 'https://www.bankier.pl/wiadomosc/oki.html',
+    publication_date: '2026-12-22T09:00:00.000Z',
+    retrieved_at: '2026-12-22T09:10:00.000Z',
+    verification_status: 'verified_source',
+  };
+  const canonicalLegacyTokens = getCanonicalTokensForFact(legacyOkiFact);
+  assert.deepEqual(
+    canonicalLegacyTokens.map((t) => [t.value, t.unit]),
+    [[100000, 'zł']],
+  );
+  assert.equal(
+    matchNumericTokenAgainstPool(extractCanonicalNumericTokens('100 000 EUR')[0], canonicalLegacyTokens).status,
+    'unit_mismatch',
+  );
+
+  // Regression 7: Year vs duration distinction ("2037 r." is 'rok', "77 lat" is 'lata')
+  const yearDurTokens = extractCanonicalNumericTokens('Zmiany od 2037 r. dla osób do 77 lat.');
+  assert.deepEqual(
+    yearDurTokens.map((t) => [t.value, t.unit]),
+    [
+      [2037, 'rok'],
+      [77, 'lata'],
+    ],
+  );
+
+  // Regression 8: OKI headline-only number creates `headline_hook_only` fact scoped ONLY to Scene 1 (hook)
+  const okiFacts = buildStructuredNewsFacts({
+    articleTitle: 'Nowe konto OKI: Inwestuj do 100 tys. zł bez podatku Belki',
+    articleUrl: 'https://www.bankier.pl/wiadomosc/nowe-konto-oki.html',
+    sourceName: 'Bankier.pl',
+    articleFacts: ['Ministerstwo przedstawiło projekt nowego konta bez podatku Belki.'],
+    summary: 'Rozwiązanie ma zachęcić Polaków do długoterminowego oszczędzania.',
+    source: 'bankier-rss',
+  });
+  const titleHookFact = okiFacts.find((f) => f.scope === 'headline_hook_only');
+  assert.ok(titleHookFact, 'Expected headline_hook_only fact for 100 tys. zł from title');
+  assert.equal(titleHookFact.fact_id, 'nf-title-hook');
+  assert.deepEqual(
+    selectNewsFactIdsForText('100 000 zł bez podatku', okiFacts, [], { allowHeadlineHookOnly: false }),
+    [],
+    'Middle scenes must not link headline_hook_only facts',
+  );
+  assert.deepEqual(
+    selectNewsFactIdsForText('100 000 zł bez podatku', okiFacts, [], { allowHeadlineHookOnly: true }),
+    ['nf-title-hook'],
+  );
+
+  // Title-only article (no articleFacts/summary) stays unscoped so full script remains valid
+  const titleOnlyFacts = buildStructuredNewsFacts({
+    articleTitle: 'Nowe konto OKI: Inwestuj do 100 tys. zł bez podatku Belki',
+    articleUrl: 'https://www.bankier.pl/wiadomosc/oki-title-only.html',
+    source: 'bankier-rss',
+  });
+  assert.equal(titleOnlyFacts.length, 1);
+  assert.equal(titleOnlyFacts[0].scope, undefined);
+
+  // Regression 9: resolveHookNewsAttribution auto-promotes numeric editorial hook to news
+  const promotedHook = resolveHookNewsAttribution({
+    text: 'Nowe konto: inwestuj do 100 000 zł bez podatku!',
+    facts: okiFacts,
+    structuredOfferProvider: 'PKO Bank Polski',
+  });
+  assert.equal(promotedHook.shouldPromoteToNews, true);
+  assert.deepEqual(promotedHook.factIds, ['nf-title-hook']);
+
+  const wordPromotedHook = resolveHookNewsAttribution({
+    text: 'Nawet sto tysięcy złotych bez podatku Belki?',
+    facts: okiFacts,
+  });
+  assert.equal(wordPromotedHook.shouldPromoteToNews, true);
+  assert.deepEqual(wordPromotedHook.factIds, ['nf-title-hook']);
+
+  const editorialHookNoNum = resolveHookNewsAttribution({
+    text: 'Czy nowe konto naprawdę zmienia zasady gry?',
+    facts: okiFacts,
+  });
+  assert.equal(editorialHookNoNum.shouldPromoteToNews, false);
+
+  const offerProviderHook = resolveHookNewsAttribution({
+    text: 'PKO Bank Polski daje 100 000 zł bez podatku?',
+    facts: okiFacts,
+    structuredOfferProvider: 'PKO Bank Polski',
+  });
+  assert.equal(offerProviderHook.shouldPromoteToNews, false);
+
+  // Regression 10: Claim Validation accepts 100 000 zł in Scene 1 (hook), blocks in Scene 2, blocks wrong value & wrong unit
+  const okiValidScript: GeneratedScript = {
+    ...editorialOnly,
+    newsFacts: okiFacts,
+    clips: [
+      makeClip({
+        index: 1,
+        role: 'hook',
+        sceneRole: 'hook',
+        dataOrigin: 'news',
+        factIds: ['nf-title-hook'],
+        voiceoverPl: 'Nowe konto pozwala inwestować do stu tysięcy złotych bez podatku.',
+        onScreenText: 'DO 100 000 ZŁ BEZ PODATKU',
+      }),
+      makeClip({
+        index: 2,
+        role: 'fact',
+        sceneRole: 'news_fact',
+        dataOrigin: 'news',
+        factIds: ['nf-1'],
+        voiceoverPl: 'Ministerstwo opisało projekt konta bez podatku Belki.',
+        onScreenText: 'PROJEKT BEZ PODATKU BELKI',
+      }),
+      makeClip({
+        index: 3,
+        role: 'context',
+        sceneRole: 'viewer_impact',
+        dataOrigin: 'editorial',
+        voiceoverPl: 'To może wspierać długoterminowe oszczędzanie.',
+        onScreenText: 'DŁUGOTERMINOWE OSZCZĘDZANIE',
+      }),
+      makeClip({
+        index: 4,
+        role: 'payoff_cta',
+        sceneRole: 'cta',
+        dataOrigin: 'editorial',
+        voiceoverPl: 'Obserwuj kanał po kolejne analizy.',
+        onScreenText: 'OBSERWUJ KANAŁ',
+      }),
+    ],
+  };
+  const okiValidReport = validateEditorialCommercialClaims(okiValidScript);
+  assert.equal(
+    okiValidReport.passed,
+    true,
+    `Expected OKI Scene 1 hook to pass, got: ${JSON.stringify(okiValidReport.issues)}`,
+  );
+
+  // Scene 2 citing headline_hook_only MUST fail
+  const okiMidSceneScript: GeneratedScript = {
+    ...okiValidScript,
+    clips: [
+      okiValidScript.clips[0],
+      makeClip({
+        index: 2,
+        role: 'fact',
+        sceneRole: 'news_fact',
+        dataOrigin: 'news',
+        factIds: ['nf-title-hook'],
+        voiceoverPl: 'Limit sięga 100 000 zł bez podatku.',
+        onScreenText: 'LIMIT 100 000 ZŁ',
+      }),
+      ...okiValidScript.clips.slice(2),
+    ],
+  };
+  const okiMidSceneReport = validateEditorialCommercialClaims(okiMidSceneScript);
+  assert.equal(okiMidSceneReport.passed, false);
+  assert.ok(okiMidSceneReport.issues.some((i) => i.code === 'UNATTRIBUTED_NEWS_FACT'));
+  assert.ok(okiMidSceneReport.issues.some((i) => i.code === 'UNVERIFIED_NUMBER_IN_NARRATION'));
+
+  // Wrong number (150 000 zł vs 100 tys. zł) MUST fail UNVERIFIED_NUMBER_IN_NARRATION
+  const okiWrongNumScript: GeneratedScript = {
+    ...okiValidScript,
+    clips: [
+      makeClip({
+        index: 1,
+        role: 'hook',
+        sceneRole: 'hook',
+        dataOrigin: 'news',
+        factIds: ['nf-title-hook'],
+        voiceoverPl: 'Nowe konto pozwala inwestować do 150 000 zł bez podatku.',
+        onScreenText: 'DO 150 000 ZŁ',
+      }),
+      ...okiValidScript.clips.slice(1),
+    ],
+  };
+  const okiWrongNumReport = validateEditorialCommercialClaims(okiWrongNumScript);
+  assert.equal(okiWrongNumReport.passed, false);
+  assert.ok(okiWrongNumReport.issues.some((i) => i.code === 'UNVERIFIED_NUMBER_IN_NARRATION'));
+
+  // Wrong currency (100 000 EUR vs 100 tys. zł) MUST fail INVALID_OR_MISSING_UNIT
+  const okiWrongCurrencyScript: GeneratedScript = {
+    ...okiValidScript,
+    clips: [
+      makeClip({
+        index: 1,
+        role: 'hook',
+        sceneRole: 'hook',
+        dataOrigin: 'news',
+        factIds: ['nf-title-hook'],
+        voiceoverPl: 'Nowe konto pozwala inwestować do 100 000 EUR bez podatku.',
+        onScreenText: 'DO 100 000 EUR',
+      }),
+      ...okiValidScript.clips.slice(1),
+    ],
+  };
+  const okiWrongCurrencyReport = validateEditorialCommercialClaims(okiWrongCurrencyScript);
+  assert.equal(okiWrongCurrencyReport.passed, false);
+  assert.ok(
+    okiWrongCurrencyReport.issues.some((i) => i.code === 'INVALID_OR_MISSING_UNIT'),
+    `Expected INVALID_OR_MISSING_UNIT for EUR vs zł, got: ${JSON.stringify(okiWrongCurrencyReport.issues)}`,
+  );
+
+  // Wrong unit (1,5% vs 1,5 p.p.) MUST fail INVALID_OR_MISSING_UNIT
+  const ppFact: NewsFactItem = {
+    fact_id: 'nf-pp',
+    claim: 'Różnica wzrosła o 1,5 p.p. rok do roku.',
+    numeric_tokens: extractNumericTokensFromText('Różnica wzrosła o 1,5 p.p. rok do roku.'),
+    source_name: 'Bankier.pl',
+    source_url: 'https://www.bankier.pl/wiadomosc/pp.html',
+    publication_date: '2026-12-22T09:00:00.000Z',
+    retrieved_at: '2026-12-22T09:10:00.000Z',
+    verification_status: 'verified_source',
+  };
+  const ppMismatchScript: GeneratedScript = {
+    ...editorialOnly,
+    newsFacts: [ppFact],
+    clips: [
+      editorialOnly.clips[0],
+      makeClip({
+        index: 2,
+        role: 'fact',
+        sceneRole: 'news_fact',
+        dataOrigin: 'news',
+        factIds: ['nf-pp'],
+        voiceoverPl: 'Różnica wzrosła o 1,5% rok do roku.',
+        onScreenText: 'WZROST O 1,5%',
+      }),
+      ...editorialOnly.clips.slice(2),
+    ],
+  };
+  const ppMismatchReport = validateEditorialCommercialClaims(ppMismatchScript);
+  assert.equal(ppMismatchReport.passed, false);
+  assert.ok(
+    ppMismatchReport.issues.some((i) => i.code === 'INVALID_OR_MISSING_UNIT'),
+    `Expected INVALID_OR_MISSING_UNIT for % vs p.p., got: ${JSON.stringify(ppMismatchReport.issues)}`,
   );
 
   console.log('ALL CLAIM VALIDATION TESTS PASSED');

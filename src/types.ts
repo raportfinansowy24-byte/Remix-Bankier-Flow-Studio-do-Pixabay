@@ -267,6 +267,7 @@ export interface NewsFactItem {
   publication_date: string;
   retrieved_at: string;
   verification_status: NewsVerificationStatus;
+  scope?: 'article' | 'headline_hook_only';
 }
 
 export type OfferFreshnessStatus =

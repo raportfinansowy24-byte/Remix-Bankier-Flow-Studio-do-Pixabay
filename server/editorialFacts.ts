@@ -4,7 +4,15 @@ import {
   type NewsItem,
   type NewsVerificationStatus,
 } from '../src/types.ts';
-import { normalizeVoiceoverForKaraokeDisplay } from '../src/utils/scriptQa.ts';
+import {
+  extractCanonicalNumericTokens,
+  getCanonicalTokensForFact,
+  matchNumericTokenAgainstPool,
+  normalizeClaimUnit,
+  tokenKey,
+} from '../src/utils/numericClaims.ts';
+
+export { normalizeClaimUnit };
 
 export interface ExtractEditorialFactsInput {
   articleTitle: string;
@@ -18,71 +26,31 @@ export interface ExtractEditorialFactsInput {
   source?: NewsItem['source'];
 }
 
-const NUMERIC_WITH_UNIT_REGEX =
-  /(\d+(?:[.,\s\u00A0]\d+)*)\s*(%|p\.p\.|pkt|punkt(?:ów|y)?\s*proc\.?|zł|pln|eur|usd|chf|tys\.|mln|mld|lat(?:a)?|mies\.|miesi(?:ąc|ące|ęcy)|r\.)/gi;
-
-const STANDALONE_YEAR_OR_NUMBER_REGEX = /\b((?:19|20)\d{2}|\d+(?:[.,]\d+)?)\b/g;
-
-function normalizeNumericValue(rawNum: string): number | null {
-  const cleaned = rawNum.replace(/[\s\u00A0]/g, '').replace(',', '.');
-  const parsed = Number(cleaned);
-  return Number.isFinite(parsed) ? parsed : null;
+export interface SelectNewsFactIdsOptions {
+  allowHeadlineHookOnly?: boolean;
 }
 
-export function normalizeClaimUnit(rawUnit: string): string {
-  const lower = String(rawUnit || '').trim().toLowerCase();
-  if (!lower) return '';
-  if (lower === '%' || lower.startsWith('proc')) return '%';
-  if (lower.startsWith('p.p') || lower.includes('punkt')) return 'p.p.';
-  if (lower === 'zł' || lower === 'pln') return 'zł';
-  if (lower === 'eur') return 'EUR';
-  if (lower === 'usd') return 'USD';
-  if (lower === 'chf') return 'CHF';
-  if (lower.startsWith('tys')) return 'tys.';
-  if (lower === 'mln') return 'mln';
-  if (lower === 'mld') return 'mld';
-  if (lower.startsWith('lat') || lower === 'r.') return 'lata';
-  if (lower.startsWith('mies')) return 'mies.';
-  return lower;
+export interface HookNewsAttributionResult {
+  shouldPromoteToNews: boolean;
+  factIds: string[];
 }
 
 export function extractNumericTokensFromText(rawText: string): NewsFactNumericToken[] {
-  const normalizedText = normalizeVoiceoverForKaraokeDisplay(rawText);
-  const tokens: NewsFactNumericToken[] = [];
-  const seen = new Set<string>();
+  return extractCanonicalNumericTokens(rawText).map(({ value, unit, raw }) => ({
+    value,
+    unit,
+    raw,
+  }));
+}
 
-  const maskedForStandalone = normalizedText.replace(
-    NUMERIC_WITH_UNIT_REGEX,
-    (fullMatch, rawNum: string, rawUnit: string) => {
-      const value = normalizeNumericValue(rawNum || '');
-      const unit = normalizeClaimUnit(rawUnit || '');
-      if (value === null) return fullMatch;
-      const key = `${value}|${unit}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        tokens.push({ value, unit, raw: fullMatch.trim() });
-      }
-      return ' '.repeat(fullMatch.length);
-    },
-  );
-
-  for (const match of maskedForStandalone.matchAll(STANDALONE_YEAR_OR_NUMBER_REGEX)) {
-    const raw = match[1] || '';
-    const value = normalizeNumericValue(raw);
-    if (value === null) continue;
-    // Skip if already represented at this value with an explicit unit
-    const alreadyWithUnit = tokens.some((t) => t.value === value && t.unit !== '');
-    if (alreadyWithUnit) continue;
-    const isYear = Number.isInteger(value) && value >= 1990 && value <= 2040;
-    const unit = isYear ? 'rok' : '';
-    const key = `${value}|${unit}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      tokens.push({ value, unit, raw });
-    }
-  }
-
-  return tokens;
+function normalizePolishForMatch(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function inferVerificationStatus(input: ExtractEditorialFactsInput): NewsVerificationStatus {
@@ -123,6 +91,8 @@ function sanitizeEditorialClaim(raw: string): string {
 
 /**
  * Extracts strictly editorial NewsFactItem[] without ever reading or mixing offer data.
+ * Numbers appearing ONLY in the article title (when summary/articleFacts already exist)
+ * are stored as a dedicated `headline_hook_only` fact so only Scene 1 (`hook`) can cite them.
  */
 export function buildStructuredNewsFacts(
   input: ExtractEditorialFactsInput,
@@ -154,29 +124,30 @@ export function buildStructuredNewsFacts(
       .split(/(?<=[.!?])\s+/)
       .map((s) => s.trim())
       .filter((s) => s.length >= 12);
-    const articleFactNumbers = new Set(
-      candidates.flatMap((claim) => extractNumericTokensFromText(claim).map((token) => `${token.value}|${token.unit}`)),
+    const articleFactKeys = new Set(
+      candidates.flatMap((claim) => extractCanonicalNumericTokens(claim).map((token) => tokenKey(token))),
     );
     for (const sentence of sentences) {
-      const sentenceTokens = extractNumericTokensFromText(sentence);
+      const sentenceTokens = extractCanonicalNumericTokens(sentence);
       const addsUncoveredNumber = sentenceTokens.some(
-        (token) => !articleFactNumbers.has(`${token.value}|${token.unit}`),
+        (token) => !articleFactKeys.has(tokenKey(token)),
       );
       if (addsUncoveredNumber) {
         pushClaim(sentence);
         for (const token of sentenceTokens) {
-          articleFactNumbers.add(`${token.value}|${token.unit}`);
+          articleFactKeys.add(tokenKey(token));
         }
       }
       if (candidates.length >= Math.max(4, (input.articleFacts || []).length + 4)) break;
     }
   }
 
-  if (candidates.length === 0) {
+  const titleOnly = candidates.length === 0;
+  if (titleOnly) {
     pushClaim(input.articleTitle);
   }
 
-  return candidates.map((claim, idx) => ({
+  const facts: NewsFactItem[] = candidates.map((claim, idx) => ({
     fact_id: `nf-${idx + 1}`,
     claim,
     numeric_tokens: extractNumericTokensFromText(claim),
@@ -186,6 +157,32 @@ export function buildStructuredNewsFacts(
     retrieved_at: retrievedAt,
     verification_status: verificationStatus,
   }));
+
+  if (!titleOnly) {
+    const cleanedTitle = sanitizeEditorialClaim(input.articleTitle || '');
+    if (cleanedTitle.length >= 8 && !seenClaims.has(cleanedTitle.toLowerCase())) {
+      const titleTokens = extractCanonicalNumericTokens(cleanedTitle);
+      const coveredTokens = facts.flatMap((fact) => getCanonicalTokensForFact(fact));
+      const addsUncoveredHeadlineNumber = titleTokens.some(
+        (token) => matchNumericTokenAgainstPool(token, coveredTokens).status !== 'exact_match',
+      );
+      if (addsUncoveredHeadlineNumber) {
+        facts.push({
+          fact_id: 'nf-title-hook',
+          claim: cleanedTitle,
+          numeric_tokens: titleTokens.map(({ value, unit, raw }) => ({ value, unit, raw })),
+          source_name: sourceName,
+          source_url: sourceUrl,
+          publication_date: publicationDate,
+          retrieved_at: retrievedAt,
+          verification_status: verificationStatus,
+          scope: 'headline_hook_only',
+        });
+      }
+    }
+  }
+
+  return facts;
 }
 
 const FACT_MATCH_STOP_WORDS = new Set([
@@ -210,27 +207,36 @@ function factMatchTerms(text: string): Set<string> {
 }
 
 /**
- * Links a scene to matching source facts. Numeric claims require a matching
- * source value; non-numeric claims use conservative keyword overlap before a
- * caller-provided, already-valid fallback ID is retained.
+ * Links a scene to matching source facts using canonical (value, unit) pairs.
+ * Facts marked `headline_hook_only` are excluded unless `allowHeadlineHookOnly` is true.
  */
 export function selectNewsFactIdsForText(
   text: string,
   facts: NewsFactItem[],
   fallbackFactIds: string[] = [],
+  options: SelectNewsFactIdsOptions = {},
 ): string[] {
-  const values = extractNumericTokensFromText(text).map((token) => token.value);
-  const validFacts = facts.filter((fact) => Boolean(String(fact.fact_id || '').trim()));
-  const matchingIds = validFacts
-    .filter((fact) =>
-      values.some((value) =>
-        (fact.numeric_tokens || []).some((token) => Math.abs(token.value - value) <= 0.021),
-      ),
-    )
-    .map((fact) => fact.fact_id);
-  if (matchingIds.length > 0) return Array.from(new Set(matchingIds));
+  const sceneTokens = extractCanonicalNumericTokens(text, { ignoreTrivialSingles: true });
+  const allowHookOnly = Boolean(options.allowHeadlineHookOnly);
+  const validFacts = facts.filter(
+    (fact) =>
+      Boolean(String(fact.fact_id || '').trim()) &&
+      (allowHookOnly || fact.scope !== 'headline_hook_only'),
+  );
 
-  if (values.length === 0) {
+  if (sceneTokens.length > 0) {
+    const exactMatchingIds = validFacts
+      .filter((fact) => {
+        const factTokens = getCanonicalTokensForFact(fact);
+        return sceneTokens.some(
+          (sceneTok) => matchNumericTokenAgainstPool(sceneTok, factTokens).status === 'exact_match',
+        );
+      })
+      .map((fact) => fact.fact_id);
+    if (exactMatchingIds.length > 0) return Array.from(new Set(exactMatchingIds));
+  }
+
+  if (sceneTokens.length === 0) {
     const sceneTerms = factMatchTerms(text);
     if (sceneTerms.size > 0) {
       const scored = validFacts.map((fact) => {
@@ -253,6 +259,41 @@ export function selectNewsFactIdsForText(
 
   const validIds = new Set(validFacts.map((fact) => fact.fact_id));
   return Array.from(new Set(fallbackFactIds.filter((id) => validIds.has(id))));
+}
+
+/**
+ * Checks whether an opening Scene 1 (`hook`) tagged as `editorial` cites verified
+ * canonical numeric tokens from `newsFacts` (including `headline_hook_only` facts).
+ * If so, returns the matching `factIds` so the hook can be promoted to `dataOrigin: 'news'`.
+ */
+export function resolveHookNewsAttribution(params: {
+  text: string;
+  facts: NewsFactItem[];
+  structuredOfferProvider?: string | null;
+}): HookNewsAttributionResult {
+  const { text, facts, structuredOfferProvider } = params;
+  const hookTokens = extractCanonicalNumericTokens(text, { ignoreTrivialSingles: true });
+  if (hookTokens.length === 0 || facts.length === 0) {
+    return { shouldPromoteToNews: false, factIds: [] };
+  }
+
+  const providerNorm = normalizePolishForMatch(structuredOfferProvider || '');
+  if (providerNorm.length >= 3) {
+    const textNorm = normalizePolishForMatch(text);
+    const factsTextNorm = normalizePolishForMatch(facts.map((f) => f.claim).join(' '));
+    if (textNorm.includes(providerNorm) && !factsTextNorm.includes(providerNorm)) {
+      return { shouldPromoteToNews: false, factIds: [] };
+    }
+  }
+
+  const matchedIds = selectNewsFactIdsForText(text, facts, [], {
+    allowHeadlineHookOnly: true,
+  });
+  if (matchedIds.length === 0) {
+    return { shouldPromoteToNews: false, factIds: [] };
+  }
+
+  return { shouldPromoteToNews: true, factIds: matchedIds };
 }
 
 export function buildStructuredNewsFactsFromNewsItem(

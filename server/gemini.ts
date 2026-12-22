@@ -44,9 +44,14 @@ import {
 import { evaluateGeneratorPreRenderQa } from './generatorQa.ts';
 import {
   buildStructuredNewsFacts,
-  extractNumericTokensFromText,
+  resolveHookNewsAttribution,
   selectNewsFactIdsForText,
 } from './editorialFacts.ts';
+import {
+  extractCanonicalNumericTokens,
+  getCanonicalTokensForFact,
+  matchNumericTokenAgainstPool,
+} from '../src/utils/numericClaims.ts';
 import { reproduceCalculation } from './financialCalculator.ts';
 import { selectProofScenePromotionIndices } from './sceneQaNormalization.ts';
 import {
@@ -1735,6 +1740,7 @@ ${JSON.stringify(
     fact_id: f.fact_id,
     claim: f.claim,
     numeric_tokens: (f.numeric_tokens || []).map((t) => t.raw),
+    ...(f.scope === 'headline_hook_only' ? { scope: 'headline_hook_only (WYŁĄCZNIE scena 1 / hook)' } : {}),
     source_name: f.source_name,
     source_url: f.source_url,
     publication_date: f.publication_date,
@@ -2705,13 +2711,34 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
           calculationId = calculation.calculation_id;
         }
 
+        const effectiveSceneText = isFirst
+          ? `${hookVoiceover} ${hookOnScreen}`
+          : `${c.voiceoverPl || ''} ${c.onScreenText || ''}`;
+
+        if (isFirst && dataOrigin === 'editorial' && !offerId) {
+          const hookAttribution = resolveHookNewsAttribution({
+            text: effectiveSceneText,
+            facts: newsFacts,
+            structuredOfferProvider: activeStructuredOffer?.provider,
+          });
+          if (hookAttribution.shouldPromoteToNews) {
+            dataOrigin = 'news';
+            factIds = hookAttribution.factIds;
+          }
+        }
+
         if (dataOrigin === 'news' || sceneRole === 'news_fact') {
-          const validFactIdSet = new Set(newsFacts.map((f) => f.fact_id));
+          const validFactIdSet = new Set(
+            newsFacts
+              .filter((f) => isFirst || f.scope !== 'headline_hook_only')
+              .map((f) => f.fact_id),
+          );
           const filteredIds = (factIds || []).filter((id) => validFactIdSet.has(id));
           const selectedIds = selectNewsFactIdsForText(
-            `${c.voiceoverPl || ''} ${c.onScreenText || ''}`,
+            effectiveSceneText,
             newsFacts,
             filteredIds,
+            { allowHeadlineHookOnly: isFirst },
           );
           factIds = selectedIds;
         }
@@ -2741,9 +2768,13 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       };
     });
 
-    const validNewsFactIds = new Set(newsFacts.map((fact) => fact.fact_id));
-    const linkedFactValuesById = new Map(
-      newsFacts.map((fact) => [fact.fact_id, (fact.numeric_tokens || []).map((token) => token.value)]),
+    const validNewsFactIds = new Set(
+      newsFacts
+        .filter((fact) => fact.scope !== 'headline_hook_only')
+        .map((fact) => fact.fact_id),
+    );
+    const linkedFactTokensById = new Map(
+      newsFacts.map((fact) => [fact.fact_id, getCanonicalTokensForFact(fact)]),
     );
     const promotedIndices = selectProofScenePromotionIndices({
       clips: mapped,
@@ -2751,11 +2782,16 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       activeOfferId: activeStructuredOffer?.offer_id,
       activeCalculationId: calculation?.calculation_id,
       hasGroundedNumber: (clip) => {
-        const clipValues = extractNumericTokensFromText(`${clip.voiceoverPl} ${clip.onScreenText}`).map(
-          (token) => token.value,
+        const clipTokens = extractCanonicalNumericTokens(
+          `${clip.voiceoverPl} ${clip.onScreenText}`,
+          { ignoreTrivialSingles: true },
         );
-        const sourceValues = (clip.factIds || []).flatMap((id) => linkedFactValuesById.get(id) || []);
-        return clipValues.some((value) => sourceValues.some((source) => Math.abs(source - value) <= 0.021));
+        const sourceTokens = (clip.factIds || []).flatMap(
+          (id) => linkedFactTokensById.get(id) || [],
+        );
+        return clipTokens.some(
+          (tok) => matchNumericTokenAgainstPool(tok, sourceTokens).status === 'exact_match',
+        );
       },
     });
     for (const index of promotedIndices) {
@@ -3032,7 +3068,8 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         ? `- Zweryfikowane fakty newsFacts[] (używaj WYŁĄCZNIE treści i liczb z tej listy w scenach news/hook):\n${newsFacts
             .map((f) => {
               const tokens = f.numeric_tokens ?? [];
-              return `  * [${f.fact_id}] ${f.claim}${
+              const scopeTag = f.scope === 'headline_hook_only' ? ' [TYLKO SCENA 1 / hook]' : '';
+              return `  * [${f.fact_id}]${scopeTag} ${f.claim}${
                 tokens.length > 0
                   ? ` (liczby: ${tokens.map((t) => t.raw).join(', ')})`
                   : ''
