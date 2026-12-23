@@ -118,7 +118,7 @@ async function runBankierGeminiWithLiteFallback(
   }
 }
 
-const CACHE_TTL_MS = 30 * 60 * 1000;
+const CACHE_TTL_MS = 10 * 60 * 1000;
 const RSS_CACHE_TTL_MS = 5 * 60 * 1000;
 const ENRICH_CACHE_TTL_MS = 60 * 60 * 1000;
 
