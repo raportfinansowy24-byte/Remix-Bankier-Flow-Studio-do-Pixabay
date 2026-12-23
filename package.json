@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "check:bundle": "node scripts/check-bundle-size.mjs",
     "test:news-sieve": "tsx scripts/test-news-sieve.ts",
+    "test:rss-grounding": "tsx scripts/test-rss-grounding.ts",
     "test:video-assembly-smoke": "tsx scripts/test-video-assembly-smoke.ts",
     "test:supabase-config": "tsx scripts/test-supabase-config.ts",
     "test:retention-qa": "tsx scripts/test-retention-qa.ts",
