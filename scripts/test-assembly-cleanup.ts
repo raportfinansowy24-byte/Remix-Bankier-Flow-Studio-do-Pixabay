@@ -85,6 +85,7 @@ try {
   const stuckIntermediates = [
     'merge-r0-0.mp4',
     'norm-clip-1.mp4',
+    'dynamic-beat-7-123-00.mp4',
     'captions-123.ass',
     'fallback-img-1-123.png',
     'tts-raw-123.wav',
@@ -145,6 +146,78 @@ try {
     sha256File(path.join(REPO_ROOT, 'data', 'affiliate-ctr.json')),
     EXPECTED_CTR_SHA,
   );
+
+  // 7. Failed render intermediates (including dynamic-beat-*) are removed immediately (0m age)
+  const failedDir = path.join(ASSEMBLY_ROOT, `cleanup_failed_${suffix}`);
+  fs.mkdirSync(failedDir, { recursive: true });
+  try {
+    fs.writeFileSync(
+      path.join(failedDir, 'render-status.json'),
+      JSON.stringify({ status: 'failed', updatedAt: new Date(nowMs).toISOString() }),
+    );
+    const failedBeat = path.join(failedDir, 'dynamic-beat-7-999-00.mp4');
+    fs.writeFileSync(failedBeat, 'partial-beat');
+    cleanupExpiredAssemblyJobs({ nowMs });
+    assert.equal(fs.existsSync(failedBeat), false, 'failed render dynamic-beat must be removed immediately');
+  } finally {
+    fs.rmSync(failedDir, { recursive: true, force: true });
+  }
+
+  // 8. Disk-budget eviction strips stock-scene-* from oldest completed jobs and evicts oldest folders while keeping protectedJobId
+  const budgetOld = path.join(ASSEMBLY_ROOT, `cleanup_budget_old_${suffix}`);
+  const budgetProtected = path.join(ASSEMBLY_ROOT, `cleanup_budget_prot_${suffix}`);
+  fs.mkdirSync(budgetOld, { recursive: true });
+  fs.mkdirSync(budgetProtected, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(budgetOld, 'short-916-1.mp4'), 'f'.repeat(2048));
+    fs.writeFileSync(path.join(budgetOld, 'tts-meta.json'), '{}');
+    fs.writeFileSync(path.join(budgetOld, 'tts-full-1.wav'), 'a'.repeat(1024));
+    const oldStock = path.join(budgetOld, 'stock-scene-01-1.mp4');
+    fs.writeFileSync(oldStock, 's'.repeat(6144));
+    setMtime(budgetOld, nowMs - 2 * HOUR);
+
+    const protStock = path.join(budgetProtected, 'stock-scene-01-2.mp4');
+    fs.writeFileSync(protStock, 'p'.repeat(4096));
+
+    cleanupExpiredAssemblyJobs({
+      nowMs,
+      protectedJobId: path.basename(budgetProtected),
+      maxTotalBytes: 4096,
+      minFreeBytes: 0,
+    });
+
+    assert.equal(fs.existsSync(protStock), true, 'protectedJobId files must never be evicted');
+    assert.equal(fs.existsSync(budgetOld), false, 'oldest completed job should be evicted when still over strict budget');
+  } finally {
+    fs.rmSync(budgetOld, { recursive: true, force: true });
+    fs.rmSync(budgetProtected, { recursive: true, force: true });
+  }
+
+  // 9. Stage 3 strips stock-scene-* while keeping short-916-* and paid TTS when that suffices to meet budget
+  const stage3Dir = path.join(ASSEMBLY_ROOT, `cleanup_stage3_${suffix}`);
+  fs.mkdirSync(stage3Dir, { recursive: true });
+  try {
+    const s3Final = path.join(stage3Dir, 'short-916-1.mp4');
+    const s3Tts = path.join(stage3Dir, 'tts-full-1.wav');
+    const s3Stock = path.join(stage3Dir, 'stock-scene-01-1.mp4');
+    fs.writeFileSync(stage3Dir + '/tts-meta.json', '{}');
+    fs.writeFileSync(s3Final, 'f'.repeat(1024));
+    fs.writeFileSync(s3Tts, 'a'.repeat(1024));
+    fs.writeFileSync(s3Stock, 's'.repeat(8192));
+    setMtime(stage3Dir, nowMs - 1 * HOUR);
+
+    cleanupExpiredAssemblyJobs({
+      nowMs,
+      maxTotalBytes: 4096,
+      minFreeBytes: 0,
+    });
+
+    assert.equal(fs.existsSync(s3Stock), false, 'raw stock-scene should be stripped from completed job under disk pressure');
+    assert.equal(fs.existsSync(s3Final), true, 'rendered final MP4 should be kept when stripping stock frees enough space');
+    assert.equal(fs.existsSync(s3Tts), true, 'paid TTS audio should be kept when stripping stock frees enough space');
+  } finally {
+    fs.rmSync(stage3Dir, { recursive: true, force: true });
+  }
 
   console.log(
     `ALL assembly-cleanup tests passed (removedJobs=${stats.removedJobs}, removedIntermediates=${stats.removedIntermediates}, removedCacheFiles=${stats.removedCacheFiles}, freedBytes=${stats.freedBytes}).`,
