@@ -1871,7 +1871,7 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
     const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Automatyczna selekcja 6 wiadomości finansowych i portfelowych (${todayIso})`,
       prompt,
-      { scope: 'search', useSearchTool: true },
+      { scope: 'search', useSearchTool: false },
     );
 
     const rawText = (response.text ?? '').trim();
@@ -2040,7 +2040,7 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
     const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Wyszukiwanie tematów finansowych dla frazy: „${query}”`,
       prompt,
-      { scope: 'search', useSearchTool: true },
+      { scope: 'search', useSearchTool: false },
     );
 
     const rawText = (response.text ?? '').trim();
