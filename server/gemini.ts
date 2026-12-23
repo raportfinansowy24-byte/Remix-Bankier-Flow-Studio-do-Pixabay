@@ -1627,71 +1627,8 @@ export async function transformNewsToScript(
 
   const generationStartedAt = Date.now();
 
-  if (req.useSearchGrounding) {
-    const factPrompt = `Zweryfikuj w Google Search aktualne, dokładne liczby, stopy procentowe, kwoty lub kontekst z rynku finansowego w Polsce dla poniższego newsa z Bankier.pl.
-Tytuł: ${req.articleTitle}
-Treść: ${req.articleText}
-${req.articleUrl ? `Link: ${req.articleUrl}` : ''}
-
-Wypisz w punktach najważniejsze twarde liczby i fakty (max 120 słów), które zwiększą wiarygodność zwięzłego, ~20-sekundowego wideo.`;
-
-    try {
-      const groundingOperation = (model: string) =>
-        runWithGeminiFailover(
-          `Weryfikacja faktów Google Search dla: „${req.articleTitle.slice(0, 80)}”`,
-          (ai) =>
-            ai.models.generateContent({
-              model,
-              contents: factPrompt,
-              config: {
-                tools: [{ googleSearch: {} }],
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              },
-            }),
-          {
-            model,
-            scope: 'search',
-            skipIfAllCooling: true,
-            timeoutMs: 7_500,
-            maxTransientRetries: 0,
-          },
-        );
-      let groundingResult: Awaited<ReturnType<typeof groundingOperation>>;
-      try {
-        groundingResult = await groundingOperation('gemini-4-hydrogen');
-      } catch (primaryGroundingError) {
-        if (!shouldFallbackToLiteModel(primaryGroundingError)) throw primaryGroundingError;
-        console.warn('[Gemini Search Grounding] Model główny niedostępny — próba modelu zapasowego gemini-3.1-flash-lite.');
-        groundingResult = await groundingOperation('gemini-3.1-flash-lite');
-      }
-
-      if (groundingResult.failoverNotice) {
-        latestFailoverNotice = groundingResult.failoverNotice;
-      }
-
-      const groundingResponse = groundingResult.data;
-      const chunks =
-        groundingResponse.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      for (const chunk of chunks) {
-        if (chunk.web?.uri) {
-          groundingSources.push({
-            title: chunk.web.title || chunk.web.uri,
-            uri: chunk.web.uri,
-          });
-        }
-      }
-      if (groundingSources.length > 0) {
-        groundedFactsSummary = (groundingResponse.text ?? '').trim();
-      }
-    } catch (groundingErr) {
-      // Continue drafting, but leave grounding status explicitly unavailable; never label ungrounded text as verified.
-      console.warn(
-        '[Gemini Search Grounding] Pominięto weryfikację Search Grounding — kontynuacja generowania skryptu:',
-        groundingErr instanceof Error ? groundingErr.message : String(groundingErr),
-      );
-    }
-  }
-
+  // Google Search Grounding is disabled. Verified context must be fetched server-side
+  // from publisher RSS/article sources before this function is called.
   const v2Enabled = isEditorialCommercialV2Enabled();
 
   const resolvedDecision = await resolveOfferDecisionSnapshot({

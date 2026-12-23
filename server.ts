@@ -851,7 +851,7 @@ async function bootstrap() {
         offerRelevance: body.offerRelevance,
         calculation: body.calculation,
         allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
-        useSearchGrounding: body.useSearchGrounding ?? true,
+        useSearchGrounding: false, // Source grounding is handled by RSS/article fetch; never call Google Search.
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
         ...(systemPromptDirective ? { systemPromptDirective } : {}),
       });
