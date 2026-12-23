@@ -523,6 +523,164 @@ export interface GeminiQuotaStatusResponse {
   serverTimeIso: string;
 }
 
+export type DiagnosticAvailabilityStatus =
+  | 'AVAILABLE'
+  | 'LIMITED'
+  | 'BLOCKED'
+  | 'ERROR'
+  | 'UNKNOWN';
+
+export type GeminiDiagnosticScope = 'standard' | 'search';
+
+export type GeminiDiagnosticResetSource =
+  | 'provider'
+  | 'local_safety_cap'
+  | 'unknown';
+
+export type GeminiDiagnosticErrorCategory =
+  | 'none'
+  | 'invalid_request_or_config'
+  | 'auth_invalid_key'
+  | 'permission_denied'
+  | 'api_disabled'
+  | 'grounding_access_denied'
+  | 'model_access_denied'
+  | 'model_or_endpoint_unavailable'
+  | 'limit_zero'
+  | 'rpd_exhausted'
+  | 'rpm_exhausted'
+  | 'tpm_exhausted'
+  | 'quota_ambiguous'
+  | 'google_transient_error'
+  | 'timeout'
+  | 'network_error'
+  | 'unknown_error';
+
+export type GeminiDiagnosticRunStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'timed_out';
+
+export interface GeminiDiagnosticResult {
+  id: string;
+  runId: string;
+  checkedAt: string;
+  envName: string;
+  keyFingerprint: string;
+  projectId: string | null;
+  quotaGroupId: string;
+  isProjectMapped: boolean;
+  model: string;
+  scope: GeminiDiagnosticScope;
+  availabilityStatus: DiagnosticAvailabilityStatus;
+  httpStatus: number | null;
+  errorCategory: GeminiDiagnosticErrorCategory;
+  quotaKind: 'per_minute' | 'per_token' | 'per_day' | 'limit_zero' | 'auth' | 'quota' | null;
+  quotaMetric: string | null;
+  quotaId: string | null;
+  quotaValue: string | null;
+  providerRetryDelaySec: number | null;
+  resetSource: GeminiDiagnosticResetSource;
+  localCooldownUntil: string | null;
+  localCooldownSec: number | null;
+  latencyMs: number | null;
+  diagnosticMessage: string | null;
+  rawErrorPresent: boolean;
+  unconfirmedLimitNote?: string | null;
+}
+
+export interface GeminiDiagnosticRunSummaryCounts {
+  AVAILABLE: number;
+  LIMITED: number;
+  BLOCKED: number;
+  ERROR: number;
+  UNKNOWN: number;
+}
+
+export interface GeminiDiagnosticRunRecord {
+  id: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: GeminiDiagnosticRunStatus;
+  triggeredBy: string;
+  instanceId: string;
+  modelsChecked: string[];
+  scopesChecked: GeminiDiagnosticScope[];
+  totalKeys: number;
+  totalProjects: number;
+  supabasePersisted: boolean;
+  summary: GeminiDiagnosticRunSummaryCounts;
+  errorMessage: string | null;
+}
+
+export interface GeminiDiagnosticKeySummary {
+  envName: string;
+  label: string;
+  keyFingerprint: string;
+  projectId: string | null;
+  quotaGroupId: string;
+  isProjectMapped: boolean;
+  standardStatus: DiagnosticAvailabilityStatus;
+  searchStatus: DiagnosticAvailabilityStatus;
+  lastCheckedAt: string | null;
+  activeCooldownSec: number;
+  results: GeminiDiagnosticResult[];
+}
+
+export interface GeminiDiagnosticProjectGroup {
+  quotaGroupId: string;
+  projectId: string | null;
+  isProjectMapped: boolean;
+  sharedKeyCount: number;
+  standardStatus: DiagnosticAvailabilityStatus;
+  searchStatus: DiagnosticAvailabilityStatus;
+  keys: GeminiDiagnosticKeySummary[];
+  models: Array<{
+    model: string;
+    standardStatus: DiagnosticAvailabilityStatus;
+    searchStatus: DiagnosticAvailabilityStatus;
+  }>;
+  lastCheckedAt: string | null;
+}
+
+export interface GeminiDiagnosticLockState {
+  locked: boolean;
+  mode: 'distributed' | 'single_instance';
+  runId: string | null;
+  ownerInstanceId: string | null;
+  acquiredAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface GeminiDiagnosticsSnapshot {
+  serverTimeIso: string;
+  supabaseConfigured: boolean;
+  supabaseReachable: boolean;
+  supabaseNote: string | null;
+  persistenceError: string | null;
+  lock: GeminiDiagnosticLockState;
+  availableModels: string[];
+  defaultModels: string[];
+  totalKeys: number;
+  totalProjects: number;
+  unmappedKeysCount: number;
+  latestRun: GeminiDiagnosticRunRecord | null;
+  projects: GeminiDiagnosticProjectGroup[];
+  costNotice: string;
+}
+
+export interface GeminiDiagnosticsHistoryResponse {
+  supabaseConfigured: boolean;
+  source: 'supabase' | 'memory';
+  runs: GeminiDiagnosticRunRecord[];
+  results: GeminiDiagnosticResult[];
+  persistenceError: string | null;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface AutomationPack12 {
   seoKeywords: string[];
   endScreenAndCards: {

@@ -355,6 +355,52 @@ async function runRegressionTests(): Promise<void> {
     );
     passed.push('Daily quota classification');
 
+    // 15. Nested/concatenated JSON parsing for real @google/genai ApiError shapes
+    const rawGoogle429Json = JSON.stringify({
+      error: {
+        code: 429,
+        status: 'RESOURCE_EXHAUSTED',
+        message:
+          'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits.',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [
+              {
+                quotaMetric:
+                  'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                quotaValue: '0',
+              },
+            ],
+          },
+          {
+            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+            retryDelay: '58s',
+          },
+        ],
+      },
+    });
+    const sdkLikeError = new Error(rawGoogle429Json);
+    const diagFromErr = extractQuotaDiagnostics(sdkLikeError);
+    assert.equal(diagFromErr.quotaKind, 'limit_zero');
+    assert.equal(diagFromErr.quotaMetric, 'generate_content_free_tier_requests');
+    assert.equal(diagFromErr.quotaId, 'GenerateRequestsPerDayPerProjectPerModel-FreeTier');
+    assert.equal(diagFromErr.quotaValue, '0');
+    assert.equal(diagFromErr.retryDelay, '58s');
+    assert.equal(diagFromErr.retryDelayMs, 58_000);
+    assert.ok(diagFromErr.readableMessage.startsWith('HTTP 429 RESOURCE_EXHAUSTED'));
+    assert.ok(!diagFromErr.readableMessage.startsWith('{'));
+
+    // Also verify concatenated JSON string form (message + "\n" + serialized)
+    const concatenated = `${rawGoogle429Json}\n${JSON.stringify({ name: 'ApiError', message: rawGoogle429Json })}`;
+    const diagFromString = extractQuotaDiagnostics(concatenated);
+    assert.equal(diagFromString.quotaKind, 'limit_zero');
+    assert.equal(diagFromString.quotaValue, '0');
+    assert.equal(diagFromString.retryDelayMs, 58_000);
+    assert.ok(diagFromString.readableMessage.startsWith('HTTP 429 RESOURCE_EXHAUSTED'));
+    passed.push('Nested/concatenated Google ApiError JSON diagnostics parsing');
+
     console.log('=== GEMINI ROTATION REGRESSION TESTS PASSED ===');
     for (const label of passed) {
       console.log(`[PASS] ${label}`);

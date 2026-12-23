@@ -134,4 +134,41 @@ function main(): void {
   );
 }
 
-main();
+async function runCli(): Promise<void> {
+  main();
+  const args = process.argv.slice(2);
+  if (!args.includes('--probe')) return;
+
+  const { formatDiagnosticProbeReport, runGeminiDiagnosticsProbe } = await import(
+    '../server/geminiDiagnostics.ts'
+  );
+  const modelArg = args.find((a) => a.startsWith('--models='));
+  const scopeArg = args.find((a) => a.startsWith('--scopes='));
+  const models = modelArg
+    ? modelArg.slice('--models='.length).split(',').map((s) => s.trim()).filter(Boolean)
+    : undefined;
+  const scopes = scopeArg
+    ? (scopeArg
+        .slice('--scopes='.length)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean) as Array<'standard' | 'search'>)
+    : undefined;
+
+  console.log('');
+  console.log('Running manual --probe diagnostics (no raw keys printed)...');
+  const outcome = await runGeminiDiagnosticsProbe({
+    models,
+    scopes,
+    triggeredBy: 'cli:--probe',
+  });
+  console.log(formatDiagnosticProbeReport(outcome.run, outcome.results));
+  if (outcome.persistenceError) {
+    console.warn(`Persistence warning: ${outcome.persistenceError}`);
+  }
+}
+
+void runCli().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+});

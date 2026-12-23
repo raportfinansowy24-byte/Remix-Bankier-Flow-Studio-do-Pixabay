@@ -27,6 +27,7 @@
     "test:assembly-cleanup": "tsx scripts/test-assembly-cleanup.ts",
     "test:render-drain": "tsx scripts/test-render-drain.ts",
     "test:gemini-rotation-audit": "tsx scripts/test-gemini-rotation-audit.ts",
+    "test:gemini-diagnostics": "tsx scripts/test-gemini-diagnostics.ts",
     "check:gemini-keys": "tsx scripts/check-gemini-keys.ts"
   },
   "dependencies": {

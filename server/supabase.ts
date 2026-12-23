@@ -333,4 +333,337 @@ export async function fetchShortJobSocialMetaFromSupabase(jobId: string): Promis
   }
 }
 
+export interface SupabaseGeminiDiagnosticRunRow {
+  id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'completed' | 'failed' | 'timed_out';
+  triggered_by: string;
+  instance_id: string;
+  models_checked: string[];
+  scopes_checked: Array<'standard' | 'search'>;
+  total_keys: number;
+  total_projects: number;
+  supabase_persisted: boolean;
+  summary_json: Record<string, number>;
+  error_message: string | null;
+}
+
+export interface SupabaseGeminiDiagnosticResultRow {
+  id: string;
+  run_id: string;
+  checked_at: string;
+  env_name: string;
+  key_fingerprint: string;
+  project_id: string | null;
+  quota_group_id: string;
+  is_project_mapped: boolean;
+  model: string;
+  scope: 'standard' | 'search';
+  availability_status: 'AVAILABLE' | 'LIMITED' | 'BLOCKED' | 'ERROR' | 'UNKNOWN';
+  http_status: number | null;
+  error_category: string | null;
+  quota_kind: string | null;
+  quota_metric: string | null;
+  quota_id: string | null;
+  quota_value: string | null;
+  provider_retry_delay_sec: number | null;
+  reset_source: 'provider' | 'local_safety_cap' | 'unknown';
+  local_cooldown_until: string | null;
+  latency_ms: number | null;
+  diagnostic_message: string | null;
+  raw_error_present: boolean;
+}
+
+export interface SupabaseGeminiDiagnosticLockRow {
+  lock_key: string;
+  run_id: string;
+  owner_instance_id: string;
+  acquired_at: string;
+  expires_at: string;
+}
+
+function formatSupabaseErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message ?? 'Nieznany błąd Supabase');
+  }
+  return 'Nieznany błąd Supabase';
+}
+
+export async function acquireGeminiDiagnosticLockInSupabase(input: {
+  lockKey: string;
+  runId: string;
+  ownerInstanceId: string;
+  ttlSeconds: number;
+}): Promise<
+  | {
+      ok: true;
+      acquired: boolean;
+      lock: SupabaseGeminiDiagnosticLockRow | null;
+    }
+  | { ok: false; code: 'SUPABASE_UNCONFIGURED' | 'SUPABASE_ERROR'; message: string }
+> {
+  if (!hasTrustedServerSupabaseConfig) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      message: 'Brak serwerowej konfiguracji Supabase dla blokady rozproszonej.',
+    };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      message: 'Klient Supabase jest niedostępny.',
+    };
+  }
+  try {
+    const { data, error } = await db.rpc('acquire_gemini_diagnostic_lock', {
+      p_lock_key: input.lockKey,
+      p_run_id: input.runId,
+      p_owner_instance_id: input.ownerInstanceId,
+      p_ttl_seconds: input.ttlSeconds,
+    });
+    if (error) {
+      return {
+        ok: false,
+        code: 'SUPABASE_ERROR',
+        message: `Supabase acquire_gemini_diagnostic_lock: ${error.message}`,
+      };
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row !== 'object') {
+      return {
+        ok: false,
+        code: 'SUPABASE_ERROR',
+        message: 'Supabase acquire_gemini_diagnostic_lock zwrócił pustą odpowiedź.',
+      };
+    }
+    const rec = row as Record<string, unknown>;
+    return {
+      ok: true,
+      acquired: Boolean(rec.acquired),
+      lock: {
+        lock_key: input.lockKey,
+        run_id: String(rec.run_id ?? ''),
+        owner_instance_id: String(rec.owner_instance_id ?? ''),
+        acquired_at: String(rec.acquired_at ?? new Date().toISOString()),
+        expires_at: String(rec.expires_at ?? new Date().toISOString()),
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SUPABASE_ERROR',
+      message: `Supabase acquire_gemini_diagnostic_lock: ${formatSupabaseErrorMessage(err)}`,
+    };
+  }
+}
+
+export async function releaseGeminiDiagnosticLockInSupabase(input: {
+  lockKey: string;
+  runId: string;
+}): Promise<{ ok: true; released: boolean } | { ok: false; message: string }> {
+  const db = getSupabase();
+  if (!db || !hasTrustedServerSupabaseConfig) {
+    return { ok: true, released: false };
+  }
+  try {
+    const { data, error } = await db.rpc('release_gemini_diagnostic_lock', {
+      p_lock_key: input.lockKey,
+      p_run_id: input.runId,
+    });
+    if (error) {
+      return { ok: false, message: `Supabase release_gemini_diagnostic_lock: ${error.message}` };
+    }
+    return { ok: true, released: Boolean(data) };
+  } catch (err) {
+    return { ok: false, message: `Supabase release_gemini_diagnostic_lock: ${formatSupabaseErrorMessage(err)}` };
+  }
+}
+
+export async function readActiveGeminiDiagnosticLockFromSupabase(
+  lockKey: string,
+): Promise<
+  | { ok: true; lock: SupabaseGeminiDiagnosticLockRow | null }
+  | { ok: false; code: 'SUPABASE_UNCONFIGURED' | 'SUPABASE_ERROR'; message: string }
+> {
+  if (!hasTrustedServerSupabaseConfig) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      message: 'Brak serwerowej konfiguracji Supabase.',
+    };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      message: 'Klient Supabase jest niedostępny.',
+    };
+  }
+  try {
+    const { data, error } = await db
+      .from('gemini_diagnostic_locks')
+      .select('lock_key, run_id, owner_instance_id, acquired_at, expires_at')
+      .eq('lock_key', lockKey)
+      .maybeSingle();
+    if (error) {
+      return {
+        ok: false,
+        code: 'SUPABASE_ERROR',
+        message: `Supabase gemini_diagnostic_locks: ${error.message}`,
+      };
+    }
+    if (!data) return { ok: true, lock: null };
+    const row = data as SupabaseGeminiDiagnosticLockRow;
+    if (Date.parse(row.expires_at) <= Date.now()) {
+      return { ok: true, lock: null };
+    }
+    return { ok: true, lock: row };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SUPABASE_ERROR',
+      message: `Supabase gemini_diagnostic_locks: ${formatSupabaseErrorMessage(err)}`,
+    };
+  }
+}
+
+export async function persistGeminiDiagnosticRun(
+  row: SupabaseGeminiDiagnosticRunRow,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!hasTrustedServerSupabaseConfig) {
+    return { ok: false, message: 'Brak serwerowej konfiguracji Supabase.' };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return { ok: false, message: 'Klient Supabase jest niedostępny.' };
+  }
+  try {
+    const { error } = await db
+      .from('gemini_diagnostic_runs')
+      .upsert(row, { onConflict: 'id' });
+    if (error) {
+      return { ok: false, message: `Supabase gemini_diagnostic_runs: ${error.message}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: `Supabase gemini_diagnostic_runs: ${formatSupabaseErrorMessage(err)}` };
+  }
+}
+
+export async function persistGeminiDiagnosticResults(
+  rows: SupabaseGeminiDiagnosticResultRow[],
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (rows.length === 0) return { ok: true };
+  if (!hasTrustedServerSupabaseConfig) {
+    return { ok: false, message: 'Brak serwerowej konfiguracji Supabase.' };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return { ok: false, message: 'Klient Supabase jest niedostępny.' };
+  }
+  try {
+    const { error } = await db
+      .from('gemini_diagnostic_results')
+      .upsert(rows, { onConflict: 'id' });
+    if (error) {
+      return { ok: false, message: `Supabase gemini_diagnostic_results: ${error.message}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: `Supabase gemini_diagnostic_results: ${formatSupabaseErrorMessage(err)}` };
+  }
+}
+
+export async function listGeminiDiagnosticHistoryFromSupabase(options: {
+  limit?: number;
+  offset?: number;
+}): Promise<
+  | {
+      ok: true;
+      runs: SupabaseGeminiDiagnosticRunRow[];
+      results: SupabaseGeminiDiagnosticResultRow[];
+      hasMore: boolean;
+    }
+  | { ok: false; code: 'SUPABASE_UNCONFIGURED' | 'SUPABASE_ERROR'; message: string }
+> {
+  if (!hasTrustedServerSupabaseConfig) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      message: 'Brak serwerowej konfiguracji Supabase.',
+    };
+  }
+  const db = getSupabase();
+  if (!db) {
+    return {
+      ok: false,
+      code: 'SUPABASE_UNCONFIGURED',
+      message: 'Klient Supabase jest niedostępny.',
+    };
+  }
+  const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 10)));
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  try {
+    const { data: runRows, error: runsErr } = await db
+      .from('gemini_diagnostic_runs')
+      .select(
+        'id, started_at, finished_at, status, triggered_by, instance_id, models_checked, scopes_checked, total_keys, total_projects, supabase_persisted, summary_json, error_message',
+      )
+      .order('started_at', { ascending: false })
+      .range(offset, offset + limit);
+
+    if (runsErr) {
+      return {
+        ok: false,
+        code: 'SUPABASE_ERROR',
+        message: `Supabase gemini_diagnostic_runs: ${runsErr.message}`,
+      };
+    }
+    const allRuns = (Array.isArray(runRows) ? runRows : []) as SupabaseGeminiDiagnosticRunRow[];
+    const hasMore = allRuns.length > limit;
+    const pageRuns = hasMore ? allRuns.slice(0, limit) : allRuns;
+    const runIds = pageRuns.map((r) => r.id);
+
+    let results: SupabaseGeminiDiagnosticResultRow[] = [];
+    if (runIds.length > 0) {
+      const { data: resRows, error: resErr } = await db
+        .from('gemini_diagnostic_results')
+        .select(
+          'id, run_id, checked_at, env_name, key_fingerprint, project_id, quota_group_id, is_project_mapped, model, scope, availability_status, http_status, error_category, quota_kind, quota_metric, quota_id, quota_value, provider_retry_delay_sec, reset_source, local_cooldown_until, latency_ms, diagnostic_message, raw_error_present',
+        )
+        .in('run_id', runIds)
+        .order('checked_at', { ascending: false });
+
+      if (resErr) {
+        return {
+          ok: false,
+          code: 'SUPABASE_ERROR',
+          message: `Supabase gemini_diagnostic_results: ${resErr.message}`,
+        };
+      }
+      results = (Array.isArray(resRows) ? resRows : []) as SupabaseGeminiDiagnosticResultRow[];
+    }
+
+    return {
+      ok: true,
+      runs: pageRuns,
+      results,
+      hasMore,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SUPABASE_ERROR',
+      message: `Supabase history: ${formatSupabaseErrorMessage(err)}`,
+    };
+  }
+}
+
+
 

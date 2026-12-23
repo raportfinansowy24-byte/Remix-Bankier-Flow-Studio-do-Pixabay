@@ -913,6 +913,42 @@ interface QuotaDiagnostics {
   readableMessage: string;
 }
 
+function extractBalancedJsonObjects(text: string): string[] {
+  const results: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inString) {
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        results.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+
 export function extractQuotaDiagnostics(
   raw: unknown,
   isAuthError = false,
@@ -927,76 +963,98 @@ export function extractQuotaDiagnostics(
   let retryDelayMs = 0;
   let readableMessage = sanitized.slice(0, 280);
 
-  const jsonStart = sanitized.indexOf('{');
-  if (jsonStart !== -1) {
-    try {
-      const parsed = JSON.parse(sanitized.slice(jsonStart)) as Record<string, unknown>;
-      const findProviderError = (
-        value: unknown,
-        depth = 0,
-        seen = new WeakSet<object>(),
-      ): Record<string, unknown> | undefined => {
-        if (!value || typeof value !== 'object' || depth > 8) return undefined;
-        if (seen.has(value as object)) return undefined;
-        seen.add(value as object);
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            const found = findProviderError(item, depth + 1, seen);
-            if (found) return found;
-          }
-          return undefined;
-        }
-        const record = value as Record<string, unknown>;
-        if (record.error && typeof record.error === 'object') {
-          return record.error as Record<string, unknown>;
-        }
-        for (const field of ['response', 'data', 'body', 'cause', 'details', 'errorDetails']) {
-          const found = findProviderError(record[field], depth + 1, seen);
-          if (found) return found;
-        }
-        return undefined;
-      };
-      const errObj = findProviderError(parsed);
-      if (errObj) {
-        const parts: string[] = [];
-        if (errObj.code || errObj.status) {
-          parts.push(`HTTP ${errObj.code ?? ''} ${errObj.status ?? ''}`.trim());
-        }
-        const details = Array.isArray(errObj.details) ? errObj.details : [];
-        for (const d of details) {
-          const violations = Array.isArray(d.violations)
-            ? (d.violations as Array<Record<string, unknown>>)
-            : [];
-          for (const v of violations) {
-            const metric = v.quotaMetric ? String(v.quotaMetric).split('/').pop() : '';
-            const id = v.quotaId ? String(v.quotaId) : '';
-            const val = v.quotaValue !== undefined ? String(v.quotaValue) : '';
-            if (!quotaMetric && metric) quotaMetric = metric;
-            if (!quotaId && id) quotaId = id;
-            if (quotaValue === undefined && val) quotaValue = val;
-            const info = [metric, id, val ? `limit=${val}` : ''].filter(Boolean).join(', ');
-            if (info) parts.push(`[${info}]`);
-          }
-          if (typeof d.retryDelay === 'string' && d.retryDelay) {
-            retryDelay = d.retryDelay;
-            const secMatch = d.retryDelay.match(/(\d+(?:\.\d+)?)s/i);
-            if (secMatch) {
-              retryDelayMs = Math.max(retryDelayMs, Math.ceil(Number(secMatch[1]) * 1000));
-            }
-            parts.push(`retry ${d.retryDelay}`);
-          }
-        }
-        const cleanMsg = String(errObj.message || '')
-          .replace(/For more information on this error, head to:.*$/s, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (cleanMsg) parts.push(cleanMsg);
-        const combined = parts.join(' — ');
-        if (combined) readableMessage = combined.slice(0, 280);
+  const findProviderError = (
+    value: unknown,
+    depth = 0,
+    seen = new WeakSet<object>(),
+  ): Record<string, unknown> | undefined => {
+    if (!value || typeof value !== 'object' || depth > 8) return undefined;
+    if (seen.has(value as object)) return undefined;
+    seen.add(value as object);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = findProviderError(item, depth + 1, seen);
+        if (found) return found;
       }
-    } catch {
-      // Fall through to regex parsing
+      return undefined;
     }
+    const record = value as Record<string, unknown>;
+    if (record.error && typeof record.error === 'object') {
+      return record.error as Record<string, unknown>;
+    }
+    for (const field of ['response', 'data', 'body', 'cause', 'details', 'errorDetails']) {
+      const found = findProviderError(record[field], depth + 1, seen);
+      if (found) return found;
+    }
+    if (
+      typeof record.message === 'string' &&
+      record.message.includes('{') &&
+      depth < 6
+    ) {
+      for (const candidateJson of extractBalancedJsonObjects(record.message)) {
+        try {
+          const parsedNested = JSON.parse(candidateJson) as unknown;
+          const nested = findProviderError(parsedNested, depth + 1, seen);
+          if (nested) return nested;
+        } catch {
+          // ignore invalid nested json
+        }
+      }
+    }
+    return undefined;
+  };
+
+  let errObj = findProviderError(raw);
+  if (!errObj) {
+    for (const candidateJson of extractBalancedJsonObjects(sanitized)) {
+      try {
+        const parsed = JSON.parse(candidateJson) as unknown;
+        errObj = findProviderError(parsed);
+        if (errObj) break;
+      } catch {
+        // ignore invalid json block and try next candidate
+      }
+    }
+  }
+
+  if (errObj) {
+    const parts: string[] = [];
+    if (errObj.code || errObj.status) {
+      parts.push(`HTTP ${errObj.code ?? ''} ${errObj.status ?? ''}`.trim());
+    }
+    const details = Array.isArray(errObj.details) ? errObj.details : [];
+    for (const d of details) {
+      if (!d || typeof d !== 'object') continue;
+      const detailRec = d as Record<string, unknown>;
+      const violations = Array.isArray(detailRec.violations)
+        ? (detailRec.violations as Array<Record<string, unknown>>)
+        : [];
+      for (const v of violations) {
+        const metric = v.quotaMetric ? String(v.quotaMetric).split('/').pop() : '';
+        const id = v.quotaId ? String(v.quotaId) : '';
+        const val = v.quotaValue !== undefined ? String(v.quotaValue) : '';
+        if (!quotaMetric && metric) quotaMetric = metric;
+        if (!quotaId && id) quotaId = id;
+        if (quotaValue === undefined && val) quotaValue = val;
+        const info = [metric, id, val ? `limit=${val}` : ''].filter(Boolean).join(', ');
+        if (info) parts.push(`[${info}]`);
+      }
+      if (typeof detailRec.retryDelay === 'string' && detailRec.retryDelay) {
+        retryDelay = detailRec.retryDelay;
+        const secMatch = detailRec.retryDelay.match(/(\d+(?:\.\d+)?)s/i);
+        if (secMatch) {
+          retryDelayMs = Math.max(retryDelayMs, Math.ceil(Number(secMatch[1]) * 1000));
+        }
+        parts.push(`retry ${detailRec.retryDelay}`);
+      }
+    }
+    const cleanMsg = String(errObj.message || '')
+      .replace(/For more information on this error, head to:.*$/s, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleanMsg) parts.push(cleanMsg);
+    const combined = parts.join(' — ');
+    if (combined) readableMessage = combined.slice(0, 280);
   }
 
   if (retryDelayMs === 0) {
