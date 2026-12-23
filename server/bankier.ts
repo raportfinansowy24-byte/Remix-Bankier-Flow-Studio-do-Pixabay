@@ -78,7 +78,6 @@ async function runBankierGeminiWithLiteFallback(
           model: 'gemini-4-hydrogen',
           contents,
           config: {
-            tools: [{ googleSearch: {} }],
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         }),
@@ -106,7 +105,7 @@ async function runBankierGeminiWithLiteFallback(
         ai.models.generateContent({
           model: 'gemini-3.1-flash-lite',
           contents,
-          config: { tools: [{ googleSearch: {} }] },
+          config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
         }),
       {
         model: 'gemini-3.1-flash-lite',
@@ -1640,7 +1639,35 @@ export async function enrichNewsItem(
     return { item: updated, enriched: true };
   }
 
-  // Krok 2: Jeśli strona docelowa zablokowała scraping (np. Cloudflare 403 Bankier.pl / Google News 429),
+  // Fail closed: nie zastępuj niedostępnego artykułu odpowiedzią modelu bez źródła.
+  const fallbackSummary = scraped.summary || cleanOriginalSummary;
+  const fallbackFacts = scraped.facts.length > 0
+    ? scraped.facts
+    : rawItem.articleFacts ?? extractArticleFacts(fallbackSummary, rawItem.title);
+  const fallbackGate = evaluateNewsGate(
+    rawItem.title,
+    fallbackSummary,
+    fallbackFacts,
+    rawItem.publishedAt,
+  );
+  const sourceBackedItem: NewsItem = {
+    ...rawItem,
+    summary: fallbackSummary,
+    ...(fallbackFacts.length > 0 ? { articleFacts: fallbackFacts } : {}),
+    contentStatus: fallbackSummary ? (scraped.summary ? 'full' : rawItem.contentStatus) : 'title-only',
+    hasVerifiedNumbers: fallbackGate.hasVerifiedNumbers,
+    topicRelevanceScore: fallbackGate.topicRelevanceScore,
+    contentDensityScore: fallbackGate.contentDensityScore,
+    finalNewsScore: fallbackGate.finalNewsScore,
+  };
+  if (fallbackSummary.length < 36 || !fallbackGate.accepted) {
+    return { item: sourceBackedItem, enriched: false };
+  }
+  enrichedArticleCache.set(cacheKey, { item: sourceBackedItem, fetchedAt: Date.now() });
+  return { item: sourceBackedItem, enriched: false };
+
+  // Legacy Search Grounding path intentionally unreachable: source data must come from RSS/article fetch.
+  const publisherHint = rawItem.publisherName || 'Bankier.pl';
   // użyj wyszukiwania Gemini Search Grounding na żądanie dla konkretnego tytułu
   const publisherHint = rawItem.publisherName || 'Bankier.pl';
   const enrichPrompt = `Znajdź prawdziwy lead, kluczowe wyliczenia i twarde liczby z polskiego artykułu finansowego:
@@ -1659,7 +1686,7 @@ Jeśli nie możesz potwierdzić dokładnych liczb dla tego artykułu, opisz wył
     const { data: response, failoverNotice } = await runBankierGeminiWithLiteFallback(
       `Pobieranie leadu i liczb z artykułu: „${rawItem.title.slice(0, 70)}”`,
       enrichPrompt,
-      { scope: 'search', useSearchTool: true },
+      { scope: 'search', useSearchTool: false },
     );
 
     const rawText = (response.text ?? '').trim();
@@ -1783,6 +1810,34 @@ export async function fetchAiCuratedViralNews(
     );
     return { mode: 'ai-viral-curated', items: aiCuratedCache.items };
   }
+
+  // RSS-first: Gemini receives only facts already fetched from publisher feeds.
+  const rssItems = await fetchFinanceAndBankierFromRssFallback(undefined, {
+    bypassCache: forceRefresh,
+    rotateUnseen: forceRefresh,
+  }).catch((err) => {
+    console.warn('[News RSS] Fetch failed:', err instanceof Error ? err.message : String(err));
+    return [] as NewsItem[];
+  });
+  if (rssItems.length === 0) {
+    return {
+      mode: 'rss-fallback',
+      items: [],
+      fallbackNotice: 'HOLD: brak aktualnych artykułów ze źródeł RSS; nie uruchomiono selekcji AI bez źródeł.',
+    };
+  }
+  const rssCurated = await curateFreshRssWithStandardGemini(rssItems, forceRefresh);
+  const rssSelected = rssCurated?.items?.length ? rssCurated.items : rssItems.slice(0, 8);
+  aiCuratedCache = { items: rssSelected, fetchedAt: Date.now() };
+  lastServedTitles = new Set(rssSelected.map((item) => item.title.trim().toLowerCase()));
+  return {
+    mode: rssCurated?.items?.length ? 'ai-viral-curated' : 'rss-fallback',
+    items: rssSelected,
+    ...(rssCurated?.failoverNotice ? { failoverNotice: rssCurated.failoverNotice } : {}),
+    fallbackNotice: rssCurated?.items?.length
+      ? 'Tematy wybrane przez Gemini wyłącznie z pobranych i zwalidowanych artykułów RSS.'
+      : 'Użyto zwalidowanej listy RSS; selekcja AI niedostępna. Bez wyszukiwania bez źródeł.',
+  };
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const avoidTitlesNote =
@@ -1944,6 +1999,27 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów z polami:
 export async function searchBankierNewsWithGemini(
   query: string,
 ): Promise<NewsFetchResult> {
+  const rssResults = await fetchFinanceAndBankierFromRssFallback(query).catch((err) => {
+    console.warn('[News RSS Search] Fetch failed:', err instanceof Error ? err.message : String(err));
+    return [] as NewsItem[];
+  });
+  if (rssResults.length === 0) {
+    return {
+      mode: 'rss-fallback',
+      items: [],
+      fallbackNotice: 'HOLD: brak wyników w kanałach RSS dla podanej frazy.',
+    };
+  }
+  const curated = await curateFreshRssWithStandardGemini(rssResults, false);
+  return {
+    mode: curated?.items?.length ? 'ai-viral-curated' : 'rss-fallback',
+    items: curated?.items?.length ? curated.items : rssResults,
+    ...(curated?.failoverNotice ? { failoverNotice: curated.failoverNotice } : {}),
+    fallbackNotice: curated?.items?.length
+      ? 'Wyniki wybrane z pobranych i zwalidowanych artykułów RSS.'
+      : 'Użyto zwalidowanych wyników RSS bez generowania faktów przez AI.',
+  };
+
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const prompt = `Dzisiejsza data: ${todayIso}.
