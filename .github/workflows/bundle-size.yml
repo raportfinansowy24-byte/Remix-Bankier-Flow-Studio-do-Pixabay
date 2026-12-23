@@ -38,6 +38,9 @@ jobs:
       - name: News sieve regression tests
         run: bun run test:news-sieve
 
+      - name: RSS-first source grounding regression tests
+        run: bun run test:rss-grounding
+
       - name: Retention QA regression tests
         run: bun run test:retention-qa
 
