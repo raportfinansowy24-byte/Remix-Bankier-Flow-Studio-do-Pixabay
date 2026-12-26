@@ -316,7 +316,7 @@ async function run(): Promise<void> {
     let validCookieHeader = '';
     let validToken = '';
 
-    await check('valid login sets HttpOnly, SameSite=Strict, Secure, 8h cookie with default username', async () => {
+    await check('valid login sets HttpOnly, SameSite=None, Secure, Partitioned, 8h cookie with default username', async () => {
       const res = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -327,16 +327,22 @@ async function run(): Promise<void> {
       assert(setCookie);
       assert(setCookie.includes(`${OPERATOR_SESSION_COOKIE_NAME}=`));
       assert(/;\s*HttpOnly/i.test(setCookie));
-      assert(/;\s*SameSite=Strict/i.test(setCookie));
+      assert(/;\s*SameSite=None/i.test(setCookie));
       assert(/;\s*Secure/i.test(setCookie));
+      assert(/;\s*Partitioned/i.test(setCookie));
       assert(setCookie.includes(`Max-Age=${OPERATOR_SESSION_TTL_SECONDS}`));
       const tokenVal = extractCookieValue(setCookie, OPERATOR_SESSION_COOKIE_NAME);
       assert(tokenVal);
       validToken = decodeURIComponent(tokenVal);
       validCookieHeader = `${OPERATOR_SESSION_COOKIE_NAME}=${tokenVal}`;
-      const body = (await res.json()) as { authenticated: boolean; username: string };
+      const body = (await res.json()) as {
+        authenticated: boolean;
+        username: string;
+        sessionToken?: string;
+      };
       assert.equal(body.authenticated, true);
       assert.equal(body.username, 'operator');
+      assert.equal(body.sessionToken, validToken);
     });
 
     await check('authenticated operator session unlocks UI API routes, keeps /live/token at 503, blocks cross-origin CSRF mutation', async () => {
@@ -718,8 +724,9 @@ async function run(): Promise<void> {
         const cleared = anonLogout.headers.get('set-cookie') || '';
         assert(cleared.includes('Max-Age=0'));
         assert(/;\s*HttpOnly/i.test(cleared));
-        assert(/;\s*SameSite=Strict/i.test(cleared));
+        assert(/;\s*SameSite=None/i.test(cleared));
         assert(/;\s*Secure/i.test(cleared));
+        assert(/;\s*Partitioned/i.test(cleared));
         assert.deepEqual(await anonLogout.json(), { ok: true, authenticated: false });
       }
 
@@ -733,12 +740,18 @@ async function run(): Promise<void> {
       const clearCookie = logoutRes.headers.get('set-cookie') || '';
       assert(clearCookie.includes('Max-Age=0'));
       assert(/;\s*HttpOnly/i.test(clearCookie));
-      assert(/;\s*SameSite=Strict/i.test(clearCookie));
+      assert(/;\s*SameSite=None/i.test(clearCookie));
       assert(/;\s*Secure/i.test(clearCookie));
+      assert(/;\s*Partitioned/i.test(clearCookie));
 
       // Replaying the revoked token must fail immediately on API and /api/auth/session
       assert.equal(
         (await fetch(`${baseUrl}/api/news`, { headers: { Cookie: validCookieHeader } })).status,
+        401,
+      );
+      assert.equal(
+        (await fetch(`${baseUrl}/api/news`, { headers: { Authorization: `Bearer ${validToken}` } }))
+          .status,
         401,
       );
       const sessRes = await fetch(`${baseUrl}/api/auth/session`, {
@@ -755,6 +768,121 @@ async function run(): Promise<void> {
       });
       assert.equal(secondLogout.status, 200);
       assert.deepEqual(await secondLogout.json(), { ok: true, authenticated: false });
+    });
+
+    await check('Bearer operator sessionToken works without cookies in strict iframes, enforces isolation, and auto-detects HTTPS proxy cookies', async () => {
+      // Login again to get fresh token
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: TEST_PASSWORD }),
+      });
+      assert.equal(loginRes.status, 200);
+      const loginData = (await loginRes.json()) as { sessionToken: string };
+      assert(loginData.sessionToken);
+
+      // Works with Bearer only (no Cookie header)
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/news`, {
+            headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/assembly/job/${jobA}`, {
+            headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+          })
+        ).status,
+        200,
+      );
+
+      // Operator Bearer must NOT unlock machine-to-machine or server-only routes
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/publisher/shorts`, {
+            headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+          })
+        ).status,
+        401,
+      );
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/assembly/job/${jobA}/social-meta`, {
+            headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+          })
+        ).status,
+        401,
+      );
+
+      // PUBLISHER_API_KEY must NOT unlock operator routes
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/news`, {
+            headers: { Authorization: `Bearer ${TEST_PUBLISHER_KEY}` },
+          })
+        ).status,
+        401,
+      );
+
+      // Logout with Bearer revokes session server-side
+      const bearerLogout = await fetch(`${baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+      });
+      assert.equal(bearerLogout.status, 200);
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/api/news`, {
+            headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+          })
+        ).status,
+        401,
+      );
+
+      // Auto-detection via x-forwarded-proto=https vs plain HTTP without secureCookies override
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      const proxyApp = express();
+      proxyApp.set('trust proxy', 1);
+      proxyApp.use(express.json());
+      proxyApp.use('/api/auth', createOperatorAuthRouter({ nowMs: () => fakeNowMs }));
+      const proxyServer = http.createServer(proxyApp);
+      await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+      const proxyAddr = proxyServer.address();
+      assert(proxyAddr && typeof proxyAddr === 'object');
+      const proxyBaseUrl = `http://127.0.0.1:${proxyAddr.port}`;
+      try {
+        const httpsProxyRes = await fetch(`${proxyBaseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-proto': 'https',
+          },
+          body: JSON.stringify({ password: TEST_PASSWORD }),
+        });
+        assert.equal(httpsProxyRes.status, 200);
+        const httpsCookie = httpsProxyRes.headers.get('set-cookie') || '';
+        assert(/;\s*SameSite=None/i.test(httpsCookie));
+        assert(/;\s*Secure/i.test(httpsCookie));
+        assert(/;\s*Partitioned/i.test(httpsCookie));
+
+        const plainHttpRes = await fetch(`${proxyBaseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: TEST_PASSWORD }),
+        });
+        assert.equal(plainHttpRes.status, 200);
+        const httpCookie = plainHttpRes.headers.get('set-cookie') || '';
+        assert(/;\s*SameSite=Lax/i.test(httpCookie));
+        assert(!/;\s*Secure/i.test(httpCookie));
+      } finally {
+        await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevNodeEnv;
+      }
     });
 
     await check('tracked catalog and CTR data files remain unmodified', () => {

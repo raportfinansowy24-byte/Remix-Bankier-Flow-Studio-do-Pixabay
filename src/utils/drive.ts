@@ -452,6 +452,11 @@ export async function uploadAssembledShortToGoogleDrive(params: {
     script.matchedOffer?.pinnedCommentText ||
     null;
 
+  const hasPartnerOffer = Boolean(offerUrl);
+  const editorialDisclaimer = hasPartnerOffer
+    ? 'Materiał ma charakter informacyjno-edukacyjny i nie stanowi porady inwestycyjnej ani finansowej. Opis może zawierać link partnerski (raport-finansowy24.pl).'
+    : 'Materiał ma charakter informacyjno-edukacyjny i nie stanowi porady inwestycyjnej ani finansowej.';
+
   const publishingMetadata = {
     schema: 'bankier-flow-publisher-v1',
     jobId: assembledVideo.jobId,
@@ -469,6 +474,13 @@ export async function uploadAssembledShortToGoogleDrive(params: {
     scriptTitle: script.scriptTitle,
     articleTitle: articleTitle || script.scriptTitle,
     articleUrl: articleUrl || null,
+    sourceAttribution: {
+      sourceLabel: script.sourceLabel || null,
+      articleTitle: articleTitle || script.scriptTitle,
+      articleUrl: articleUrl || null,
+    },
+    editorialDisclaimer,
+    hasPartnerOffer,
     ctaMode:
       script.offerDecisionSnapshot?.ctaMode ??
       script.matchedOffer?.ctaMode ??

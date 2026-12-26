@@ -30,7 +30,12 @@ import { MobileFlowPreview } from './components/MobileFlowPreview.tsx';
 import { GeminiQuotaIndicator } from './components/GeminiQuotaIndicator.tsx';
 import { OperatorLoginScreen } from './components/OperatorLoginScreen.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { apiFetch, onOperatorSessionExpired } from './utils/apiFetch.ts';
+import {
+  apiFetch,
+  getOperatorSessionToken,
+  onOperatorSessionExpired,
+  setOperatorSessionToken,
+} from './utils/apiFetch.ts';
 import { DEFAULT_CAPTION_STYLE } from './utils/captionStyle.ts';
 import { importWithRetry, lazyWithRetry } from './utils/lazyWithRetry.ts';
 import {
@@ -199,6 +204,7 @@ export default function App() {
   });
 
   const handleSessionExpired = useCallback(() => {
+    setOperatorSessionToken(null);
     setAuthState((prev) =>
       prev.status === 'authenticated'
         ? {
@@ -278,14 +284,17 @@ export default function App() {
   }, [authState.status, handleSessionExpired]);
 
   const handleLogout = useCallback(async () => {
+    const token = getOperatorSessionToken();
     try {
       await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'same-origin',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
     } catch {
       // Proceed to clear local UI state even if network request fails
     }
+    setOperatorSessionToken(null);
     setAuthState({
       status: 'unauthenticated',
       configured: true,
@@ -375,7 +384,6 @@ function StudioApp({
   const [sceneCountMode, setSceneCountMode] = useState<SceneCountMode>('8');
   const [offerMode, setOfferMode] = useState<OfferIntegrationMode>('bridge_and_comment');
   const [lockedOfferId, setLockedOfferId] = useState('');
-  const [useSearchGrounding, setUseSearchGrounding] = useState(true);
   const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('karaoke_voiceover');
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(DEFAULT_CAPTION_STYLE);
 
@@ -392,6 +400,7 @@ function StudioApp({
   const [activeClipIndex, setActiveClipIndex] = useState<number>(1);
 
   const [driveUserEmail, setDriveUserEmail] = useState<string | null>(null);
+  const [rememberedGoogleEmail, setRememberedGoogleEmail] = useState<string | null>(null);
 
   const [notebookSyncingId, setNotebookSyncingId] = useState<string | null>(null);
   const [notebookError, setNotebookError] = useState<{
@@ -478,6 +487,38 @@ function StudioApp({
       // Ignore storage quota overflow if large local images were attached
     }
   }, [scriptHistory]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        const { initGoogleAuth } = await loadAuthModule();
+        if (cancelled) return;
+        unsubscribe = initGoogleAuth(
+          (user) => {
+            if (cancelled) return;
+            const email = user.email ?? null;
+            setDriveUserEmail(email);
+            setRememberedGoogleEmail(email);
+          },
+          (user) => {
+            if (cancelled) return;
+            setDriveUserEmail(null);
+            setRememberedGoogleEmail(user?.email ?? null);
+          },
+        );
+      } catch {
+        // Ignore auth init failures when offline or blocked in restricted iframes.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeEntry) return;
@@ -1848,7 +1889,7 @@ function StudioApp({
           sceneCountMode,
           offerMode,
           lockedOfferId: lockedOfferId || undefined,
-          useSearchGrounding,
+          useSearchGrounding: false,
           selectedAssets: [],
           systemPromptDirective:
             'WYMÓG KRYTYCZNY CIĄGŁOŚCI I UNIKALNOŚCI SCEN (STANDARD: DOKŁADNIE 8 SCEN STOCKOWYCH 9:16): ' +
@@ -2238,6 +2279,7 @@ function StudioApp({
 
   const handleDriveAuthChange = async (email: string | null) => {
     setDriveUserEmail(email);
+    setRememberedGoogleEmail(email);
     if (email && notebookNeedsAuthId) {
       const pending = scriptHistory.find((item) => item.id === notebookNeedsAuthId);
       const { getCachedDriveToken } = await loadAuthModule();
@@ -2737,8 +2779,6 @@ function StudioApp({
             onOfferModeChange={setOfferMode}
             lockedOfferId={lockedOfferId}
             onLockedOfferIdChange={handleSelectOfferForGenerator}
-            useSearchGrounding={useSearchGrounding}
-            onUseSearchGroundingChange={setUseSearchGrounding}
             captionMode={captionMode}
             onCaptionModeChange={setCaptionMode}
             captionStyle={captionStyle}
@@ -2771,6 +2811,7 @@ function StudioApp({
             onSelectClip={setActiveClipIndex}
             onScriptSavedToDrive={handleScriptSavedToDrive}
             driveUserEmail={driveUserEmail}
+            rememberedGoogleEmail={rememberedGoogleEmail}
             onDriveAuthChange={handleDriveAuthChange}
             notebookSyncingId={notebookSyncingId}
             notebookError={notebookError}

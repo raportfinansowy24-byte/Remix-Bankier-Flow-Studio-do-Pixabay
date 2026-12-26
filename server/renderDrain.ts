@@ -2,6 +2,7 @@ export interface RenderDrainTracker {
   readonly isShuttingDown: boolean;
   readonly activeCount: number;
   begin(jobId: string): boolean;
+  has(jobId: string): boolean;
   complete(jobId: string): void;
   beginShutdown(): string[];
   listActiveJobIds(): string[];
@@ -30,6 +31,10 @@ export function createRenderDrainTracker(): RenderDrainTracker {
       }
       activeJobIds.add(normalizedJobId);
       return true;
+    },
+    has(jobId: string): boolean {
+      const normalizedJobId = String(jobId || '').trim();
+      return Boolean(normalizedJobId) && activeJobIds.has(normalizedJobId);
     },
     complete(jobId: string): void {
       activeJobIds.delete(jobId);

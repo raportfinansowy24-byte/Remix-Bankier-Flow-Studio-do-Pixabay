@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from 'react';
 import { Eye, EyeOff, Lock, LogIn, Moon, ShieldAlert, Sun } from 'lucide-react';
+import { setOperatorSessionToken } from '../utils/apiFetch.ts';
 
 interface OperatorLoginScreenProps {
   configured: boolean;
@@ -50,6 +51,7 @@ export function OperatorLoginScreen({
       const data = (await res.json().catch(() => ({}))) as {
         authenticated?: boolean;
         username?: string;
+        sessionToken?: string;
         error?: string;
       };
 
@@ -58,6 +60,7 @@ export function OperatorLoginScreen({
         return;
       }
 
+      setOperatorSessionToken(data.sessionToken ?? null);
       setPassword('');
       setShowPassword(false);
       onAuthenticated(data.username || username.trim() || 'operator');

@@ -1084,6 +1084,7 @@ export async function autoMatchAndDownloadStockForScript(params: {
   bundleDownloadUrl: string;
   failoverNotice?: FailoverNotice;
 }> {
+  cleanupExpiredAssemblyJobs();
   const keys = getStockApiKeys();
 
   if (!keys.pixabayKey && !keys.pexelsKey) {
@@ -1094,7 +1095,6 @@ export async function autoMatchAndDownloadStockForScript(params: {
   }
 
   const jobId = sanitizeJobId(params.jobId);
-  cleanupExpiredAssemblyJobs({ protectedJobId: jobId });
   const jobDir = getJobDir(jobId);
   const warnings: string[] = [];
 
@@ -1321,20 +1321,6 @@ export async function autoMatchAndDownloadStockForScript(params: {
             throw new StockQualityValidationError(
               `Odrzucono pobrany klip dla sceny ${scene.index}: rozdzielczość ${verified.width}×${verified.height} jest mniejsza niż 1080p.`,
             );
-          }
-          // Remove superseded stock-scene-<idx>-<oldStamp>.mp4 files when re-matching the same jobId.
-          const scenePrefixRe = new RegExp(
-            `^stock-scene-(?:${String(scene.index).padStart(2, '0')}|${scene.index})-.*\\.mp4$`,
-            'i',
-          );
-          for (const existingName of fs.readdirSync(jobDir)) {
-            if (existingName !== localFilename && scenePrefixRe.test(existingName)) {
-              try {
-                fs.rmSync(path.join(jobDir, existingName), { force: true });
-              } catch {
-                // Non-fatal cleanup.
-              }
-            }
           }
           return {
             clipIndex: scene.index,

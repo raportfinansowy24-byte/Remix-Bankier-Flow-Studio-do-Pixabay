@@ -3,7 +3,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanupExpiredAssemblyJobs } from '../server/videoAssembly.ts';
+import {
+  cleanupExpiredAssemblyJobs,
+  reconcileOrphanedRenderStatuses,
+} from '../server/videoAssembly.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -36,6 +39,8 @@ const dirs = {
   expiredPaidTts: path.join(ASSEMBLY_ROOT, `cleanup_exp_tts_${suffix}`),
   activeRunning: path.join(ASSEMBLY_ROOT, `cleanup_active_${suffix}`),
   stuckRunning: path.join(ASSEMBLY_ROOT, `cleanup_stuck_${suffix}`),
+  orphanRunning: path.join(ASSEMBLY_ROOT, `cleanup_orphan_${suffix}`),
+  activeInMemory: path.join(ASSEMBLY_ROOT, `cleanup_inmem_${suffix}`),
 };
 
 const cacheFresh = path.join(CACHE_DIR, `fresh_${suffix}.jpg`);
@@ -138,6 +143,65 @@ try {
   assert(stats.removedCacheFiles >= 2, 'should report removed cache files');
   assert(stats.freedBytes > 0, 'should report freed bytes');
 
+  // 7. Orphaned running render (recent updatedAt, NOT in activeJobIds) -> reconciled to failed,
+  //    broken intermediates removed, paid TTS + stock + final MP4 preserved.
+  const orphanJobId = path.basename(dirs.orphanRunning);
+  const activeInMemJobId = path.basename(dirs.activeInMemory);
+  const orphanStatusPath = path.join(dirs.orphanRunning, 'render-status.json');
+  fs.writeFileSync(
+    orphanStatusPath,
+    JSON.stringify({ status: 'running', updatedAt: new Date(nowMs - 60_000).toISOString() }),
+  );
+  const orphanMerge = path.join(dirs.orphanRunning, 'merge-r1-10-123.mp4');
+  const orphanNorm = path.join(dirs.orphanRunning, 'norm-clip-7-123.mp4');
+  const orphanTts = path.join(dirs.orphanRunning, 'tts-full-123.wav');
+  const orphanTtsMeta = path.join(dirs.orphanRunning, 'tts-meta.json');
+  const orphanStock = path.join(dirs.orphanRunning, 'stock-scene-1.mp4');
+  const orphanFinal = path.join(dirs.orphanRunning, 'short-916-existing.mp4');
+  fs.writeFileSync(orphanMerge, 'x'.repeat(48));
+  fs.writeFileSync(orphanNorm, 'broken-norm');
+  fs.writeFileSync(orphanTts, 'paid-tts-wav');
+  fs.writeFileSync(orphanTtsMeta, '{}');
+  fs.writeFileSync(orphanStock, 'stock-clip');
+  fs.writeFileSync(orphanFinal, 'existing-final');
+
+  const inMemStatusPath = path.join(dirs.activeInMemory, 'render-status.json');
+  fs.writeFileSync(
+    inMemStatusPath,
+    JSON.stringify({ status: 'running', updatedAt: new Date(nowMs - 60_000).toISOString() }),
+  );
+  const inMemNorm = path.join(dirs.activeInMemory, 'norm-clip-2-123.mp4');
+  fs.writeFileSync(inMemNorm, 'live-norm');
+
+  const reconcileStats = reconcileOrphanedRenderStatuses({
+    activeJobIds: new Set([activeInMemJobId]),
+    onlyJobId: orphanJobId,
+    nowMs,
+  });
+
+  const reconciledStatus = JSON.parse(fs.readFileSync(orphanStatusPath, 'utf8'));
+  assert.equal(reconciledStatus.status, 'failed', 'orphaned running render should become failed');
+  assert.match(String(reconciledStatus.error || ''), /zapisanego audio/i, 'error message should reassure saved audio');
+  assert.equal(fs.existsSync(orphanMerge), false, 'broken merge intermediate should be removed');
+  assert.equal(fs.existsSync(orphanNorm), false, 'broken norm intermediate should be removed');
+  assert.equal(fs.existsSync(orphanTts), true, 'paid TTS wav must be preserved');
+  assert.equal(fs.existsSync(orphanTtsMeta), true, 'tts-meta.json must be preserved');
+  assert.equal(fs.existsSync(orphanStock), true, 'stock clip must be preserved');
+  assert.equal(fs.existsSync(orphanFinal), true, 'existing final MP4 must be preserved');
+  assert.equal(reconcileStats.reconciledJobs, 1, 'should report 1 reconciled job');
+  assert.deepEqual(reconcileStats.jobIds, [orphanJobId], 'should report exact reconciled job ID');
+  assert.equal(reconcileStats.removedIntermediates, 2, 'should report 2 removed broken intermediates');
+
+  const activeReconcileStats = reconcileOrphanedRenderStatuses({
+    activeJobIds: new Set([activeInMemJobId]),
+    onlyJobId: activeInMemJobId,
+    nowMs,
+  });
+  const inMemStatusAfter = JSON.parse(fs.readFileSync(inMemStatusPath, 'utf8'));
+  assert.equal(inMemStatusAfter.status, 'running', 'active in-memory job must not be marked failed');
+  assert.equal(fs.existsSync(inMemNorm), true, 'active in-memory intermediate must be kept');
+  assert.equal(activeReconcileStats.reconciledJobs, 0, 'active job must not be counted as reconciled');
+
   assert.equal(
     sha256File(path.join(REPO_ROOT, 'data', 'unified-offer-catalog.json')),
     EXPECTED_CATALOG_SHA,
@@ -147,80 +211,8 @@ try {
     EXPECTED_CTR_SHA,
   );
 
-  // 7. Failed render intermediates (including dynamic-beat-*) are removed immediately (0m age)
-  const failedDir = path.join(ASSEMBLY_ROOT, `cleanup_failed_${suffix}`);
-  fs.mkdirSync(failedDir, { recursive: true });
-  try {
-    fs.writeFileSync(
-      path.join(failedDir, 'render-status.json'),
-      JSON.stringify({ status: 'failed', updatedAt: new Date(nowMs).toISOString() }),
-    );
-    const failedBeat = path.join(failedDir, 'dynamic-beat-7-999-00.mp4');
-    fs.writeFileSync(failedBeat, 'partial-beat');
-    cleanupExpiredAssemblyJobs({ nowMs });
-    assert.equal(fs.existsSync(failedBeat), false, 'failed render dynamic-beat must be removed immediately');
-  } finally {
-    fs.rmSync(failedDir, { recursive: true, force: true });
-  }
-
-  // 8. Disk-budget eviction strips stock-scene-* from oldest completed jobs and evicts oldest folders while keeping protectedJobId
-  const budgetOld = path.join(ASSEMBLY_ROOT, `cleanup_budget_old_${suffix}`);
-  const budgetProtected = path.join(ASSEMBLY_ROOT, `cleanup_budget_prot_${suffix}`);
-  fs.mkdirSync(budgetOld, { recursive: true });
-  fs.mkdirSync(budgetProtected, { recursive: true });
-  try {
-    fs.writeFileSync(path.join(budgetOld, 'short-916-1.mp4'), 'f'.repeat(2048));
-    fs.writeFileSync(path.join(budgetOld, 'tts-meta.json'), '{}');
-    fs.writeFileSync(path.join(budgetOld, 'tts-full-1.wav'), 'a'.repeat(1024));
-    const oldStock = path.join(budgetOld, 'stock-scene-01-1.mp4');
-    fs.writeFileSync(oldStock, 's'.repeat(6144));
-    setMtime(budgetOld, nowMs - 2 * HOUR);
-
-    const protStock = path.join(budgetProtected, 'stock-scene-01-2.mp4');
-    fs.writeFileSync(protStock, 'p'.repeat(4096));
-
-    cleanupExpiredAssemblyJobs({
-      nowMs,
-      protectedJobId: path.basename(budgetProtected),
-      maxTotalBytes: 4096,
-      minFreeBytes: 0,
-    });
-
-    assert.equal(fs.existsSync(protStock), true, 'protectedJobId files must never be evicted');
-    assert.equal(fs.existsSync(budgetOld), false, 'oldest completed job should be evicted when still over strict budget');
-  } finally {
-    fs.rmSync(budgetOld, { recursive: true, force: true });
-    fs.rmSync(budgetProtected, { recursive: true, force: true });
-  }
-
-  // 9. Stage 3 strips stock-scene-* while keeping short-916-* and paid TTS when that suffices to meet budget
-  const stage3Dir = path.join(ASSEMBLY_ROOT, `cleanup_stage3_${suffix}`);
-  fs.mkdirSync(stage3Dir, { recursive: true });
-  try {
-    const s3Final = path.join(stage3Dir, 'short-916-1.mp4');
-    const s3Tts = path.join(stage3Dir, 'tts-full-1.wav');
-    const s3Stock = path.join(stage3Dir, 'stock-scene-01-1.mp4');
-    fs.writeFileSync(stage3Dir + '/tts-meta.json', '{}');
-    fs.writeFileSync(s3Final, 'f'.repeat(1024));
-    fs.writeFileSync(s3Tts, 'a'.repeat(1024));
-    fs.writeFileSync(s3Stock, 's'.repeat(8192));
-    setMtime(stage3Dir, nowMs - 1 * HOUR);
-
-    cleanupExpiredAssemblyJobs({
-      nowMs,
-      maxTotalBytes: 4096,
-      minFreeBytes: 0,
-    });
-
-    assert.equal(fs.existsSync(s3Stock), false, 'raw stock-scene should be stripped from completed job under disk pressure');
-    assert.equal(fs.existsSync(s3Final), true, 'rendered final MP4 should be kept when stripping stock frees enough space');
-    assert.equal(fs.existsSync(s3Tts), true, 'paid TTS audio should be kept when stripping stock frees enough space');
-  } finally {
-    fs.rmSync(stage3Dir, { recursive: true, force: true });
-  }
-
   console.log(
-    `ALL assembly-cleanup tests passed (removedJobs=${stats.removedJobs}, removedIntermediates=${stats.removedIntermediates}, removedCacheFiles=${stats.removedCacheFiles}, freedBytes=${stats.freedBytes}).`,
+    `ALL assembly-cleanup tests passed (removedJobs=${stats.removedJobs}, removedIntermediates=${stats.removedIntermediates}, removedCacheFiles=${stats.removedCacheFiles}, freedBytes=${stats.freedBytes}, reconciledOrphans=${reconcileStats.reconciledJobs}).`,
   );
 } finally {
   for (const dir of Object.values(dirs)) {

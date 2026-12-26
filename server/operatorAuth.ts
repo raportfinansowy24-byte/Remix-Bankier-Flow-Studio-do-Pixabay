@@ -209,17 +209,37 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
   return out;
 }
 
+function readBearerTokenFromRequest(req: express.Request): string | null {
+  const raw = String(req.headers.authorization || '');
+  const match = raw.match(/^\s*Bearer\s+(.+)\s*$/i);
+  const token = match?.[1]?.trim() || '';
+  return token || null;
+}
+
 export function readOperatorSessionFromRequest(
   req: express.Request,
   nowMs = Date.now(),
 ): VerifiedOperatorSession | null {
   const cookies = parseCookieHeader(req.headers.cookie);
-  const rawToken = cookies[OPERATOR_SESSION_COOKIE_NAME];
-  return verifyOperatorSessionToken(rawToken, nowMs);
+  const cookieToken = cookies[OPERATOR_SESSION_COOKIE_NAME];
+  const fromCookie = verifyOperatorSessionToken(cookieToken, nowMs);
+  if (fromCookie) return fromCookie;
+
+  const bearerToken = readBearerTokenFromRequest(req);
+  if (bearerToken) {
+    return verifyOperatorSessionToken(bearerToken, nowMs);
+  }
+  return null;
 }
 
-function shouldSetSecureCookie(options?: OperatorAuthOptions): boolean {
+function shouldSetSecureCookie(options?: OperatorAuthOptions, req?: express.Request): boolean {
   if (typeof options?.secureCookies === 'boolean') return options.secureCookies;
+  if (req?.secure) return true;
+  const forwardedProto = String(req?.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (forwardedProto === 'https') return true;
   return process.env.NODE_ENV === 'production';
 }
 
@@ -227,22 +247,27 @@ export function buildSessionCookieHeader(
   token: string,
   maxAgeSeconds = OPERATOR_SESSION_TTL_SECONDS,
   options?: OperatorAuthOptions,
+  req?: express.Request,
 ): string {
+  const secure = shouldSetSecureCookie(options, req);
   const parts = [
     `${OPERATOR_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Strict',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
-  if (shouldSetSecureCookie(options)) {
-    parts.push('Secure');
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
   }
   return parts.join('; ');
 }
 
-export function buildClearSessionCookieHeader(options?: OperatorAuthOptions): string {
-  return buildSessionCookieHeader('', 0, options);
+export function buildClearSessionCookieHeader(
+  options?: OperatorAuthOptions,
+  req?: express.Request,
+): string {
+  return buildSessionCookieHeader('', 0, options, req);
 }
 
 function resolveClientIp(req: express.Request): string {
@@ -591,13 +616,16 @@ export function createOperatorAuthRouter(options?: OperatorAuthOptions): express
 
     res.setHeader(
       'Set-Cookie',
-      buildSessionCookieHeader(issued.token, OPERATOR_SESSION_TTL_SECONDS, options),
+      buildSessionCookieHeader(issued.token, OPERATOR_SESSION_TTL_SECONDS, options, req),
     );
     res.json({
       ok: true,
       authenticated: true,
       username: issued.session.username,
       expiresAt: new Date(issued.session.exp * 1000).toISOString(),
+      // Also returned for in-memory Authorization Bearer fallback inside cross-site preview iframes
+      // where browsers block third-party cookies; never stored in localStorage/sessionStorage.
+      sessionToken: issued.token,
     });
   });
 
@@ -612,7 +640,7 @@ export function createOperatorAuthRouter(options?: OperatorAuthOptions): express
     if (session) {
       revokeSessionJti(session.jti, session.exp, nowMs);
     }
-    res.setHeader('Set-Cookie', buildClearSessionCookieHeader(options));
+    res.setHeader('Set-Cookie', buildClearSessionCookieHeader(options, req));
     res.json({ ok: true, authenticated: false });
   });
 

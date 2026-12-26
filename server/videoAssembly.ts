@@ -58,22 +58,13 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSEMBLY_DATA_DIR = path.join(__dirname, '..', 'data', 'video-assembly');
 const FONTS_DIR = path.join(__dirname, '..', 'public', 'fonts');
-const JOB_TTL_MS =
-  Math.max(1, Number(process.env.ASSEMBLY_JOB_TTL_HOURS) || 2) * 60 * 60 * 1000;
-const PAID_TTS_JOB_TTL_MS =
-  Math.max(2, Number(process.env.ASSEMBLY_PAID_TTS_TTL_HOURS) || 12) * 60 * 60 * 1000;
-const STALE_INTERMEDIATE_TTL_MS = 10 * 60 * 1000;
-const STUCK_RENDER_STATUS_MS = 30 * 60 * 1000;
-const ASSEMBLY_CLEANUP_INTERVAL_MS =
-  Math.max(1, Number(process.env.ASSEMBLY_CLEANUP_INTERVAL_MINUTES) || 10) * 60 * 1000;
+const JOB_TTL_MS = 6 * 60 * 60 * 1000;
+const PAID_TTS_JOB_TTL_MS = 24 * 60 * 60 * 1000;
+const STALE_INTERMEDIATE_TTL_MS = 30 * 60 * 1000;
+const STUCK_RENDER_STATUS_MS = 2 * 60 * 60 * 1000;
+const ASSEMBLY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const OFFER_MEDIA_CACHE_DIR = path.join(ASSEMBLY_DATA_DIR, 'offer-media-cache');
-const OFFER_MEDIA_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const OFFER_MEDIA_CACHE_MAX_BYTES = 15 * 1024 * 1024;
-// Tuned for a ~500 MB ephemeral Railway disk: keep directory <= 300 MB so an active render has ~200 MB headroom.
-const DEFAULT_MAX_ASSEMBLY_DIR_BYTES =
-  Math.max(120, Number(process.env.ASSEMBLY_MAX_DISK_MB) || 300) * 1024 * 1024;
-const DEFAULT_MIN_FREE_DISK_BYTES =
-  Math.max(60, Number(process.env.ASSEMBLY_MIN_FREE_MB) || 160) * 1024 * 1024;
+const OFFER_MEDIA_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 export interface AssemblyCleanupStats {
   removedJobs: number;
@@ -161,17 +152,12 @@ async function resolveOfferLogoToCache(params: {
   return cachedPath;
 }
 
-function cleanupOfferMediaCache(
-  now: number,
-  maxBytes = OFFER_MEDIA_CACHE_MAX_BYTES,
-): { removedFiles: number; freedBytes: number } {
+function cleanupOfferMediaCache(now: number): { removedFiles: number; freedBytes: number } {
   let removedFiles = 0;
   let freedBytes = 0;
   try {
     if (!fs.existsSync(OFFER_MEDIA_CACHE_DIR)) return { removedFiles, freedBytes };
     const entries = fs.readdirSync(OFFER_MEDIA_CACHE_DIR, { withFileTypes: true });
-    const kept: Array<{ filePath: string; size: number; mtimeMs: number }> = [];
-    let totalKeptBytes = 0;
     for (const entry of entries) {
       if (!entry.isFile() || entry.isSymbolicLink()) continue;
       const filePath = path.join(OFFER_MEDIA_CACHE_DIR, entry.name);
@@ -183,26 +169,9 @@ function cleanupOfferMediaCache(
           freedBytes += st.size;
           fs.rmSync(filePath, { force: true });
           removedFiles += 1;
-        } else {
-          kept.push({ filePath, size: st.size, mtimeMs: st.mtimeMs });
-          totalKeptBytes += st.size;
         }
       } catch {
         // Non-fatal cache cleanup.
-      }
-    }
-    if (totalKeptBytes > maxBytes) {
-      kept.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      for (const item of kept) {
-        if (totalKeptBytes <= maxBytes) break;
-        try {
-          fs.rmSync(item.filePath, { force: true });
-          totalKeptBytes -= item.size;
-          freedBytes += item.size;
-          removedFiles += 1;
-        } catch {
-          // Non-fatal cache trim.
-        }
       }
     }
   } catch {
@@ -338,97 +307,9 @@ function isActiveRenderJob(fullPath: string, now: number, maxStuckStatusMs: numb
   }
 }
 
-function getAvailableDiskBytes(targetDir: string): number | null {
-  try {
-    if (typeof fs.statfsSync !== 'function') return null;
-    const st = fs.statfsSync(targetDir);
-    const freeBlocks = Number(st.bavail ?? st.bfree);
-    const blockSize = Number(st.bsize);
-    if (!Number.isFinite(freeBlocks) || !Number.isFinite(blockSize) || blockSize <= 0) {
-      return null;
-    }
-    return Math.max(0, freeBlocks * blockSize);
-  } catch {
-    return null;
-  }
-}
-
-function readRenderStatusRaw(fullPath: string): { status?: string; updatedAt?: string } | null {
-  try {
-    return JSON.parse(
-      fs.readFileSync(path.join(fullPath, 'render-status.json'), 'utf-8'),
-    ) as { status?: string; updatedAt?: string };
-  } catch {
-    return null;
-  }
-}
-
-function hasCompletedFinalShort(fullPath: string): boolean {
-  try {
-    return fs.readdirSync(fullPath).some((name) => /^short-916-\d+\.mp4$/i.test(name));
-  } catch {
-    return false;
-  }
-}
-
-function removeDuplicateStockSceneFiles(fullPath: string): { removed: number; freedBytes: number } {
-  let removed = 0;
-  let freedBytes = 0;
-  try {
-    const byScene = new Map<string, Array<{ name: string; filePath: string; mtimeMs: number; size: number }>>();
-    for (const file of fs.readdirSync(fullPath, { withFileTypes: true })) {
-      if (!file.isFile() || file.isSymbolicLink()) continue;
-      const m = file.name.match(/^stock-scene-(\d+)-.*\.mp4$/i);
-      if (!m) continue;
-      const filePath = path.join(fullPath, file.name);
-      const st = fs.statSync(filePath);
-      const key = String(Number(m[1]));
-      const arr = byScene.get(key) ?? [];
-      arr.push({ name: file.name, filePath, mtimeMs: st.mtimeMs, size: st.size });
-      byScene.set(key, arr);
-    }
-    for (const arr of byScene.values()) {
-      if (arr.length <= 1) continue;
-      arr.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-      for (const stale of arr.slice(1)) {
-        try {
-          fs.rmSync(stale.filePath, { force: true });
-          removed += 1;
-          freedBytes += stale.size;
-        } catch {
-          // Non-fatal cleanup.
-        }
-      }
-    }
-  } catch {
-    // Non-fatal cleanup.
-  }
-  return { removed, freedBytes };
-}
-
-function getLatestActivityMs(fullPath: string, fallbackMs: number): number {
-  let latest = fallbackMs;
-  try {
-    const statusStat = fs.statSync(path.join(fullPath, 'render-status.json'));
-    latest = Math.max(latest, statusStat.mtimeMs);
-  } catch {
-    // Optional file
-  }
-  try {
-    const metaStat = fs.statSync(path.join(fullPath, 'render-meta.json'));
-    latest = Math.max(latest, metaStat.mtimeMs);
-  } catch {
-    // Optional file
-  }
-  return latest;
-}
-
 export function cleanupExpiredAssemblyJobs(options?: {
   nowMs?: number;
   maxStuckStatusMs?: number;
-  protectedJobId?: string;
-  maxTotalBytes?: number;
-  minFreeBytes?: number;
 }): AssemblyCleanupStats {
   const stats: AssemblyCleanupStats = {
     removedJobs: 0,
@@ -440,26 +321,10 @@ export function cleanupExpiredAssemblyJobs(options?: {
     ensureAssemblyRoot();
     const now = options?.nowMs ?? Date.now();
     const maxStuckStatusMs = options?.maxStuckStatusMs ?? STUCK_RENDER_STATUS_MS;
-    const protectedJobId = options?.protectedJobId?.trim() || null;
-    const maxTotalBytes = options?.maxTotalBytes ?? DEFAULT_MAX_ASSEMBLY_DIR_BYTES;
-    const minFreeBytes = options?.minFreeBytes ?? DEFAULT_MIN_FREE_DISK_BYTES;
 
     const cacheStats = cleanupOfferMediaCache(now);
     stats.removedCacheFiles += cacheStats.removedFiles;
     stats.freedBytes += cacheStats.freedBytes;
-
-    interface JobCandidate {
-      name: string;
-      fullPath: string;
-      activityMs: number;
-      hasPaidTts: boolean;
-      hasFinalShort: boolean;
-      isProtected: boolean;
-      isActive: boolean;
-      bytes: number;
-    }
-
-    const survivingJobs: JobCandidate[] = [];
 
     for (const entry of fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
@@ -471,13 +336,9 @@ export function cleanupExpiredAssemblyJobs(options?: {
         fs.existsSync(path.join(fullPath, TTS_META_FILENAME)) ||
         fs.existsSync(path.join(fullPath, TTS_LOCK_FILENAME));
       const ttlMs = hasPaidTts ? PAID_TTS_JOB_TTL_MS : JOB_TTL_MS;
-      const isProtected = Boolean(protectedJobId && entry.name === protectedJobId);
       const renderInProgress = isActiveRenderJob(fullPath, now, maxStuckStatusMs);
-      const statusRaw = readRenderStatusRaw(fullPath);
-      const isFailedRender = statusRaw?.status === 'failed';
-      const hasFinalShort = hasCompletedFinalShort(fullPath);
 
-      if (!isProtected && !renderInProgress && now - stat.mtimeMs > ttlMs) {
+      if (!renderInProgress && now - stat.mtimeMs > ttlMs) {
         stats.freedBytes += measurePathBytes(fullPath);
         fs.rmSync(fullPath, { recursive: true, force: true });
         stats.removedJobs += 1;
@@ -486,131 +347,22 @@ export function cleanupExpiredAssemblyJobs(options?: {
 
       // Skip active renders, but allow cleaning stale intermediates after
       // stuck running/queued jobs have been inactive past maxStuckStatusMs.
-      if (!renderInProgress && !isProtected) {
-        const cleanImmediate = isFailedRender || hasFinalShort;
-        for (const file of fs.readdirSync(fullPath, { withFileTypes: true })) {
-          if (!file.isFile() || file.isSymbolicLink() || !isIntermediateAssemblyFile(file.name)) {
-            continue;
-          }
-          const filePath = path.join(fullPath, file.name);
-          try {
-            const fileStat = fs.statSync(filePath);
-            if (cleanImmediate || now - fileStat.mtimeMs > STALE_INTERMEDIATE_TTL_MS) {
-              stats.freedBytes += fileStat.size;
-              fs.rmSync(filePath, { force: true });
-              stats.removedIntermediates += 1;
-            }
-          } catch {
-            // Non-fatal cleanup; the render can continue.
-          }
+      if (renderInProgress) continue;
+
+      for (const file of fs.readdirSync(fullPath, { withFileTypes: true })) {
+        if (!file.isFile() || file.isSymbolicLink() || !isIntermediateAssemblyFile(file.name)) {
+          continue;
         }
-        const dupStats = removeDuplicateStockSceneFiles(fullPath);
-        stats.removedIntermediates += dupStats.removed;
-        stats.freedBytes += dupStats.freedBytes;
-      }
-
-      survivingJobs.push({
-        name: entry.name,
-        fullPath,
-        activityMs: getLatestActivityMs(fullPath, stat.mtimeMs),
-        hasPaidTts,
-        hasFinalShort,
-        isProtected,
-        isActive: renderInProgress,
-        bytes: measurePathBytes(fullPath),
-      });
-    }
-
-    // Disk-budget & free-space enforcement tuned for ~500 MB Railway containers.
-    const needsPressureCleanup = (): boolean => {
-      const currentTotal = measurePathBytes(ASSEMBLY_DATA_DIR);
-      if (currentTotal > maxTotalBytes) return true;
-      // Only check statfs when caller did not explicitly pass a synthetic budget alone.
-      if (options?.minFreeBytes !== undefined || options?.maxTotalBytes === undefined) {
-        const free = getAvailableDiskBytes(ASSEMBLY_DATA_DIR);
-        if (free !== null && free < minFreeBytes) return true;
-      }
-      return false;
-    };
-
-    if (needsPressureCleanup()) {
-      const evictable = survivingJobs
-        .filter((j) => !j.isProtected && !j.isActive)
-        .sort((a, b) => a.activityMs - b.activityMs);
-
-      // Stage 1: purge ALL remaining intermediates in non-active jobs (age = 0).
-      for (const job of evictable) {
-        if (!needsPressureCleanup()) break;
-        if (!fs.existsSync(job.fullPath)) continue;
-        for (const file of fs.readdirSync(job.fullPath, { withFileTypes: true })) {
-          if (!file.isFile() || file.isSymbolicLink() || !isIntermediateAssemblyFile(file.name)) {
-            continue;
-          }
-          const fp = path.join(job.fullPath, file.name);
-          try {
-            const st = fs.statSync(fp);
-            fs.rmSync(fp, { force: true });
-            stats.freedBytes += st.size;
+        const filePath = path.join(fullPath, file.name);
+        try {
+          const fileStat = fs.statSync(filePath);
+          if (now - fileStat.mtimeMs > STALE_INTERMEDIATE_TTL_MS) {
+            stats.freedBytes += fileStat.size;
+            fs.rmSync(filePath, { force: true });
             stats.removedIntermediates += 1;
-            job.bytes = Math.max(0, job.bytes - st.size);
-          } catch {
-            // Non-fatal
           }
-        }
-      }
-
-      // Stage 2: drop offer-media-cache completely under pressure.
-      if (needsPressureCleanup()) {
-        const trimmed = cleanupOfferMediaCache(now, 0);
-        stats.removedCacheFiles += trimmed.removedFiles;
-        stats.freedBytes += trimmed.freedBytes;
-      }
-
-      // Stage 3: strip bulky raw stock-scene-*.mp4 files from oldest already-rendered jobs
-      // while preserving short-916-*.mp4 and paid TTS audio.
-      if (needsPressureCleanup()) {
-        for (const job of evictable) {
-          if (!needsPressureCleanup()) break;
-          if (!job.hasFinalShort || !fs.existsSync(job.fullPath)) continue;
-          for (const file of fs.readdirSync(job.fullPath, { withFileTypes: true })) {
-            if (!file.isFile() || file.isSymbolicLink() || !/^stock-scene-\d+.*\.mp4$/i.test(file.name)) {
-              continue;
-            }
-            const fp = path.join(job.fullPath, file.name);
-            try {
-              const st = fs.statSync(fp);
-              fs.rmSync(fp, { force: true });
-              stats.freedBytes += st.size;
-              stats.removedIntermediates += 1;
-              job.bytes = Math.max(0, job.bytes - st.size);
-            } catch {
-              // Non-fatal
-            }
-          }
-        }
-      }
-
-      // Stage 4: remove oldest non-paid-TTS job directories.
-      if (needsPressureCleanup()) {
-        for (const job of evictable.filter((j) => !j.hasPaidTts)) {
-          if (!needsPressureCleanup()) break;
-          if (!fs.existsSync(job.fullPath)) continue;
-          const bytes = measurePathBytes(job.fullPath);
-          fs.rmSync(job.fullPath, { recursive: true, force: true });
-          stats.freedBytes += bytes;
-          stats.removedJobs += 1;
-        }
-      }
-
-      // Stage 5 (last resort on tight 500 MB disks): remove oldest completed/inactive paid-TTS jobs.
-      if (needsPressureCleanup()) {
-        for (const job of evictable.filter((j) => j.hasPaidTts)) {
-          if (!needsPressureCleanup()) break;
-          if (!fs.existsSync(job.fullPath)) continue;
-          const bytes = measurePathBytes(job.fullPath);
-          fs.rmSync(job.fullPath, { recursive: true, force: true });
-          stats.freedBytes += bytes;
-          stats.removedJobs += 1;
+        } catch {
+          // Non-fatal cleanup; the render can continue.
         }
       }
     }
@@ -1351,8 +1103,8 @@ export async function generatePolishTtsForScript(params: {
     protectedConditionSummary?: string;
   }>;
 }): Promise<GeneratedTtsResult> {
+  cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
-  cleanupExpiredAssemblyJobs({ protectedJobId: jobId });
   const jobDir = getJobDir(jobId);
   const voice: GeminiTtsVoice =
     params.voice &&
@@ -3012,8 +2764,8 @@ export async function renderFinalShortVideo(params: {
   matchedOffer?: MatchedOfferResult | null;
   socialMeta?: GeneratedScript['socialMeta'];
 }): Promise<AssembledVideoResult> {
+  cleanupExpiredAssemblyJobs();
   const jobId = sanitizeJobId(params.jobId);
-  cleanupExpiredAssemblyJobs({ protectedJobId: jobId });
   const jobDir = getJobDir(jobId);
   const editingProfile = params.editingProfile ?? 'dynamic_finance_short';
   const snapshot = params.offerDecisionSnapshot
@@ -3891,14 +3643,6 @@ export async function renderFinalShortVideo(params: {
       fs.copyFileSync(masterNode.filePath, finalPath);
     }
 
-    if (tempFilesToClean.includes(masterNode.filePath)) {
-      try {
-        fs.rmSync(masterNode.filePath, { force: true });
-      } catch {
-        // Final cleanup remains the fallback.
-      }
-    }
-
     const finalProbe = await probeMediaFile(finalPath);
     const stat = fs.statSync(finalPath);
     const qaReport = await verifyRenderedVideoPostQa({
@@ -3982,6 +3726,100 @@ export function readRenderJobStatus(rawJobId: string): RenderJobStatus | null {
   } catch {
     return null;
   }
+}
+
+export interface OrphanedRenderReconcileStats {
+  reconciledJobs: number;
+  removedIntermediates: number;
+  freedBytes: number;
+  jobIds: string[];
+}
+
+export function reconcileOrphanedRenderStatuses(options?: {
+  activeJobIds?: ReadonlySet<string>;
+  onlyJobId?: string;
+  nowMs?: number;
+  reason?: string;
+}): OrphanedRenderReconcileStats {
+  const stats: OrphanedRenderReconcileStats = {
+    reconciledJobs: 0,
+    removedIntermediates: 0,
+    freedBytes: 0,
+    jobIds: [],
+  };
+  try {
+    ensureAssemblyRoot();
+    const activeJobIds = options?.activeJobIds ?? new Set<string>();
+    const onlyJobId = options?.onlyJobId ? sanitizeJobId(options.onlyJobId) : null;
+    const nowIso = new Date(options?.nowMs ?? Date.now()).toISOString();
+    const reason =
+      options?.reason ||
+      'Poprzedni montaż został przerwany po restarcie serwera — kliknij ponownie, aby złożyć wideo z zapisanego audio.';
+
+    const entries = onlyJobId
+      ? [
+          {
+            name: onlyJobId,
+            isDirectory: () => {
+              const p = path.join(ASSEMBLY_DATA_DIR, onlyJobId);
+              return fs.existsSync(p) && fs.statSync(p).isDirectory();
+            },
+            isSymbolicLink: () => {
+              const p = path.join(ASSEMBLY_DATA_DIR, onlyJobId);
+              return fs.existsSync(p) && fs.lstatSync(p).isSymbolicLink();
+            },
+          },
+        ]
+      : fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true });
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
+      if (activeJobIds.has(entry.name)) continue;
+
+      const jobDir = path.join(ASSEMBLY_DATA_DIR, entry.name);
+      const statusFile = path.join(jobDir, 'render-status.json');
+      if (!fs.existsSync(statusFile)) continue;
+
+      let parsed: RenderJobStatus | null = null;
+      try {
+        parsed = JSON.parse(fs.readFileSync(statusFile, 'utf-8')) as RenderJobStatus;
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || (parsed.status !== 'queued' && parsed.status !== 'running')) {
+        continue;
+      }
+
+      // Only remove temporary FFmpeg intermediates — strictly preserve paid TTS and stock clips.
+      for (const file of fs.readdirSync(jobDir, { withFileTypes: true })) {
+        if (!file.isFile() || file.isSymbolicLink() || !isIntermediateAssemblyFile(file.name)) {
+          continue;
+        }
+        const filePath = path.join(jobDir, file.name);
+        try {
+          const st = fs.statSync(filePath);
+          stats.freedBytes += st.size;
+          fs.rmSync(filePath, { force: true });
+          stats.removedIntermediates += 1;
+        } catch {
+          // Non-fatal cleanup
+        }
+      }
+
+      const nextStatus: RenderJobStatus = {
+        status: 'failed',
+        error: reason,
+        updatedAt: nowIso,
+      };
+      fs.writeFileSync(statusFile, JSON.stringify(nextStatus, null, 2), 'utf-8');
+      stats.reconciledJobs += 1;
+      stats.jobIds.push(entry.name);
+    }
+  } catch {
+    // Non-fatal reconciliation
+  }
+  return stats;
 }
 
 export async function inspectAssemblyJob(rawJobId: string): Promise<{

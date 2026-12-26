@@ -190,6 +190,25 @@ export function formatScriptForGoogleFlowNotebook(params: {
     lines.push('');
   }
 
+  lines.push('## 9. Źródło i zastrzeżenie informacyjne');
+  if (sourceArticle?.title) {
+    lines.push(
+      `- **Źródło artykułu:** ${sourceArticle.title}${sourceArticle.url ? ` (${sourceArticle.url})` : ''}`,
+    );
+  }
+  if (script.sourceLabel) {
+    lines.push(`- **Oznaczenie źródła w materiale:** ${script.sourceLabel}`);
+  }
+  lines.push(
+    '- **Zastrzeżenie:** Materiał ma charakter informacyjno-edukacyjny i nie stanowi indywidualnej porady inwestycyjnej ani finansowej.',
+  );
+  if (script.matchedOffer || script.offerDecisionSnapshot?.canonicalUrl) {
+    lines.push(
+      '- **Ujawnienie handlowe:** Zakończenie lub przypięty komentarz mogą zawierać link partnerski do raport-finansowy24.pl.',
+    );
+  }
+  lines.push('');
+
   return lines.join('\n');
 }
 

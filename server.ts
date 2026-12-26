@@ -82,6 +82,7 @@ import {
   listDiskShortsForPublisher,
   readPublisherMeta,
   readRenderJobStatus,
+  reconcileOrphanedRenderStatuses,
   renderFinalShortVideo,
   resolveExistingJobDir,
   resolveJobExportFilePath,
@@ -188,6 +189,12 @@ async function bootstrap() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
 
+  const orphanedStats = reconcileOrphanedRenderStatuses();
+  if (orphanedStats.reconciledJobs > 0) {
+    console.info(
+      `[Render Recovery] Odblokowano osierocone zadania po restarcie: ${orphanedStats.jobIds.join(', ')} (usunięto plików pośrednich: ${orphanedStats.removedIntermediates}).`,
+    );
+  }
   startPeriodicOfferSync();
   startPeriodicAssemblyCleanup();
 
@@ -1218,12 +1225,19 @@ async function bootstrap() {
 
       const existingStatus = readRenderJobStatus(body.jobId);
       if (existingStatus?.status === 'queued' || existingStatus?.status === 'running') {
-        res.status(202).json({
-          jobId: body.jobId,
-          renderStatus: existingStatus.status,
-          message: 'Montaż jest już uruchomiony. Aplikacja sprawdza status w tle.',
+        if (renderDrainTracker.has(body.jobId)) {
+          res.status(202).json({
+            jobId: body.jobId,
+            renderStatus: existingStatus.status,
+            message: 'Montaż jest już uruchomiony. Aplikacja sprawdza status w tle.',
+          });
+          return;
+        }
+        reconcileOrphanedRenderStatuses({
+          activeJobIds: new Set(renderDrainTracker.listActiveJobIds()),
+          onlyJobId: body.jobId,
+          reason: 'Poprzednia próba montażu została przerwana i odblokowana automatycznie.',
         });
-        return;
       }
 
       if (!renderDrainTracker.begin(body.jobId)) {

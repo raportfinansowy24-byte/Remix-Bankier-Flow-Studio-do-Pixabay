@@ -48,9 +48,10 @@ interface StockProductionStudioProps {
   activeClipIndex: number;
   onSelectClip: (index: number) => void;
   driveUserEmail?: string | null;
+  rememberedGoogleEmail?: string | null;
   uploadingMp4ToDrive?: boolean;
   driveMp4Error?: string | null;
-  onConnectGoogleDrive?: () => void;
+  onConnectGoogleDrive?: (options?: { forceAccountChooser?: boolean }) => void;
   onUploadMp4ToDrive?: () => void;
   onClearDriveMp4Error?: () => void;
 }
@@ -90,6 +91,7 @@ export function StockProductionStudio({
   activeClipIndex,
   onSelectClip,
   driveUserEmail,
+  rememberedGoogleEmail = null,
   uploadingMp4ToDrive = false,
   driveMp4Error = null,
   onConnectGoogleDrive,
@@ -342,6 +344,8 @@ export function StockProductionStudio({
                     ? 'Wyślij ponownie na Dysk'
                     : driveUserEmail
                     ? 'Wyślij MP4 na Dysk Google'
+                    : rememberedGoogleEmail
+                    ? 'Odśwież Google i wyślij MP4'
                     : 'Połącz Google i wyślij MP4'}
                 </button>
               )}
@@ -742,6 +746,10 @@ export function StockProductionStudio({
                 <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
                   Połączono ({driveUserEmail})
                 </span>
+              ) : rememberedGoogleEmail ? (
+                <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                  Zapamiętane ({rememberedGoogleEmail}) · wymaga odświeżenia
+                </span>
               ) : (
                 <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400">
                   Wymaga logowania Google
@@ -753,11 +761,20 @@ export function StockProductionStudio({
               <code className="font-mono">.mp4</code> oraz plik <code className="font-mono">_publikacja.json</code> (tytuł, opis, tagi, komentarz).
             </p>
             {!driveUserEmail && onConnectGoogleDrive && (
-              <div className="pt-1">
+              <div className="pt-1 flex flex-wrap items-center gap-2">
                 <GoogleSignInButton
-                  onClick={onConnectGoogleDrive}
-                  label="Połącz konto Google"
+                  onClick={() => onConnectGoogleDrive()}
+                  label={rememberedGoogleEmail ? 'Odśwież dostęp Google' : 'Połącz konto Google'}
                 />
+                {rememberedGoogleEmail && (
+                  <button
+                    type="button"
+                    onClick={() => onConnectGoogleDrive({ forceAccountChooser: true })}
+                    className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+                  >
+                    Zmień konto
+                  </button>
+                )}
               </div>
             )}
           </div>

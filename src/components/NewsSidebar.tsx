@@ -151,7 +151,7 @@ export function NewsSidebar({
               <button
                 type="submit"
                 disabled={searching || !searchQuery.trim()}
-                title="Wyszukaj przez Google Search Grounding"
+                title="Szukaj w kanałach RSS"
                 className="px-3 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 rounded-lg hover:bg-slate-800 dark:hover:bg-white disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
               >
                 {searching ? 'Szukam...' : 'Szukaj'}

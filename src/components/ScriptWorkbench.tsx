@@ -87,8 +87,6 @@ interface ScriptWorkbenchProps {
   onOfferModeChange: (v: OfferIntegrationMode) => void;
   lockedOfferId: string;
   onLockedOfferIdChange: (v: string) => void;
-  useSearchGrounding: boolean;
-  onUseSearchGroundingChange: (v: boolean) => void;
   captionMode: CaptionRenderMode;
   onCaptionModeChange: (mode: CaptionRenderMode) => void;
   captionStyle: CaptionStyle;
@@ -113,6 +111,7 @@ interface ScriptWorkbenchProps {
   onSelectClip: (index: number) => void;
   onScriptSavedToDrive: (entryId: string, driveResult: DriveUploadResult) => void;
   driveUserEmail: string | null;
+  rememberedGoogleEmail?: string | null;
   onDriveAuthChange: (email: string | null) => void;
   notebookSyncingId: string | null;
   notebookError: { entryId: string; message: string; needsFallback?: boolean } | null;
@@ -214,8 +213,6 @@ export function ScriptWorkbench({
   onOfferModeChange,
   lockedOfferId,
   onLockedOfferIdChange,
-  useSearchGrounding,
-  onUseSearchGroundingChange,
   captionMode,
   onCaptionModeChange,
   captionStyle,
@@ -235,6 +232,7 @@ export function ScriptWorkbench({
   onSelectClip,
   onScriptSavedToDrive,
   driveUserEmail,
+  rememberedGoogleEmail = null,
   onDriveAuthChange,
   notebookSyncingId,
   notebookError,
@@ -484,10 +482,12 @@ export function ScriptWorkbench({
     }
   };
 
-  const handleConnectGoogleDrive = async () => {
+  const handleConnectGoogleDrive = async (options?: {
+    forceAccountChooser?: boolean;
+  }) => {
     setDriveError(null);
     try {
-      const res = await signInWithGoogleDrive();
+      const res = await signInWithGoogleDrive(options);
       onDriveAuthChange(res.user.email ?? 'Połączono');
     } catch (err) {
       setDriveError(
@@ -794,15 +794,9 @@ export function ScriptWorkbench({
           </div>
 
           <div className="flex items-end">
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer py-2 select-none">
-              <input
-                type="checkbox"
-                checked={useSearchGrounding}
-                onChange={(e) => onUseSearchGroundingChange(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 dark:bg-[#0F1623] text-emerald-600 focus:ring-emerald-600"
-              />
-              <span>Weryfikuj liczby przez Google Search</span>
-            </label>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug py-2">
+              Źródło faktów: kanały RSS i treść artykułu (Google Search wyłączony)
+            </p>
           </div>
         </div>
 
@@ -856,6 +850,26 @@ export function ScriptWorkbench({
             <span className="text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap">
               Google aktywne: {driveUserEmail}
             </span>
+          ) : rememberedGoogleEmail ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-amber-700 dark:text-amber-400 font-medium whitespace-nowrap">
+                Zapamiętane: {rememberedGoogleEmail}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleConnectGoogleDrive()}
+                className="text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 font-semibold whitespace-nowrap"
+              >
+                Odśwież dostęp
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConnectGoogleDrive({ forceAccountChooser: true })}
+                className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium whitespace-nowrap"
+              >
+                Zmień konto
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -1184,8 +1198,40 @@ export function ScriptWorkbench({
                 </span>
               </div>
               {driveUserEmail ? (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-emerald-700 dark:text-emerald-400 font-medium">{driveUserEmail}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectGoogleDrive({ forceAccountChooser: true })}
+                    className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium whitespace-nowrap"
+                  >
+                    Zmień konto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnectGoogleDrive()}
+                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium whitespace-nowrap"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    Wyloguj
+                  </button>
+                </div>
+              ) : rememberedGoogleEmail ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-amber-700 dark:text-amber-400 font-medium">
+                    Zapamiętane: {rememberedGoogleEmail}
+                  </span>
+                  <GoogleSignInButton
+                    onClick={() => void handleConnectGoogleDrive()}
+                    label="Odśwież dostęp Google"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectGoogleDrive({ forceAccountChooser: true })}
+                    className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 font-medium whitespace-nowrap"
+                  >
+                    Zmień konto
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleDisconnectGoogleDrive()}
@@ -1727,9 +1773,10 @@ export function ScriptWorkbench({
             activeClipIndex={activeClipIndex}
             onSelectClip={onSelectClip}
             driveUserEmail={driveUserEmail}
+            rememberedGoogleEmail={rememberedGoogleEmail}
             uploadingMp4ToDrive={uploadingMp4ToDrive}
             driveMp4Error={driveMp4Error || driveError}
-            onConnectGoogleDrive={() => void handleConnectGoogleDrive()}
+            onConnectGoogleDrive={(options) => void handleConnectGoogleDrive(options)}
             onUploadMp4ToDrive={onUploadMp4ToDrive}
             onClearDriveMp4Error={() => {
               onClearDriveMp4Error?.();
@@ -2824,7 +2871,7 @@ export function ScriptWorkbench({
             {script.groundingSources.length > 0 && (
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                 <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Źródła zweryfikowane przez Google Search
+                  Źródła weryfikacyjne
                 </div>
                 <ul className="space-y-1">
                   {script.groundingSources.map((src, idx) => (

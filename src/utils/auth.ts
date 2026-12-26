@@ -35,7 +35,6 @@ const firebaseConfig = {
 };
 
 let cachedAuth: Auth | null = null;
-let cachedProvider: GoogleAuthProvider | null = null;
 
 function getFirebaseAuth(): Auth {
   if (cachedAuth) return cachedAuth;
@@ -44,23 +43,31 @@ function getFirebaseAuth(): Auth {
   return cachedAuth;
 }
 
-function getGoogleProvider(): GoogleAuthProvider {
-  if (cachedProvider) return cachedProvider;
+function buildGoogleProvider(options?: {
+  loginHint?: string | null;
+  forceAccountChooser?: boolean;
+}): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   for (const scope of SCOPES) {
     provider.addScope(scope);
   }
-  provider.setCustomParameters({
+  const params: Record<string, string> = {
     include_granted_scopes: 'true',
-    prompt: 'select_account',
-  });
-  cachedProvider = provider;
-  return cachedProvider;
+  };
+  const hint = options?.loginHint?.trim();
+  if (hint && !options?.forceAccountChooser) {
+    params.login_hint = hint;
+  } else {
+    params.prompt = 'select_account';
+  }
+  provider.setCustomParameters(params);
+  return provider;
 }
 
 let isSigningIn = false;
 // Keep OAuth access token strictly in memory (never localStorage/sessionStorage).
 let cachedAccessToken: string | null = null;
+let rememberedEmail: string | null = null;
 
 export interface GoogleAuthDiagnostics {
   currentOrigin: string;
@@ -162,14 +169,10 @@ export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthNeedToken?: (user: User | null) => void,
 ) {
-  if (!cachedAuth && !cachedAccessToken) {
-    onAuthNeedToken?.(null);
-    return () => {};
-  }
-
   try {
     const auth = getFirebaseAuth();
     return onAuthStateChanged(auth, (user: User | null) => {
+      rememberedEmail = user?.email ?? null;
       if (user && cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
@@ -183,14 +186,20 @@ export function initGoogleAuth(
   }
 }
 
-export async function signInWithGoogleDrive(): Promise<{
+export async function signInWithGoogleDrive(options?: {
+  forceAccountChooser?: boolean;
+}): Promise<{
   user: User;
   accessToken: string;
 }> {
   try {
     isSigningIn = true;
     const auth = getFirebaseAuth();
-    const provider = getGoogleProvider();
+    const loginHint = auth.currentUser?.email || rememberedEmail || null;
+    const provider = buildGoogleProvider({
+      loginHint,
+      forceAccountChooser: options?.forceAccountChooser,
+    });
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -199,6 +208,7 @@ export async function signInWithGoogleDrive(): Promise<{
       );
     }
     cachedAccessToken = credential.accessToken;
+    rememberedEmail = result.user.email ?? rememberedEmail;
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
     throw formatGoogleAuthError(err);
@@ -211,15 +221,20 @@ export function getCachedDriveToken(): string | null {
   return cachedAccessToken;
 }
 
+export function getRememberedGoogleEmail(): string | null {
+  return rememberedEmail;
+}
+
 export function clearCachedDriveToken(): void {
   cachedAccessToken = null;
 }
 
 export async function signOutGoogleDrive(): Promise<void> {
   cachedAccessToken = null;
-  if (!cachedAuth) return;
+  rememberedEmail = null;
   try {
-    await cachedAuth.signOut();
+    const auth = getFirebaseAuth();
+    await auth.signOut();
   } catch {
     // Ignore sign-out errors in restricted iframe environments
   }
