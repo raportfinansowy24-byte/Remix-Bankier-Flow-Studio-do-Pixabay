@@ -1,6 +1,6 @@
 ---
 name: bankier-studio
- description: Pomaga rozwijać i utrzymywać aplikację Bankier Stock Studio: frontend, API, generowanie scenariuszy i produkcję wideo.
+description: Pomaga rozwijać i utrzymywać aplikację Bankier Stock Studio: frontend, API, generowanie scenariuszy i produkcję wideo.
 ---
 
 # Bankier Studio Agent
