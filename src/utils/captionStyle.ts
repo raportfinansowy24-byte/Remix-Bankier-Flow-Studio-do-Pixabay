@@ -9,18 +9,18 @@ export const CAPTION_STYLE_OPTIONS: Array<{
 }> = [
   {
     id: 'white_red',
-    label: 'Biały + czerwony (Shorts)',
-    description: 'Białe słowa, czerwone aktywne słowo i czerwona poświata',
+    label: 'Biały + czerwony neon (Shorts)',
+    description: 'Białe słowa (Anton), czerwone aktywne słowo z miękką czerwoną poświatą neonową',
   },
   {
     id: 'red_karaoke',
     label: 'Czerwony nagłówek + karaoke',
-    description: 'Czerwony nagłówek i aktywne słowo z poświatą',
+    description: 'Czerwony nagłówek i aktywne słowo z miękką czerwoną poświatą',
   },
   {
     id: 'neutral',
     label: 'Neutralny',
-    description: 'Czyste białe napisy z czarnym obrysem bez poświaty',
+    description: 'Czyste białe napisy z subtelnym cieniem i obrysem bez poświaty',
   },
 ];
 
@@ -31,8 +31,8 @@ export const CAPTION_COLORS = {
     headlineAss: '&H00FFFFFF&',
     activeAss: '&H001414FF&',
     glowAss: '&H000000FF&',
-    inactiveGlowPrimaryAss: '&H551010E8&',
-    inactiveGlowBorderAss: '&H660C0CD8&',
+    inactiveGlowPrimaryAss: '&H000A0AE0&',
+    inactiveGlowBorderAss: '&H000808C8&',
     outlineAss: '&H00000000&',
     hasRedGlow: true,
   },
@@ -42,8 +42,8 @@ export const CAPTION_COLORS = {
     headlineAss: '&H001414FF&',
     activeAss: '&H001414FF&',
     glowAss: '&H000000FF&',
-    inactiveGlowPrimaryAss: '&H551010E8&',
-    inactiveGlowBorderAss: '&H660C0CD8&',
+    inactiveGlowPrimaryAss: '&H000A0AE0&',
+    inactiveGlowBorderAss: '&H000808C8&',
     outlineAss: '&H00000000&',
     hasRedGlow: true,
   },

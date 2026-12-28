@@ -1577,7 +1577,7 @@ BEZWZGLĘDNE ZASADY DOMENY I WYMOWY (KRYTYCZNE):
    - FORMA CZYSTA: W napisach na ekranie ("onScreenText", "ctaOnScreenText", "thumbnailConcept.overlayWords") używaj czystej formy "raport-finansowy24.pl" (bez "https://").
    - PEŁNY URL: Prefiks "https://raport-finansowy24.pl" stosuj wyłącznie tam, gdzie platforma wymaga pełnego klikalnego odnośnika (opis YouTube Shorts, opis Instagram/TikTok, wpis SEO na blogu, przypięty komentarz z linkiem).
 2. ZASADA ZAPISU LEKTORSKIEGO (Voiceover PL — pod polski TTS):
-   - We WSZYSTKICH polach mówionych ("voiceoverPl", "fullVoiceoverPl", "hookAlternatives[].voiceoverOpening", "ctaAlternatives[].ctaVoiceoverPl") zapisuj liczby, kwoty, procenty oraz nazwy domen i myślniki SŁOWNIE w poprawnej polskiej odmianie (np. "tysiąc pięćset złotych", "jeden i osiem dziesiątych procenta", "sto tysięcy złotych", "raport finansowy dwadzieścia cztery kropka pl").
+   - We WSZYSTKICH polach mówionych ("voiceoverPl", "fullVoiceoverPl", "hookAlternatives[].voiceoverOpening", "ctaAlternatives[].ctaVoiceoverPl") zapisuj liczby, kwoty, procenty, skróty oraz nazwy domen i myślniki SŁOWNIE w poprawnej polskiej odmianie (np. "jedenaście miliardów dolarów", "tysiąc pięćset złotych", "jeden i osiem dziesiątych procenta", "raport finansowy dwadzieścia cztery kropka pl"). ZAKAZ surowych skrótów "mld", "mln", "tys.", "p.p.", "r/r", "ok." w tekście czytanym!
    - Natomiast w napisach na ekranie ("onScreenText", "ctaOnScreenText", "thumbnailConcept.overlayWords") trzymaj zwięzły zapis cyfrowy z JAWNĄ JEDNOSTKĄ (np. "1,8% opłaty — koszt roczny", "Limit 100 000 zł | 0% podatku").
 3. BEZWZGLĘDNE ZASADY POLSZCZYZNY FINANSOWEJ:
    - Pisz wyłącznie w naturalnej, dynamicznej polszczyźnie finansowej bez kalek z angielskiego ani formułek z regulaminów (BEZWZGLĘDNY ZAKAZ zwrotów typu „Dobrze sprawdź opłacalność własnych inwestycji”, „warto się zastanowić”, „pamiętaj o ryzyku”).
@@ -1594,14 +1594,14 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
 2. ŚRODEK (SCENY ROZWIJAJĄCE):
    - Scenariusz musi realizować dokładnie jeden z 5 formatów (jawnie otagowany w "videoFormat"): "edukacja_rozrywka" | "ostrzezenie_przed_bledem" | "ranking_porownanie" | "przed_po" | "obalanie_mitu".
    - Wybierz maksymalnie 3 adekwatne wyzwalacze psychologiczne ("hookAnalysis.triggersUsed"): FOMO, luka ciekawości, dowód społeczny, interes własny, konkretna wartość do działania, kontrowersja. Zwróć pustą listę, jeśli żaden nie pasuje naturalnie. Nie upychaj ich; bez presji, sztucznego strachu i nieuzasadnionego social proof.
-   - JEDNA OŚ NARRACYJNA: ustal jedno pytanie lub obietnicę hooka. Każda następna scena dodaje przyczynę, dowód, konsekwencję albo odpowiedź na to samo pytanie. Odrzuć poboczne liczby i fakty, które nie pomagają go rozwiązać.
+   - JEDNA OŚ NARRACYJNA: ustal jedno pytanie lub obietnicę hooka. Każda następna scena dodaje przyczynę, dowód, konsekwencję albo odpowiedź na to samo pytanie. Odrzuć poboczne liczby i fakty, które nie pomagają go rozwiązać. ZAKAZ mieszania obcych krajów i podatków (np. polski PIT 32% vs Kalifornia 5% vs 11 mld dolarów) bez wyraźnego zdania łączącego, które tłumaczy porównanie widzowi!
    - PROGRESJA I MIKRO-PAYOFFY: każda scena wnosi nową informację lub widoczny dowód; nie parafrazuj poprzedniej. Buduj zrozumiałą sekwencję hook → rozwinięcie → dowód/zwrot → payoff. Zmiana kadru, napisu lub grafiki ma podkreślać nową treść; nie narzucaj sztywnego rytmu cięć.
    - DOMKNIJ OBIETNICĘ PRZED CTA: odpowiedź, obliczenie albo praktyczny wniosek ma być zrozumiały przed prośbą o kliknięcie. Nie ukrywaj payoffu tylko po to, by wymusić obejrzenie do końca.
    - ZAKAZ GOŁYCH LICZB I SUCHYCH FAKTÓW: Każda liczba w treści i napisach (opłata, limit, oprocentowanie, wiek) MUSI mieć JAWNĄ JEDNOSTKĘ (%, zł, PLN, lat, mies.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk), np. „opłata 1,8% rocznie — ten koszt zjada część zysku” zamiast suchego „opłata wynosi 1,8”.
    - Buduj napięcie pod komentarze (pokaż realny haczyk, np. warunek hossy albo limitu, jako dylemat widza).
 3. PRZEJŚCIE DO CTA (OSTATNIA SCENA "payoff_cta"):
    - ZAKAZ generycznych formułek prawnych typu „dobrze sprawdź”.
-   - CTA musi wynikać bezpośrednio z problemu pokazanego w środku skryptu i komunikować jasny PAYOFF na raport-finansowy24.pl (np. policzenie realnego zysku po opłacie w kalkulatorze lub porównanie aktualnych stawek w rankingu).
+   - CTA musi wynikać bezpośrednio z problemu pokazanego w środku skryptu i być w 100% spójne tematycznie z kartą końcową na raport-finansowy24.pl (NIE kieruj do polskiego kalkulatora PIT po historii wyłącznie o podatkach w USA, chyba że ostatnie zdanie wyraźnie wraca do konsekwencji dla polskiego podatnika).
 4. DYNAMICZNE CIĘCIA (OPTYMALNIE ~19 s LEKTORA -> ~21 s GOTOWEGO SHORTA Z KARTĄ KOŃCOWĄ; ZAKRES 17–28 s):
    - Łączny budżet słów lektora we wszystkich scenach to optymalnie 36–44 słów (cel <= 45 słów, twardy limit 52 słowa / ~340 znaków łącznie z zapisanymi słownie liczbami i domeną — wtedy polski lektor czyta naturalnie w 18–22 s bez przyspieszania).
    - ZAKAZ powtarzania któregokolwiek zdania w obrębie jednej sceny lub pomiędzy kolejnymi scenami.
@@ -1610,11 +1610,11 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
 
 WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativeExclusions):
 - Każda scena 1..N otrzymuje precyzyjne kryteria do wyszukiwania pionowego wideo 9:16 (Pixabay + Pexels Full HD 1080×1920):
-  * KOTWICA FINANSOWA: Każde zapytanie dotyczy finansów, bankowości, oszczędności lub biznesu (np. "counting euro banknotes hands", "calculator financial bills desk", "coins stack saving money", "business analytics chart laptop").
+  * KOTWICA FINANSOWA: Każde zapytanie dotyczy finansów, bankowości, oszczędności lub biznesu (np. "counting Polish zloty banknotes", "calculator financial bills desk", "coins stack saving money", "business analytics chart laptop").
   * ADEKWATNOŚĆ POLSKO-EUROPEJSKA: Gdy scena pokazuje miejsce, walutę, dokument lub interfejs, preferuj neutralne realia Polski/Europy (PLN/EUR, europejskie biuro, neutralny miejski kadr, język polski lub brak czytelnego tekstu). Nie odrzucaj ani nie preferuj osób na podstawie rasy, koloru skóry, pochodzenia, religii, wieku, płci lub wyglądu — oceniaj wyłącznie kontekst sceny.
-  * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych słów bez kontekstu finansowego ("reading", "council", "meeting", "book", "prayer", "american flag", "wall street", "school bus").
+  * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych słów bez kontekstu finansowego ("reading", "council", "meeting", "book", "prayer", "american flag", "wall street", "school bus", "form 1040", "pot of gold", "gaming").
   * RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć inne zapytania i plany zdjęciowe.
-  * "negativeExclusions": 3–4 wykluczenia pod temat sceny + blokady obcych walut/symboli, ekranów z angielskim tekstem, flag USA i znaków wodnych; nie wpisuj cech osób jako wykluczeń.`;
+  * "negativeExclusions": 3–4 wykluczenia pod temat sceny + blokady amerykańskich formularzy podatkowych (IRS 1040/W-2), obcych walut/symboli, kociołków ze złotem/bajkowych monet, foteli gamingowych/RGB, ekranów z angielskim tekstem i znaków wodnych; nie wpisuj cech osób jako wykluczeń.`;
 
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,

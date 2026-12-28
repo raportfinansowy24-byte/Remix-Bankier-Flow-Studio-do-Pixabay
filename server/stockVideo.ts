@@ -466,6 +466,34 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'roulette',
   'halloween',
   'christmas tree',
+  'form 1040',
+  '1040 form',
+  'irs form',
+  'w-2',
+  'w2 form',
+  'tax return usa',
+  'us tax',
+  'pot of gold',
+  'gold pot',
+  'leprechaun',
+  'st patrick',
+  'saint patrick',
+  'treasure chest',
+  'pirate coin',
+  'chocolate coin',
+  'fake money',
+  'toy money',
+  'monopoly',
+  'gaming chair',
+  'gaming desk',
+  'gaming setup',
+  'rgb keyboard',
+  'rgb desk',
+  'rgb light',
+  'esports',
+  'streamer',
+  'gamer',
+  'video game',
 ];
 
 const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
@@ -518,6 +546,8 @@ function isCandidateVisuallyBlocked(
 
   // Domain guardrails: a technically valid stock can still contradict the spoken fact.
   const mentionsMiningOrRetirement = /górnic|kopalni|emerytur|zus|świadczeni/.test(contextLower);
+  const mentionsPolishTax = /\b(pit|cit|vat|podat|skarbówk|urząd skarbowy|ulga|progu|kwota wolna|dochodow)/.test(contextLower);
+  const explicitlyUsTopic = /\b(usd|dolar|dollar|ameryk|usa|irs|kaliforni|california)\b/.test(contextLower);
   const mentionsPln = /\b(pln|zł|złotych|złoty|złotówk)/.test(contextLower);
   const explicitlyEuroTopic = /\beuro\b|eur|europ(?:e|ę|ą)/.test(contextLower);
   const isEuroVisual = /\beuro\b|eur|euro banknote|euro cash|european cash/.test(haystack);
@@ -532,12 +562,16 @@ function isCandidateVisuallyBlocked(
       haystack,
     );
   const isDollarVisual = /\bdollar\b|dollars|usd|american money|us currency/.test(haystack);
+  const isUsTaxFormVisual = /\b(1040|irs|w-?2|federal tax|individual income tax return)\b/.test(haystack);
+  const isCheesyNoveltyVisual = /pot of gold|gold pot|leprechaun|saint patrick|st patrick|treasure chest|gaming chair|gaming desk|gaming setup|rgb/.test(haystack);
 
   if (mentionsPln && !explicitlyEuroTopic && isEuroVisual) return true;
   if (mentionsMiningOrRetirement && isHomeInsuranceVisual) return true;
   if (mentionsMiningOrRetirement && isMiningMismatch) return true;
   if (mentionsMiningOrRetirement && isRetirementPropertyVisual) return true;
-  if (!/usd|dolar|dollar|ameryk|usa/.test(contextLower) && isDollarVisual) return true;
+  if (!explicitlyUsTopic && isDollarVisual) return true;
+  if (mentionsPolishTax && !explicitlyUsTopic && isUsTaxFormVisual) return true;
+  if (isCheesyNoveltyVisual) return true;
   return false;
 }
 
@@ -740,10 +774,10 @@ async function gatherSafeFinanceFallbackCandidates(params: {
     SAFE_FINANCE_FALLBACK_QUERIES.fact;
   const fallbackPool = [
     ...roleQueries,
-    'euro banknotes cash counting',
     'calculator bills finance',
     'coins savings jar',
     'business laptop analytics',
+    'modern office glass building',
   ];
   const uniqueQueries = [...new Set(fallbackPool)];
 
@@ -896,8 +930,8 @@ ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
    - Wyraźne flagi USA, żółte amerykańskie autobusy szkolne, nowojorskie taksówki, reklamy Times Square albo symbole typowo amerykańskie w kadrze lub w tle (chyba że temat dotyczy bezpośrednio USA/USD).
    - Wyraźne egzotyczne lub nieeuropejskie banknoty na pierwszym planie (np. liry tureckie, rupie, banknoty z obcymi portretami/alfabetami inne niż PLN/EUR/USD) w materiale o polskich finansach.
    - Ujęcia całkowicie oderwane od finansów, nieruchomości, pracy biurowej, cen lub oszczędności (np. plaża, gotowanie, ślub, sport, kasyno).
-   - ZAWSZE odrzuć obrazowo sprzeczne materiały: euro lub obce waluty, gdy lektor mówi o złotych/PLN; polisę domu lub formularz ubezpieczenia, gdy lektor mówi o ZUS, emeryturze, świadczeniach albo górnictwie; czekoladowe/żartobliwe monety przy poważnym komunikacie finansowym.
-   - Jeśli lektor wskazuje konkretną branżę, instytucję, produkt albo zdarzenie, preferuj obraz tej branży/instytucji/produktu. Neutralny wykres jest lepszy niż błędny stock, ale nie jest idealny.
+   - ZAWSZE odrzuć obrazowo sprzeczne materiały: euro lub obce waluty, gdy lektor mówi o złotych/PLN; amerykańskie formularze podatkowe (np. IRS Form 1040, W-2), gdy lektor mówi o polskim PIT/podatkach; kiczowate/bajkowe motywy (kociołek ze złotymi monetami, skrzynia skarbów, czekoladowe monety, zabawkowe pieniądze); fotele gamingowe i biurka z RGB niezwiązane z finansami; polisę domu lub formularz ubezpieczenia, gdy lektor mówi o ZUS, emeryturze, świadczeniach albo górnictwie.
+   - Jeśli lektor wskazuje konkretną branżę, instytucję, produkt albo zdarzenie, preferuj obraz tej branży/instytucji/produktu. Neutralny wykres lub biurowy kalkulator jest znacznie lepszy niż błędny albo kiczowaty stock.
 3. SKALA DOPASOWANIA ("relevanceScore" 1–10):
    - 8–10: Idealne lub bardzo mocne ujęcie finansowe/biznesowe/życiowe spójne z tekstem lektora.
    - 6–7: Akceptowalne, neutralne ujęcie biurowe/miejskie/finansowe bez błędów.

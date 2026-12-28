@@ -392,6 +392,71 @@ export function startPeriodicAssemblyCleanup(intervalMs = ASSEMBLY_CLEANUP_INTER
   }
 }
 
+function pickPolishCountForm(rawNum: string, one: string, few: string, many: string, decimal: string): string {
+  const normalized = rawNum.replace(/\s+/g, '').replace(',', '.');
+  if (normalized.includes('.') && !/\.0+$/.test(normalized)) return decimal;
+  const n = Math.abs(Math.trunc(Number(normalized)));
+  if (!Number.isFinite(n)) return many;
+  if (n === 1) return one;
+  const lastTwo = n % 100;
+  const lastOne = n % 10;
+  if (lastTwo >= 12 && lastTwo <= 14) return many;
+  if (lastOne >= 2 && lastOne <= 4) return few;
+  return many;
+}
+
+/**
+ * Expands Polish abbreviations, currency symbols, percentages, and domain dots
+ * strictly for TTS narration so ElevenLabs/Gemini never read "mld" or "p.p." awkwardly.
+ * Display captions continue to use the original concise text.
+ */
+export function expandPolishAbbreviationsForTts(rawText: string): string {
+  let text = String(rawText || '');
+  if (!text.trim()) return '';
+
+  // Domain dots (e.g., raport-finansowy24.pl -> raport finansowy 24 kropka pl)
+  text = text.replace(/\braport-finansowy24\.pl\b/gi, 'raport finansowy 24 kropka pl');
+  text = text.replace(/\b([a-z0-9-]+)\.pl\b/gi, (_m, name: string) => `${name.replace(/-/g, ' ')} kropka pl`);
+
+  // Ratios & shorthand editorial abbreviations
+  text = text
+    .replace(/\br\/r\b/gi, 'rok do roku')
+    .replace(/\bm\/m\b/gi, 'miesiąc do miesiąca')
+    .replace(/\bkw\/kw\b/gi, 'kwartał do kwartału')
+    .replace(/\bp\.p\.(?=\s|$|[,;!?])/gi, 'punktów procentowych')
+    .replace(/\bnp\.(?=\s)/gi, 'na przykład')
+    .replace(/\bok\.(?=\s|\d)/gi, 'około')
+    .replace(/\btzn\.(?=\s)/gi, 'to znaczy')
+    .replace(/\btj\.(?=\s)/gi, 'to jest')
+    .replace(/\bvs\.?(?=\s)/gi, 'kontra')
+    .replace(/\b(\d{4})\s*r\.(?=\s|$|[,;!?])/gi, '$1 roku');
+
+  // Numeric magnitudes with Polish inflection (e.g. "11 mld" -> "11 miliardów")
+  text = text
+    .replace(/(\d+(?:[.,]\d+)?)\s*mld\.?(?=$|[\s.,;!?%)\]])/gi, (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'miliard', 'miliardy', 'miliardów', 'miliarda')}`,
+    )
+    .replace(/(\d+(?:[.,]\d+)?)\s*mln\.?(?=$|[\s.,;!?%)\]])/gi, (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'milion', 'miliony', 'milionów', 'miliona')}`,
+    )
+    .replace(/(\d+(?:[.,]\d+)?)\s*tys\.?(?=$|[\s.,;!?%)\]])/gi, (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'tysiąc', 'tysiące', 'tysięcy', 'tysiąca')}`,
+    );
+
+  // Currencies & percent symbol
+  text = text
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:zł|pln)(?=$|[\s.,;!?)\]])/gi, (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'złoty', 'złote', 'złotych', 'złotego')}`,
+    )
+    .replace(/(?<![\p{L}\p{N}])zł(?![\p{L}\p{N}])/giu, 'złotych')
+    .replace(/\bPLN\b/g, 'złotych')
+    .replace(/\bUSD\b/g, 'dolarów')
+    .replace(/\bEUR\b/g, 'euro')
+    .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 procent');
+
+  return text.replace(/[ \t]+/g, ' ').trim();
+}
+
 async function generateElevenLabsAudio(params: {
   text: string;
   voiceId: string;
@@ -1376,10 +1441,11 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   // Antoni is a stable multilingual premade voice; override with ELEVENLABS_VOICE_ID when desired.
   const elevenLabsVoiceId =
     process.env.ELEVENLABS_VOICE_ID?.trim() || 'ErXwobaYiN019PkySvjV';
+  const ttsCombinedScriptText = expandPolishAbbreviationsForTts(combinedScriptText);
   if (elevenLabsApiKey) {
     try {
       const elevenLabsAudio = await generateElevenLabsAudio({
-        text: combinedScriptText,
+        text: ttsCombinedScriptText,
         voiceId: elevenLabsVoiceId,
       });
       result = { data: elevenLabsAudio };
@@ -1408,27 +1474,27 @@ async function runGeneratePolishTtsForScriptInternal(params: {
           sceneArcEntries.length >= 3
             ? [
                 {
-                  text: `${sceneArcEntries[0].text} `,
+                  text: `${expandPolishAbbreviationsForTts(sceneArcEntries[0].text)} `,
                   speechMetadata: { style: sceneArcEntries[0].style },
                 },
                 {
                   text: `${sceneArcEntries
                     .slice(1, -1)
-                    .map((e) => e.text)
+                    .map((e) => expandPolishAbbreviationsForTts(e.text))
                     .join(' ')} `,
                   speechMetadata: {
                     style: `${VOICE_STYLE_HINTS[voice]} Fast-paced YouTube Shorts middle read: keep momentum brisk, continuous, and crisp across all sentences with zero long pauses.`,
                   },
                 },
                 {
-                  text: sceneArcEntries[sceneArcEntries.length - 1].text,
+                  text: expandPolishAbbreviationsForTts(sceneArcEntries[sceneArcEntries.length - 1].text),
                   speechMetadata: {
                     style: sceneArcEntries[sceneArcEntries.length - 1].style,
                   },
                 },
               ]
             : sceneArcEntries.map((entry) => ({
-                text: entry.textWithBreak,
+                text: expandPolishAbbreviationsForTts(entry.textWithBreak),
                 speechMetadata: {
                   style: entry.style,
                 },
@@ -1487,7 +1553,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
           input: [
             {
               type: 'text',
-              text: combinedScriptText,
+              text: ttsCombinedScriptText,
               annotations: [
                 {
                   type: 'speech_metadata',
@@ -1859,7 +1925,7 @@ function groupTokensIntoKaraokeChunks(tokens: KaraokeWordToken[]): KaraokeChunk[
 
     const shouldFlushBefore =
       current.length > 0 &&
-      (current.length >= 4 || (nextChars > 26 && current.length >= 2));
+      (current.length >= 5 || (nextChars > 32 && current.length >= 2));
 
     if (shouldFlushBefore) {
       chunks.push({
@@ -1876,9 +1942,9 @@ function groupTokensIntoKaraokeChunks(tokens: KaraokeWordToken[]): KaraokeChunk[
 
     const shouldFlushAfter =
       tok.sentenceEnd ||
-      current.length >= 4 ||
+      current.length >= 5 ||
       (tok.clausePause && current.length >= 2) ||
-      (currentChars >= 22 && current.length >= 3);
+      (currentChars >= 28 && current.length >= 3);
 
     if (shouldFlushAfter) {
       chunks.push({
@@ -1895,7 +1961,8 @@ function groupTokensIntoKaraokeChunks(tokens: KaraokeWordToken[]): KaraokeChunk[
     // Only merge a trailing 1-word orphan if the previous chunk did NOT already end a sentence
     if (current.length === 1 && chunks.length > 0 && !chunks[chunks.length - 1].endsWithSentence) {
       const prev = chunks[chunks.length - 1];
-      if (prev.words.length <= 3) {
+      const prevLen = prev.words.map((w) => w.display).join(' ').length;
+      if (prev.words.length <= 4 && prevLen + 1 + current[0].display.length <= 34) {
         const merged = [...prev.words, ...current];
         chunks[chunks.length - 1] = {
           lines: balanceChunkIntoLines(merged),
@@ -1938,7 +2005,56 @@ function wrapAssHeadlineText(rawText: string, maxCharsPerLine = 25): string {
   return lines.slice(0, 3).join('\\N');
 }
 
-function buildAssSubtitlesContent(params: {
+export interface EndCardWindow {
+  startSec: number;
+  endSec: number;
+  ctaDomainText: string;
+}
+
+/**
+ * Computes the EndCard overlay window during pairwise xfade binary-tree merging.
+ * Only the first merge that attaches a standalone EndCard clip (`right.isCta && !right.endCardWindow`)
+ * initializes the window; every ancestor merge must shift an existing `right.endCardWindow` by `offset`
+ * so the EndCard never corrupts the middle of the video or hides karaoke captions early.
+ */
+export function computeMergedEndCardWindow(params: {
+  leftEndCardWindow?: EndCardWindow;
+  rightIsCta: boolean;
+  rightEndCardWindow?: EndCardWindow;
+  rightDurationSec: number;
+  mergedDur: number;
+  offset: number;
+  safeTrans: number;
+  ctaDomainText: string;
+}): { isInitialCtaMerge: boolean; endCardWindow?: EndCardWindow } {
+  const isInitialCtaMerge = params.rightIsCta && !params.rightEndCardWindow;
+  if (isInitialCtaMerge) {
+    return {
+      isInitialCtaMerge: true,
+      endCardWindow: {
+        startSec: params.offset + params.safeTrans * 0.4,
+        endSec: Math.max(params.offset + params.rightDurationSec, params.mergedDur),
+        ctaDomainText: params.ctaDomainText,
+      },
+    };
+  }
+  if (params.rightEndCardWindow) {
+    return {
+      isInitialCtaMerge: false,
+      endCardWindow: {
+        ...params.rightEndCardWindow,
+        startSec: params.offset + params.rightEndCardWindow.startSec,
+        endSec: params.offset + params.rightEndCardWindow.endSec,
+      },
+    };
+  }
+  return {
+    isInitialCtaMerge: false,
+    ...(params.leftEndCardWindow ? { endCardWindow: params.leftEndCardWindow } : {}),
+  };
+}
+
+export function buildAssSubtitlesContent(params: {
   timings: Array<{
     clipIndex: number;
     startSec: number;
@@ -1998,24 +2114,26 @@ function buildAssSubtitlesContent(params: {
       );
 
       if (item.headlineText && item.startSec < sceneGroupEnd) {
-        // Keep headline wrapped inside 9:16 safe area (72..924px)
-        const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 21);
+        // Keep headline wrapped inside 9:16 safe area (72..924px) with dark pill box backing
+        const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 22);
         if (wrappedHeadline) {
           const lineCount = wrappedHeadline.split('\\N').length;
-          const fontSize = lineCount >= 3 ? 52 : wrappedHeadline.length > 32 ? 56 : 62;
+          const fontSize = lineCount >= 3 ? 46 : wrappedHeadline.length > 30 ? 50 : 56;
           const hStart = formatAssTime(item.clipIndex === 1 ? 0 : item.startSec);
           const hEnd = formatAssTime(sceneGroupEnd);
-          const fadeTag = item.clipIndex === 1 ? '\\fad(0,70)' : '\\fad(80,70)';
+          const fadeTag = item.clipIndex === 1 ? '\\fad(0,70)' : '\\fad(70,70)';
           events.push(
-            `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(498,325)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
+            `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(498,292)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
           );
         }
       }
 
       if (item.sourceLabel && item.startSec < sceneGroupEnd) {
         const sourceText = escapeAssText(item.sourceLabel.toLocaleUpperCase('pl-PL'));
+        const sStart = formatAssTime(item.clipIndex === 1 ? 0 : item.startSec);
+        const sFade = item.clipIndex === 1 ? '\\fad(0,80)' : '\\fad(80,80)';
         events.push(
-          `Dialogue: 2,${formatAssTime(item.startSec)},${formatAssTime(sceneGroupEnd)},SourceLabel,,0,0,0,,{\\an5\\pos(498,165)\\fad(100,80)}${sourceText}`,
+          `Dialogue: 2,${sStart},${formatAssTime(sceneGroupEnd)},SourceLabel,,0,0,0,,{\\an5\\pos(498,154)${sFade}}${sourceText}`,
         );
       }
 
@@ -2052,8 +2170,8 @@ function buildAssSubtitlesContent(params: {
                     .map((w) => {
                       const isAct = wordCounterGlow++ === activeIdx;
                       return isAct
-                        ? `{\\b1\\1c${captionColors.activeAss}\\3c${captionColors.glowAss}\\bord8\\blur8\\shad0}${w.display}`
-                        : `{\\b1\\1c${captionColors.inactiveGlowPrimaryAss}\\3c${captionColors.inactiveGlowBorderAss}\\bord5\\blur6\\shad0}${w.display}`;
+                        ? `{\\1c${captionColors.glowAss}\\3c${captionColors.glowAss}\\1a&H14&\\3a&H24&\\bord16\\blur16\\shad0}${w.display}`
+                        : `{\\1c${captionColors.inactiveGlowPrimaryAss}\\3c${captionColors.inactiveGlowBorderAss}\\1a&HA8&\\3a&H96&\\bord8\\blur11\\shad0}${w.display}`;
                     })
                     .join(' '),
                 )
@@ -2070,9 +2188,14 @@ function buildAssSubtitlesContent(params: {
                 line
                   .map((w) => {
                     const isAct = wordCounterMain++ === activeIdx;
+                    if (captionColors.hasRedGlow) {
+                      return isAct
+                        ? `{\\1c${captionColors.activeAss}\\3c${captionColors.activeAss}\\bord0.8\\blur0.6\\shad0}${w.display}`
+                        : `{\\1c&H00FFFFFF&\\3c&H00000000&\\3a&H78&\\bord2.4\\blur0.8\\shad1.5}${w.display}`;
+                    }
                     return isAct
-                      ? `{\\b1\\1c${captionColors.activeAss}\\3c${captionColors.outlineAss}\\bord6\\shad1}${w.display}`
-                      : `{\\b1\\1c&H00FFFFFF&\\3c${captionColors.outlineAss}\\bord5.5\\shad1}${w.display}`;
+                      ? `{\\1c${captionColors.activeAss}\\3c${captionColors.outlineAss}\\bord5\\shad2}${w.display}`
+                      : `{\\1c&H00FFFFFF&\\3c${captionColors.outlineAss}\\bord4.5\\shad2}${w.display}`;
                   })
                   .join(' '),
               )
@@ -2096,8 +2219,8 @@ function buildAssSubtitlesContent(params: {
         const barStartSec = Math.max(ctaSpan.startSec, ctaSpan.endSec - Math.min(preFinalSec, spanDur));
         const cStart = formatAssTime(barStartSec);
         const cEnd = formatAssTime(ctaSpan.endSec);
-        const barPath = 'm -390 -44 l 390 -44 l 390 44 l -390 44';
-        const arrowPath = 'm -12 -12 l 16 0 l -12 12 l -5 -5 l 6 -7 l -6 -7 z';
+        const barPath = 'm -390 -40 l 390 -40 l 390 40 l -390 40';
+        const arrowPath = 'm -10 -10 l 14 0 l -10 10 l -4 -4 l 5 -6 l -5 -6 z';
         const barLabel = escapeAssText(
           (safeSnapshot?.preFinalBarLabel || safeSnapshot?.displayLabel || 'PORÓWNAJ WARUNKI').toLocaleUpperCase('pl-PL'),
         );
@@ -2107,16 +2230,16 @@ function buildAssSubtitlesContent(params: {
         const barLine = barValue && barValue !== barLabel
           ? `${barLabel}  ·  ${barValue}`
           : barLabel;
-        const barFs = barLine.length > 38 ? 28 : 32;
+        const barFs = barLine.length > 38 ? 24 : 28;
 
         events.push(
-          `Dialogue: 2,${cStart},${cEnd},CtaBarShape,,0,0,0,,{\\an5\\pos(494,986)\\1c&H0016221C&\\3c&H0081D310&\\bord2.5\\1a&H14&\\fad(120,80)\\p1}${barPath}{\\p0}`,
+          `Dialogue: 2,${cStart},${cEnd},CtaBarShape,,0,0,0,,{\\an5\\pos(494,986)\\1c&H001B160C&\\3c&H0081D310&\\bord2.5\\1a&H12&\\fad(100,70)\\p1}${barPath}{\\p0}`,
         );
         events.push(
-          `Dialogue: 3,${cStart},${cEnd},CtaBarText,,0,0,0,,{\\an5\\pos(466,986)\\fs${barFs}\\fad(120,80)}${barLine}`,
+          `Dialogue: 3,${cStart},${cEnd},CtaBarText,,0,0,0,,{\\an5\\pos(466,986)\\fs${barFs}\\fad(100,70)}${barLine}`,
         );
         events.push(
-          `Dialogue: 4,${cStart},${cEnd},CtaArrowShape,,0,0,0,,{\\an5\\pos(842,986)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(120,80)\\t(100,450,\\fscx120\\fscy120)\\t(450,820,\\fscx96\\fscy96)\\p1}${arrowPath}{\\p0}`,
+          `Dialogue: 4,${cStart},${cEnd},CtaArrowShape,,0,0,0,,{\\an5\\pos(842,986)\\1c&H0026D4FF&\\3c&H00051410&\\bord0\\fad(100,70)\\t(100,380,\\fscx118\\fscy118)\\t(380,680,\\fscx98\\fscy98)\\p1}${arrowPath}{\\p0}`,
         );
       }
     }
@@ -2125,7 +2248,6 @@ function buildAssSubtitlesContent(params: {
   if (params.endCard && params.endCard.ctaDomainText) {
     const start = formatAssTime(params.endCard.startSec);
     const end = formatAssTime(params.endCard.endSec);
-    const arrowPath = 'm -15 -15 l 20 0 l -15 15 l -6 -6 l 8 -9 l -8 -9 z';
 
     const kickerLabel =
       ctaMode === 'product_card'
@@ -2141,19 +2263,19 @@ function buildAssSubtitlesContent(params: {
       20,
     );
     const titleLines = titleWrapped.split('\\N').length;
-    const titleFs = titleLines >= 3 ? 46 : titleWrapped.length > 26 ? 52 : 60;
+    const titleFs = titleLines >= 3 ? 42 : titleWrapped.length > 26 ? 48 : 54;
 
     const valueText = escapeAssText(
       (safeSnapshot?.displayValue || '').toLocaleUpperCase('pl-PL'),
     );
     const benefitWrapped = wrapAssHeadlineText(
       safeSnapshot?.displayBenefit || 'Sprawdź aktualne zestawienie w porównywarce',
-      30,
+      32,
     );
     const ctaBtnText = escapeAssText(
       (safeSnapshot?.displayCta || 'SPRAWDŹ AKTUALNE WARUNKI — LINK W OPISIE').toLocaleUpperCase('pl-PL'),
     );
-    const ctaBtnFs = ctaBtnText.length > 36 ? 30 : 35;
+    const ctaBtnFs = ctaBtnText.length > 42 ? 26 : ctaBtnText.length > 32 ? 30 : 35;
 
     const cleanCanonicalDisplay =
       ctaMode === 'neutral_cta'
@@ -2168,37 +2290,30 @@ function buildAssSubtitlesContent(params: {
         ? `${cleanCanonicalDisplay}\\NMateriał zawiera link partnerski · Warunki mogą się zmienić`
         : `${cleanCanonicalDisplay}\\NWarunki mogą się zmienić — sprawdź szczegóły`;
     const urlFs = ctaMode === 'neutral_cta'
-      ? cleanCanonicalDisplay.length > 32
-        ? 32
-        : cleanCanonicalDisplay.length > 24
-        ? 38
-        : 44
-      : 28;
+      ? cleanCanonicalDisplay.length > 30
+        ? 28
+        : 32
+      : 25;
 
     events.push(
-      `Dialogue: 2,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(494,548)\\fad(140,90)}${kickerLabel}`,
+      `Dialogue: 2,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(494,608)\\fad(120,80)}${kickerLabel}`,
     );
     events.push(
-      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(494,680)\\fs${titleFs}\\fad(140,90)}${titleWrapped}`,
+      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(494,716)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
     );
     if (valueText) {
       events.push(
-        `Dialogue: 2,${start},${end},EndCardMetric,,0,0,0,,{\\an5\\pos(494,826)\\fad(150,90)}${valueText}`,
+        `Dialogue: 2,${start},${end},EndCardMetric,,0,0,0,,{\\an5\\pos(494,824)\\fad(130,80)}${valueText}`,
       );
     }
     events.push(
-      `Dialogue: 2,${start},${end},EndCardBenefit,,0,0,0,,{\\an5\\pos(494,${valueText ? 928 : 865})\\fad(160,90)}${benefitWrapped}`,
+      `Dialogue: 2,${start},${end},EndCardBenefit,,0,0,0,,{\\an5\\pos(494,${valueText ? 920 : 860})\\fad(140,80)}${benefitWrapped}`,
     );
     events.push(
-      `Dialogue: 2,${start},${end},EndCardCtaBtn,,0,0,0,,{\\an5\\pos(470,1134)\\fs${ctaBtnFs}\\fad(160,90)}${ctaBtnText}`,
+      `Dialogue: 2,${start},${end},EndCardCtaBtn,,0,0,0,,{\\an5\\pos(${ctaMode === 'neutral_cta' ? 494 : 472},1046)\\fs${ctaBtnFs}\\fad(140,80)}${ctaBtnText}`,
     );
-    if (ctaMode !== 'neutral_cta') {
-      events.push(
-        `Dialogue: 3,${start},${end},EndCardArrow,,0,0,0,,{\\an5\\pos(820,1134)\\1c&H0047E0FD&\\3c&H00051410&\\bord2\\fad(160,90)\\t(120,460,\\fscx125\\fscy125)\\t(460,820,\\fscx96\\fscy96)\\p1}${arrowPath}{\\p0}`,
-      );
-    }
     events.push(
-      `Dialogue: 2,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(494,1274)\\fs${urlFs}\\fad(180,90)}${escapeAssText(conditionsNotice)}`,
+      `Dialogue: 2,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(494,1174)\\fs${urlFs}\\fad(150,80)}${escapeAssText(conditionsNotice)}`,
     );
   }
 
@@ -2211,25 +2326,23 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: SceneHeadline,Anton,58,${captionColors.headlineAss},${captionColors.headlineAss},${captionColors.outlineAss},&HB0000000,0,0,0,0,100,100,1.2,0,1,6.5,2.5,5,76,164,0,1
-Style: SourceLabel,Anton,32,&H00D7F9E8,&H00D7F9E8,&H00081016,&H90000000,0,0,0,0,100,100,1,0,1,3.5,1.5,5,76,164,0,1
-Style: KaraokeGlow,Anton,90,&H001C26FF,&H001C26FF,&H001218D8,&H00000000,0,0,0,0,100,100,1.5,0,1,6,0,2,72,164,560,1
-Style: KaraokeMain,Anton,90,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1.5,0,1,6,2,2,72,164,560,1
-Style: CtaBarShape,Anton,32,&H0016221C,&H0016221C,&H0081D310,&H00000000,0,0,0,0,100,100,0,0,1,2.5,0,5,64,156,0,1
-Style: CtaBarText,Anton,32,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,0.8,0,1,3,1,5,72,164,0,1
-Style: CtaArrowShape,Anton,34,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,164,0,1
-Style: EndCardKicker,Anton,34,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,1.6,0,1,4,1.5,5,72,164,0,1
-Style: EndCardDomain,Anton,60,&H00FFFFFF,&H00FFFFFF,&H0004100D,&H90000000,0,0,0,0,100,100,1.4,0,1,5.5,2,5,88,180,0,1
-Style: EndCardMetric,Anton,52,&H0047E0FD,&H0047E0FD,&H00051410,&H90000000,0,0,0,0,100,100,1.2,0,1,5,2,5,88,180,0,1
-Style: EndCardBenefit,Anton,34,&H00E8F5EE,&H00E8F5EE,&H00051410,&H80000000,0,0,0,0,100,100,0.8,0,1,3.5,1.5,5,88,180,0,1
-Style: EndCardCtaBtn,Anton,35,&H00FFFFFF,&H00FFFFFF,&H00051410,&H80000000,0,0,0,0,100,100,1.2,0,1,4,1.5,5,88,180,0,1
-Style: EndCardArrow,Anton,40,&H0047E0FD,&H0047E0FD,&H00051410,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,72,164,0,1
-Style: EndCardSub,Anton,40,&H00D0F3A7,&H00D0F3A7,&H00051410,&H80000000,0,0,0,0,100,100,1.2,0,1,4.5,1.5,5,88,180,0,1
+Style: SceneHeadline,Montserrat Black,52,${captionColors.headlineAss},${captionColors.headlineAss},&H3A18110B&,&H3A18110B&,0,0,0,0,100,100,0.4,0,3,16,0,5,72,156,0,1
+Style: SourceLabel,Roboto Medium,30,&H00E8F5EE&,&H00E8F5EE&,&H58161009&,&H58161009&,0,0,0,0,100,100,0.6,0,3,10,0,5,72,156,0,1
+Style: KaraokeGlow,Anton,94,&H001414FF&,&H001414FF&,&H000000FF&,&H00000000&,0,0,0,0,100,100,1.4,0,1,12,0,2,72,164,560,1
+Style: KaraokeMain,Anton,94,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H88000000&,0,0,0,0,100,100,1.4,0,1,2.2,1.5,2,72,164,560,1
+Style: CtaBarShape,Montserrat Black,28,&H001B160C&,&H001B160C&,&H0081D310&,&H00000000&,0,0,0,0,100,100,0,0,1,2.5,0,5,64,156,0,1
+Style: CtaBarText,Montserrat Black,28,&H00FFFFFF&,&H00FFFFFF&,&H00051410&,&H00000000&,0,0,0,0,100,100,0.4,0,1,0,1,5,72,164,0,1
+Style: CtaArrowShape,Montserrat Black,30,&H0026D4FF&,&H0026D4FF&,&H00051410&,&H00000000&,0,0,0,0,100,100,0,0,1,0,0,5,72,164,0,1
+Style: EndCardKicker,Roboto Medium,24,&H00B7E76E&,&H00B7E76E&,&H00000000&,&H00000000&,0,0,0,0,100,100,2.2,0,1,0,0,5,96,184,0,1
+Style: EndCardDomain,Montserrat Black,54,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H66000000&,0,0,0,0,100,100,0.5,0,1,0,2,5,96,184,0,1
+Style: EndCardMetric,Montserrat Black,46,&H0026D4FF&,&H0026D4FF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0.6,0,1,0,0,5,96,184,0,1
+Style: EndCardBenefit,Roboto Medium,30,&H00E1D5CB&,&H00E1D5CB&,&H00000000&,&H00000000&,0,0,0,0,100,100,0.3,0,1,0,0,5,104,192,0,1
+Style: EndCardCtaBtn,Montserrat Black,28,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H44000000&,0,0,0,0,100,100,0.5,0,1,0,1,5,112,216,0,1
+Style: EndCardSub,Roboto,23,&H00B8A394&,&H00B8A394&,&H00000000&,&H00000000&,0,0,0,0,100,100,0.4,0,1,0,0,5,96,184,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-${events.join('\n')}
-`;
+${events.join('\n')}`;
 }
 
 async function resolveImageFallbackToFile(
@@ -2324,47 +2437,51 @@ export async function generateBrandCtaEndCardPng(
   offerImagePath?: string,
 ): Promise<void> {
   const isNeutral = ctaMode === 'neutral_cta';
-  const strokeMain = isNeutral ? '#64748b' : ctaMode === 'product_card' ? '#34d399' : '#2dd4bf';
-  const cardBg = isNeutral ? '#0f172a' : '#071a16';
+  const strokeMain = isNeutral ? '#64748b' : ctaMode === 'product_card' ? '#34d399' : '#10b981';
+  const cardBg = isNeutral ? '#0f172a' : '#0b161b';
+  const badgeBg = isNeutral ? '#1e293b' : '#0e2d25';
   const btnFill = isNeutral ? '#1e293b' : 'url(#ctaBtn)';
-  const btnStroke = isNeutral ? '#94a3b8' : '#a7f3d0';
+  const btnStroke = isNeutral ? '#94a3b8' : '#6ee7b7';
   const metricSlot = hasMetricValue && !isNeutral
-    ? `<rect x="194" y="782" width="600" height="86" rx="14" fill="#0d2f27" stroke="${strokeMain}" stroke-opacity="0.55" stroke-width="2"/>`
+    ? `<rect x="194" y="788" width="600" height="74" rx="18" fill="#132a24" stroke="${strokeMain}" stroke-opacity="0.45" stroke-width="2"/>`
     : '';
+  const chevronSvg = isNeutral
+    ? ''
+    : `<path d="M824 1034 L838 1046 L824 1058" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>`;
 
   const svg = `<svg width="1080" height="1920" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
-        <stop offset="0%" stop-color="#09121a"/>
-        <stop offset="50%" stop-color="${isNeutral ? '#111827' : '#0b2822'}"/>
-        <stop offset="100%" stop-color="#081118"/>
+        <stop offset="0%" stop-color="#070d14"/>
+        <stop offset="50%" stop-color="${isNeutral ? '#111827' : '#071c18'}"/>
+        <stop offset="100%" stop-color="#060b10"/>
       </linearGradient>
-      <radialGradient id="glow" cx="46%" cy="48%" r="50%">
-        <stop offset="0%" stop-color="${strokeMain}" stop-opacity="${isNeutral ? '0.16' : '0.28'}"/>
+      <radialGradient id="glow" cx="46%" cy="46%" r="52%">
+        <stop offset="0%" stop-color="${strokeMain}" stop-opacity="${isNeutral ? '0.16' : '0.26'}"/>
         <stop offset="100%" stop-color="${strokeMain}" stop-opacity="0"/>
       </radialGradient>
-      <linearGradient id="ctaBtn" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="#12a878"/>
-        <stop offset="100%" stop-color="#059669"/>
+      <linearGradient id="ctaBtn" x1="0" y1="0" x2="1" y2="0.6">
+        <stop offset="0%" stop-color="#059669"/>
+        <stop offset="100%" stop-color="#10b981"/>
       </linearGradient>
     </defs>
     <rect width="1080" height="1920" fill="url(#bg)"/>
     <rect width="1080" height="1920" fill="url(#glow)"/>
-    <rect x="64" y="460" width="860" height="880" rx="28" fill="${cardBg}" fill-opacity="0.96" stroke="${strokeMain}" stroke-opacity="0.88" stroke-width="4"/>
-    <rect x="294" y="502" width="400" height="5" rx="2.5" fill="${strokeMain}" fill-opacity="0.9"/>
+    <rect x="72" y="540" width="844" height="720" rx="36" fill="${cardBg}" fill-opacity="0.96" stroke="${strokeMain}" stroke-opacity="0.58" stroke-width="2.5"/>
+    <rect x="264" y="582" width="460" height="52" rx="26" fill="${badgeBg}" stroke="${strokeMain}" stroke-opacity="0.5" stroke-width="1.5"/>
     ${metricSlot}
-    <rect x="164" y="1018" width="660" height="2" rx="1" fill="${strokeMain}" fill-opacity="0.35"/>
-    <rect x="104" y="1082" width="780" height="104" rx="18" fill="${btnFill}" stroke="${btnStroke}" stroke-width="3"/>
+    <rect x="112" y="994" width="764" height="104" rx="22" fill="${btnFill}" stroke="${btnStroke}" stroke-opacity="0.7" stroke-width="2"/>
+    ${chevronSvg}
   </svg>`;
 
   let card = sharp(Buffer.from(svg)).png();
   if (ctaMode === 'product_card' && offerImagePath) {
     try {
       const logo = await sharp(offerImagePath)
-        .resize({ width: 170, height: 170, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
+        .resize({ width: 120, height: 120, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
         .png()
         .toBuffer();
-      card = card.composite([{ input: logo, left: 734, top: 490 }]);
+      card = card.composite([{ input: logo, left: 764, top: 572 }]);
     } catch {
       // A missing or incompatible logo must not block a text-only end card.
     }
@@ -2660,15 +2777,15 @@ async function splitNormalizedSegmentIntoBeats(params: {
     tempFilesToClean,
   } = params;
   const isDynamic = (editingProfile ?? 'dynamic_finance_short') === 'dynamic_finance_short';
-  const minSplitDur = isDynamic && isOpeningWindow ? 2.1 : 2.65;
+  const minSplitDur = isDynamic && isOpeningWindow ? 1.85 : 2.5;
   if (durationSec <= minSplitDur) return [inputPath];
 
   const beatCount =
     isDynamic && isOpeningWindow
-      ? durationSec >= 3.85
+      ? durationSec >= 3.4
         ? 3
         : 2
-      : Math.max(2, Math.round(durationSec / 2.3));
+      : Math.max(2, Math.round(durationSec / 2.2));
   const beatDuration = durationSec / beatCount;
   const beatFiles: string[] = [];
 
@@ -2683,10 +2800,10 @@ async function splitNormalizedSegmentIntoBeats(params: {
     );
     // Register before invoking ffmpeg so partial files are always cleaned on error/ENOSPC.
     tempFilesToClean?.push(beatOut);
-    // Odd micro-beats get a subtle 1.07x punch zoom-crop so cuts create genuine visual stimulus changes
+    // Odd micro-beats get a crisp 1.12x punch zoom-crop so opening cuts genuinely shift framing
     const punchFilter =
       beatIdx % 2 === 1
-        ? `trim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},setpts=PTS-STARTPTS,crop=iw/1.07:ih/1.07:(iw-iw/1.07)/2:(ih-ih/1.07)/2,scale=1080:1920:flags=lanczos,setsar=1`
+        ? `trim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},setpts=PTS-STARTPTS,crop=iw/1.12:ih/1.12:(iw-iw/1.12)/2:(ih-ih/1.12)*0.46,scale=1080:1920:flags=lanczos,setsar=1`
         : `trim=start=${startSec.toFixed(3)}:end=${endSec.toFixed(3)},setpts=PTS-STARTPTS,setsar=1`;
 
     await execFileAsync(
@@ -3393,15 +3510,15 @@ export async function renderFinalShortVideo(params: {
         const left = nodes[idx];
         const right = nodes[idx + 1];
         transitionCounter += 1;
-        const isCtaMerge = right.isCta;
+        const isCtaMerge = right.isCta && !right.endCardWindow;
         const rawTransDur = isCtaMerge
-          ? 0.2
+          ? 0.14
           : editingProfile === 'dynamic_finance_short'
-          ? 0.1
-          : 0.12;
+          ? 0.07
+          : 0.09;
         const safeTrans = Math.min(
           rawTransDur,
-          Math.max(0.06, Math.min(left.durationSec, right.durationSec) * 0.22),
+          Math.max(0.05, Math.min(left.durationSec, right.durationSec) * 0.2),
         );
         const offset = Math.max(0.1, left.durationSec - safeTrans);
         const transType = isCtaMerge
@@ -3412,8 +3529,6 @@ export async function renderFinalShortVideo(params: {
             : transitionCounter % 3 === 2
             ? 'smoothright'
             : 'fade'
-          : transitionCounter % 2 === 1
-          ? 'smoothleft'
           : 'fade';
 
         const mergedPath = path.join(
@@ -3494,19 +3609,16 @@ export async function renderFinalShortVideo(params: {
           speechEndSec: offset + t.speechEndSec,
         }));
 
-        const nextEndCardWindow = isCtaMerge
-          ? {
-              startSec: offset + safeTrans * 0.4,
-              endSec: Math.max(offset + right.durationSec, mergedDur),
-              ctaDomainText,
-            }
-          : right.endCardWindow
-          ? {
-              ...right.endCardWindow,
-              startSec: offset + right.endCardWindow.startSec,
-              endSec: offset + right.endCardWindow.endSec,
-            }
-          : left.endCardWindow;
+        const { endCardWindow: nextEndCardWindow } = computeMergedEndCardWindow({
+          leftEndCardWindow: left.endCardWindow,
+          rightIsCta: right.isCta,
+          rightEndCardWindow: right.endCardWindow,
+          rightDurationSec: right.durationSec,
+          mergedDur,
+          offset,
+          safeTrans,
+          ctaDomainText,
+        });
 
         nextNodes.push({
           filePath: mergedPath,

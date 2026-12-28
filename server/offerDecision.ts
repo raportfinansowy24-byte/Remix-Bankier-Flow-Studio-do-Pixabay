@@ -2230,35 +2230,35 @@ export function computeVariant3Timings(
   const clampedSpoken = Math.min(25.2, Math.max(13.5, estimatedSpokenSec));
 
   let bandLabel: EndCardTimingSpec['bandLabel'] = '20-24s';
-  let desiredPreFinal = 2.0;
-  let desiredEndCard = 3.2;
+  let desiredPreFinal = 1.65;
+  let desiredEndCard = 2.05;
 
-  if (clampedSpoken + 2.8 <= 19.2) {
+  if (clampedSpoken + 2.2 <= 19.2) {
     bandLabel = '17-19s';
-    desiredPreFinal = 1.75;
-    desiredEndCard = 2.75;
-  } else if (clampedSpoken + 3.5 <= 24.2) {
+    desiredPreFinal = 1.5;
+    desiredEndCard = 1.9;
+  } else if (clampedSpoken + 2.4 <= 24.2) {
     bandLabel = '20-24s';
-    desiredPreFinal = 2.0;
-    desiredEndCard = 3.4;
+    desiredPreFinal = 1.65;
+    desiredEndCard = 2.1;
   } else {
     bandLabel = '25-28s';
-    desiredPreFinal = 2.5;
-    desiredEndCard = 4.2;
+    desiredPreFinal = 1.85;
+    desiredEndCard = 2.35;
   }
 
   if (ctaMode === 'neutral_cta') {
-    desiredPreFinal = Math.min(desiredPreFinal, 1.75);
-    desiredEndCard = Math.max(2.5, Math.min(desiredEndCard, 3.0));
+    desiredPreFinal = Math.min(desiredPreFinal, 1.5);
+    desiredEndCard = Math.max(1.65, Math.min(desiredEndCard, 1.95));
   }
 
   // Keep final video strictly within 17.0s .. 27.9s
-  const maxAllowedEndCard = Math.max(2.0, Math.min(5.0, 27.6 - clampedSpoken));
+  const maxAllowedEndCard = Math.max(1.6, Math.min(4.0, 27.6 - clampedSpoken));
   const endCardDurationSec = Number(
     Math.min(desiredEndCard, maxAllowedEndCard).toFixed(2),
   );
   const preFinalBarDurationSec = Number(
-    Math.min(desiredPreFinal, Math.max(1.5, clampedSpoken * 0.25)).toFixed(2),
+    Math.min(desiredPreFinal, Math.max(1.3, clampedSpoken * 0.22)).toFixed(2),
   );
   const targetTotalSec = Number(
     Math.max(17.0, Math.min(28.0, clampedSpoken + endCardDurationSec)).toFixed(2),
