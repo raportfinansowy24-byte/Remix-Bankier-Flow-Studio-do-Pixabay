@@ -494,6 +494,11 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'streamer',
   'gamer',
   'video game',
+  'kitten',
+  'puppy',
+  'sleeping cat',
+  'cat on keyboard',
+  'dog on keyboard',
 ];
 
 const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
@@ -529,7 +534,24 @@ const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
   ],
 };
 
-function isCandidateVisuallyBlocked(
+// Payroll / social-contribution scenes (ZUS, skladki, koszty pracy) must resolve to
+// business visuals (owner, accountant, payslip, documents), never generic office
+// stock. These aliases are promoted ahead of role fallbacks for such scenes.
+export const SOCIAL_CONTRIBUTION_FALLBACK_QUERIES: string[] = [
+  'small business owner reviewing payroll costs at desk with calculator',
+  'accountant calculating social insurance contributions on desk',
+  'employee payslip and calculator close up on desk',
+  'entrepreneur reviewing business expenses and tax documents',
+];
+
+export function isSocialContributionContext(context: string): boolean {
+  const lower = (context || '').toLowerCase();
+  return /\bzus\b|składk|skladk|social insurance|payroll|ubezpiecze[nń] spo|zakład ubezpiecze|koszt[yó]w pracy|koszty pracy|contribution/.test(
+    lower,
+  );
+}
+
+export function isCandidateVisuallyBlocked(
   candidate: StockCandidate,
   scriptTitle = '',
   sceneContext = '',
@@ -564,6 +586,8 @@ function isCandidateVisuallyBlocked(
   const isDollarVisual = /\bdollar\b|dollars|usd|american money|us currency/.test(haystack);
   const isUsTaxFormVisual = /\b(1040|irs|w-?2|federal tax|individual income tax return)\b/.test(haystack);
   const isCheesyNoveltyVisual = /pot of gold|gold pot|leprechaun|saint patrick|st patrick|treasure chest|gaming chair|gaming desk|gaming setup|rgb/.test(haystack);
+  const mentionsSocialContribution = isSocialContributionContext(contextLower);
+  const isPetVisual = /\b(cat|kitten|dog|puppy|pet)\b/.test(haystack);
 
   if (mentionsPln && !explicitlyEuroTopic && isEuroVisual) return true;
   if (mentionsMiningOrRetirement && isHomeInsuranceVisual) return true;
@@ -572,6 +596,7 @@ function isCandidateVisuallyBlocked(
   if (!explicitlyUsTopic && isDollarVisual) return true;
   if (mentionsPolishTax && !explicitlyUsTopic && isUsTaxFormVisual) return true;
   if (isCheesyNoveltyVisual) return true;
+  if (mentionsSocialContribution && isPetVisual) return true;
   return false;
 }
 
@@ -722,7 +747,10 @@ async function gatherSceneCandidates(
 
   // 3. Emergency 3rd-tier fallback: safe finance queries on Pexels/Pixabay before generic popular
   if (byKey.size === 0) {
-    const safeList = SAFE_FINANCE_FALLBACK_QUERIES[scene.role] ?? SAFE_FINANCE_FALLBACK_QUERIES.fact;
+    const sceneContext = `${scriptTitle} ${scene.voiceoverPl} ${scene.onScreenText} ${scene.visualCriteriaPl} ${scene.stockSearchQueries?.specific || ''}`;
+    const safeList = isSocialContributionContext(sceneContext)
+      ? SOCIAL_CONTRIBUTION_FALLBACK_QUERIES
+      : (SAFE_FINANCE_FALLBACK_QUERIES[scene.role] ?? SAFE_FINANCE_FALLBACK_QUERIES.fact);
     for (const safeQ of safeList.slice(0, 2)) {
       if (keys.pexelsKey) {
         try {
@@ -769,9 +797,11 @@ async function gatherSafeFinanceFallbackCandidates(params: {
   scriptTitle: string;
 }): Promise<StockCandidate[]> {
   const byKey = new Map<string, StockCandidate>();
-  const roleQueries =
-    SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
-    SAFE_FINANCE_FALLBACK_QUERIES.fact;
+  const sceneContext = `${params.scriptTitle} ${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl} ${params.scene.stockSearchQueries?.specific || ''}`;
+  const roleQueries = isSocialContributionContext(sceneContext)
+    ? SOCIAL_CONTRIBUTION_FALLBACK_QUERIES
+    : (SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
+      SAFE_FINANCE_FALLBACK_QUERIES.fact);
   const fallbackPool = [
     ...roleQueries,
     'calculator bills finance',
@@ -788,7 +818,7 @@ async function gatherSafeFinanceFallbackCandidates(params: {
         isCandidateVisuallyBlocked(
           c,
           params.scriptTitle,
-          `${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl}`,
+          `${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl} ${params.scene.stockSearchQueries?.specific || ''}`,
         )
       )
         continue;

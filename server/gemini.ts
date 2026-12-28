@@ -1614,6 +1614,7 @@ WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativ
   * ADEKWATNOŚĆ POLSKO-EUROPEJSKA: Gdy scena pokazuje miejsce, walutę, dokument lub interfejs, preferuj neutralne realia Polski/Europy (PLN/EUR, europejskie biuro, neutralny miejski kadr, język polski lub brak czytelnego tekstu). Nie odrzucaj ani nie preferuj osób na podstawie rasy, koloru skóry, pochodzenia, religii, wieku, płci lub wyglądu — oceniaj wyłącznie kontekst sceny.
   * ZAKAZ SŁÓW PUŁAPEK: Nigdy nie używaj samotnych słów bez kontekstu finansowego ("reading", "council", "meeting", "book", "prayer", "american flag", "wall street", "school bus", "form 1040", "pot of gold", "gaming").
   * RÓŻNORODNOŚĆ MIĘDZY SCENAMI: Sąsiadujące sceny MUSZĄ mieć inne zapytania i plany zdjęciowe.
+  * TEMATY ZUS / SKŁADEK / KOSZTÓW PRACY: Dla scen o ZUS, składkach, kosztach pracy i payroll w "stockSearchQueries.specific" używaj zapytań biznesowych, np. "small business owner reviewing payroll costs at desk with calculator", "accountant calculating social insurance contributions on desk", "employee payslip and calculator close up on desk". Nigdy generycznego biurka z klawiaturą, zwierząt ani kluczy do domu.
   * "negativeExclusions": 3–4 wykluczenia pod temat sceny + blokady amerykańskich formularzy podatkowych (IRS 1040/W-2), obcych walut/symboli, kociołków ze złotem/bajkowych monet, foteli gamingowych/RGB, ekranów z angielskim tekstem i znaków wodnych; nie wpisuj cech osób jako wykluczeń.`;
 
 export async function transformNewsToScript(
