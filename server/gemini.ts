@@ -1534,6 +1534,7 @@ export function formatGeminiError(err: unknown): {
     raw.includes('DEADLINE_EXCEEDED') ||
     raw.includes('Przekroczono czas oczekiwania')
   ) {
+    console.error('[Gemini Timeout 504]', raw);
     return {
       status: 504,
       message:
@@ -2202,7 +2203,7 @@ Zasady spójności z zamrożonym snapshotem:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { model: 'gemini-4-hydrogen', timeoutMs: 28_000, maxTransientRetries: 0 },
+      { model: 'gemini-4-hydrogen', timeoutMs: 36_000, maxTransientRetries: 0 },
     );
   } catch (primaryErr) {
     if (!shouldFallbackToLiteModel(primaryErr)) {
@@ -2211,25 +2212,52 @@ Zasady spójności z zamrożonym snapshotem:
 
     const primaryElapsedSec = ((Date.now() - generationStartedAt) / 1000).toFixed(1);
     console.info(
-      `[Gemini Model Fallback] gemini-4-hydrogen niedostępny po ${primaryElapsedSec}s — przełączam na gemini-3.1-flash-lite:`,
+      `[Gemini Model Fallback] gemini-4-hydrogen niedostępny po ${primaryElapsedSec}s — przełączam na gemini-3.5-flash-lite:`,
       formatReadableGeminiError(
         primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
       ),
     );
-    scriptResult = await runWithGeminiFailover(
-      `${scriptWorkContext} [fallback gemini-3.1-flash-lite]`,
-      (ai) =>
-        ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
-          contents: userPrompt,
-          config: {
-            systemInstruction: effectiveSystemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: scriptResponseSchema,
-          },
-        }),
-      { model: 'gemini-3.1-flash-lite', timeoutMs: 22_000, maxTransientRetries: 0 },
-    );
+    try {
+      scriptResult = await runWithGeminiFailover(
+        `${scriptWorkContext} [fallback gemini-3.5-flash-lite]`,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: userPrompt,
+            config: {
+              systemInstruction: effectiveSystemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: scriptResponseSchema,
+            },
+          }),
+        { model: 'gemini-3.5-flash-lite', timeoutMs: 22_000, maxTransientRetries: 0 },
+      );
+    } catch (fastFallbackErr) {
+      if (!shouldFallbackToLiteModel(fastFallbackErr)) {
+        throw fastFallbackErr;
+      }
+      const fallbackElapsedSec = ((Date.now() - generationStartedAt) / 1000).toFixed(1);
+      console.info(
+        `[Gemini Model Fallback] gemini-3.5-flash-lite niedostępny po ${fallbackElapsedSec}s — przełączam na gemini-3.1-flash-lite:`,
+        formatReadableGeminiError(
+          fastFallbackErr instanceof Error ? fastFallbackErr.message : String(fastFallbackErr),
+        ),
+      );
+      scriptResult = await runWithGeminiFailover(
+        `${scriptWorkContext} [fallback gemini-3.1-flash-lite]`,
+        (ai) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: userPrompt,
+            config: {
+              systemInstruction: effectiveSystemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: scriptResponseSchema,
+            },
+          }),
+        { model: 'gemini-3.1-flash-lite', timeoutMs: 18_000, maxTransientRetries: 0 },
+      );
+    }
   }
 
   if (scriptResult.failoverNotice) {
@@ -2352,7 +2380,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         `${scriptWorkContext} [${passLabel}]`,
         (ai) =>
           ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
+            model: 'gemini-3.5-flash-lite',
             contents: compactRewritePrompt,
             config: {
               systemInstruction: `Jesteś bezkompromisowym redaktorem krótkich filmów 9:16. Skracasz voiceoverPl do ${goalWords} słów łącznie (<=${maxChars} znaków), zachowując chronione liczby, jednostki i warunki oferty oraz naturalne polskie zdania.`,
@@ -2361,7 +2389,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
             },
           }),
         {
-          model: 'gemini-3.1-flash-lite',
+          model: 'gemini-3.5-flash-lite',
           timeoutMs,
           ...(deadlineAt ? { deadlineAt } : {}),
           maxTransientRetries: 0,
@@ -2447,7 +2475,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         300,
         38,
         8_000,
-        generationStartedAt + 65_000,
+        generationStartedAt + 75_000,
       );
       compactWordCount = countVoiceoverWords(parsed);
       compactCharCount = countVoiceoverChars(parsed);
@@ -3146,7 +3174,7 @@ ${JSON.stringify(
       `${scriptWorkContext} [${passLabel}]`,
       (ai) =>
         ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
+          model: 'gemini-3.5-flash-lite',
           contents: repairPrompt,
           config: {
             systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.`,
@@ -3155,9 +3183,9 @@ ${JSON.stringify(
           },
         }),
       {
-        model: 'gemini-3.1-flash-lite',
-        timeoutMs: passLabel.endsWith('-2') ? 8_000 : 14_000,
-        deadlineAt: generationStartedAt + 65_000,
+        model: 'gemini-3.5-flash-lite',
+        timeoutMs: passLabel.endsWith('-2') ? 10_000 : 16_000,
+        deadlineAt: generationStartedAt + 75_000,
         maxTransientRetries: 0,
       },
     );
@@ -3227,7 +3255,7 @@ ${JSON.stringify(
     }
   };
 
-  if (!fullQa.passed && Date.now() - generationStartedAt < 55_000) {
+  if (!fullQa.passed && Date.now() - generationStartedAt < 62_000) {
     try {
       await runRetentionQaRepairPass('retention-qa-repair-1');
     } catch (repairErr) {
