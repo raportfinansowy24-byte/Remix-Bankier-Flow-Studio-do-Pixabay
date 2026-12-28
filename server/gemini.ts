@@ -1537,7 +1537,7 @@ export function formatGeminiError(err: unknown): {
     return {
       status: 504,
       message:
-        'Przekroczono czas oczekiwania na odpowiedź modelu Gemini (timeout 504 — nie jest to limit kluczy API). Kliknij „Generuj skrypt” ponownie lub wyłącz na chwilę weryfikację Google Search.',
+        'Przekroczono czas oczekiwania na odpowiedź modelu Gemini (timeout 504 — nie jest to limit kluczy API). Odczekaj chwilę i kliknij „Generuj skrypt” ponownie.',
     };
   }
   if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.toLowerCase().includes('high demand')) {
@@ -1718,7 +1718,7 @@ export async function transformNewsToScript(
 
   const evidenceDirective =
     req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
-      ? 'W standardowych 8 scenach zaplanuj co najmniej dwie sceny typu "proof". Preferuj odrębne, zweryfikowane dowody liczbowe z newsu lub Google Search. Jeśli źródło nie zawiera dwóch różnych liczb, użyj odrębnych, konkretnych i przypisanych do źródła faktów jakościowych; nie powtarzaj jednego faktu i nigdy nie wymyślaj liczb.'
+      ? 'W standardowych 8 scenach zaplanuj co najmniej dwie sceny typu "proof". Preferuj odrębne, zweryfikowane dowody liczbowe z pobranego artykułu lub kanałów RSS. Jeśli źródło nie zawiera dwóch różnych liczb, użyj odrębnych, konkretnych i przypisanych do źródła faktów jakościowych; nie powtarzaj jednego faktu i nigdy nie wymyślaj liczb.'
       : 'Dowody liczbowe muszą wynikać wyłącznie z materiału źródłowego lub zweryfikowanych faktów; nie dopisuj danych.';
 
   const extractedFactsBlock =
@@ -1788,7 +1788,7 @@ ${
 ZASADY ROZDZIAŁU WARSTWY REDAKCYJNEJ I KOMERCYJNEJ V2 (KRYTYCZNE):
 - Do KAŻDEJ sceny w "clips[]" dopisz jawnie "dataOrigin" ("news" | "offer" | "calculation" | "editorial") oraz "sceneRole" ("hook" | "news_fact" | "viewer_impact" | "market_example" | "conditions" | "payoff" | "cta"), zachowując kompatybilne pole "role" ("hook" | "fact" | "proof" | "context" | "payoff_cta").
 - Scena 1 ("role": "hook", "sceneRole": "hook") ma "dataOrigin": "news" albo "editorial", NIGDY "offer" i NIGDY nazwy oferty handlowej jako otwarcia reklamowego.
-- Sceny faktowe ("dataOrigin": "news" / "sceneRole": "news_fact") MUSZĄ podać tablicę "factIds" wskazującą fakt z "newsFacts[]" i mogą używać WYŁĄCZNIE liczb z "newsFacts[]".
+- Sceny faktowe ("dataOrigin": "news" / "sceneRole": "news_fact") MUSZĄ podać tablicę "factIds" wskazującą konkretne ID z "newsFacts[]" bezpośrednio potwierdzające treść danej sceny (na scenach 2–8 nie używaj faktów o scope="headline_hook_only") i mogą używać WYŁĄCZNIE liczb z "newsFacts[]". Jeśli scena ma charakter ogólnego komentarza bez konkretnego faktu z listy, ustaw "dataOrigin": "editorial".
 ${
   activeStructuredOffer
     ? `- Ponieważ aktywna jest oferta "${activeStructuredOffer.provider}" (ID: ${activeStructuredOffer.offer_id}):
@@ -2202,15 +2202,16 @@ Zasady spójności z zamrożonym snapshotem:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { model: 'gemini-4-hydrogen', timeoutMs: 22_000, maxTransientRetries: 0 },
+      { model: 'gemini-4-hydrogen', timeoutMs: 28_000, maxTransientRetries: 0 },
     );
   } catch (primaryErr) {
     if (!shouldFallbackToLiteModel(primaryErr)) {
       throw primaryErr;
     }
 
+    const primaryElapsedSec = ((Date.now() - generationStartedAt) / 1000).toFixed(1);
     console.info(
-      '[Gemini Model Fallback] gemini-4-hydrogen przeciążony/wyczerpany — przełączam na gemini-3.1-flash-lite:',
+      `[Gemini Model Fallback] gemini-4-hydrogen niedostępny po ${primaryElapsedSec}s — przełączam na gemini-3.1-flash-lite:`,
       formatReadableGeminiError(
         primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
       ),
@@ -2227,7 +2228,7 @@ Zasady spójności z zamrożonym snapshotem:
             responseSchema: scriptResponseSchema,
           },
         }),
-      { model: 'gemini-3.1-flash-lite', timeoutMs: 18_000, maxTransientRetries: 1 },
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 22_000, maxTransientRetries: 0 },
     );
   }
 
@@ -2446,7 +2447,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         300,
         38,
         8_000,
-        generationStartedAt + 55_000,
+        generationStartedAt + 65_000,
       );
       compactWordCount = countVoiceoverWords(parsed);
       compactCharCount = countVoiceoverChars(parsed);
@@ -3156,7 +3157,7 @@ ${JSON.stringify(
       {
         model: 'gemini-3.1-flash-lite',
         timeoutMs: passLabel.endsWith('-2') ? 8_000 : 14_000,
-        deadlineAt: generationStartedAt + 55_000,
+        deadlineAt: generationStartedAt + 65_000,
         maxTransientRetries: 0,
       },
     );
@@ -3208,17 +3209,22 @@ ${JSON.stringify(
       if (/napis|powtórzon/i.test(error)) return 'DUPLICATE_OR_CAPTION';
       return 'RETENTION_QA';
     };
-    console.info(
-      `[Retention QA] Wynik auto-naprawy ${passLabel}: ${JSON.stringify({
-        applied: repairApplied,
-        passed: fullQa.passed,
-        errorsBefore: Array.from(new Set(errorsBeforeRepair.map(classifyError))),
-        errorsAfter: Array.from(new Set(fullQa.combinedErrors.map(classifyError))),
-        voiceoverWords: fullQa.retentionQa.totalVoiceoverWords,
-        clips: finalClips.length,
-        newsFacts: newsFacts.length,
-      })}`,
-    );
+    const issuesBefore = Array.from(new Set(errorsBeforeRepair.map(classifyError)));
+    const issuesAfter = Array.from(new Set(fullQa.combinedErrors.map(classifyError)));
+    const logSummary = JSON.stringify({
+      applied: repairApplied,
+      passed: fullQa.passed,
+      fixed: issuesBefore,
+      remaining: issuesAfter,
+      voiceoverWords: fullQa.retentionQa.totalVoiceoverWords,
+      clips: finalClips.length,
+      newsFacts: newsFacts.length,
+    });
+    if (fullQa.passed) {
+      console.info(`[Retention QA] Auto-naprawa ${passLabel} zakonczona pomyslnie: ${logSummary}`);
+    } else {
+      console.warn(`[Retention QA] Auto-naprawa ${passLabel} nie usunela wszystkich uwag: ${logSummary}`);
+    }
   };
 
   if (!fullQa.passed && Date.now() - generationStartedAt < 55_000) {

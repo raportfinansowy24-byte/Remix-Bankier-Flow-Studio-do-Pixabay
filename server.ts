@@ -810,7 +810,7 @@ async function bootstrap() {
       if (!effectiveText || isPlaceholderSummaryText(effectiveText)) {
         res.status(422).json({
           error:
-            'Ten artykuł nie udostępnił treści ani liczb automatycznie (ochrona źródła lub limit wyszukiwania). Uzupełnij kluczowe liczby w zakładce „Własny tekst” lub wybierz temat z pobranym leadem.',
+            'Ten artykuł nie udostępnił treści ani liczb automatycznie (ochrona źródła lub brak pełnego leada w RSS). Uzupełnij kluczowe liczby w zakładce „Własny tekst” lub wybierz temat z pobranym leadem.',
         });
         return;
       }
