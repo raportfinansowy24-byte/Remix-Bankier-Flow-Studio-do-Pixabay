@@ -2328,7 +2328,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: SceneHeadline,Montserrat Black,52,${captionColors.headlineAss},${captionColors.headlineAss},&H3A18110B&,&H3A18110B&,0,0,0,0,100,100,0.4,0,3,16,0,5,72,156,0,1
 Style: SourceLabel,Roboto Medium,30,&H00E8F5EE&,&H00E8F5EE&,&H58161009&,&H58161009&,0,0,0,0,100,100,0.6,0,3,10,0,5,72,156,0,1
-Style: KaraokeGlow,Anton,94,&H001414FF&,&H001414FF&,&H000000FF&,&H00000000&,0,0,0,0,100,100,1.4,0,1,12,0,2,72,164,560,1
+Style: KaraokeGlow,Anton,94,&H001414FF&,&H001414FF&,&H000000FF&,&H00000000&,0,0,0,0,100,100,1.4,0,3,12,0,2,72,164,560,1
 Style: KaraokeMain,Anton,94,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H88000000&,0,0,0,0,100,100,1.4,0,1,2.2,1.5,2,72,164,560,1
 Style: CtaBarShape,Montserrat Black,28,&H001B160C&,&H001B160C&,&H0081D310&,&H00000000&,0,0,0,0,100,100,0,0,1,2.5,0,5,64,156,0,1
 Style: CtaBarText,Montserrat Black,28,&H00FFFFFF&,&H00FFFFFF&,&H00051410&,&H00000000&,0,0,0,0,100,100,0.4,0,1,0,1,5,72,164,0,1
@@ -4270,4 +4270,3 @@ export function listDiskShortsForPublisher(): DiskPublisherShort[] {
 
   return items.sort((a, b) => b.renderedAt.localeCompare(a.renderedAt));
 }
-
