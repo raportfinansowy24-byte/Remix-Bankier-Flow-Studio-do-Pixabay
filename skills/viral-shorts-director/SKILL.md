@@ -75,8 +75,8 @@ Kierunek kamery jest wskazówką storyboardową — nie twierdź, że stock zawi
 
 ### 7. Napisy karaoke ASS i plansze
 - Napisy słowo-po-słowie zgodne z lektorem, krótkie, czytelne na telefonie (Anton wg `src/utils/captionStyle.ts`: `white_red`, `red_karaoke`, `neutral`), maks. 2 linie, z wyróżnieniem liczb i kluczowych słów. Render w `buildAssSubtitlesContent` (`server/videoAssembly.ts`).
-- Warstwa poświaty `KaraokeGlow` ma `BorderStyle 3` (halo obramowania bez pełnego tła zasłaniającego tekst) — regresja #916, gdy czerwony blok przecinał napis. Napis nigdy nie może być zasłonięty przez element graficzny ani przecięty blokiem — to blocker renderu (sprawdź klatkę z każdej sceny po renderze; test `scripts/test-karaoke-glow-border.ts`).
-- `SceneHeadline` i `SourceLabel` (np. „Źródło: Bankier.pl / dane ZUS”) też używają BorderStyle 3. Highlight boards tylko z potwierdzonymi liczbami z artykułu.
+- Warstwa poświaty `KaraokeGlow` **musi zostać przy BorderStyle 1**. Próba „naprawy” do BorderStyle 3 została cofnięta po renderze FFmpeg/libass: BorderStyle 3 maluje wypełniony prostokąt za glifami, czyli solidny blok nad aktywnym słowem (recenzja Codex, PR #23). Nie zmieniaj tej wartości bez renderu porównawczego. Napis nigdy nie może być zasłonięty przez element graficzny ani przecięty blokiem — to blocker renderu (sprawdź klatkę z każdej sceny po renderze; test `scripts/test-karaoke-glow-border.ts` pilnuje wartości 1).
+- `SceneHeadline` i `SourceLabel` (np. „Źródło: Bankier.pl / dane ZUS”) używają BorderStyle 3 **świadomie** — tam prostokątne tło jest zamierzonym elementem planszy, w przeciwieństwie do warstwy glow. Highlight boards tylko z potwierdzonymi liczbami z artykułu.
 
 ### 8. Muzyka i dźwięk
 Muzyka pod lektorem, nigdy ponad głosem. Dobieraj napięcie wg tematu: `urgent_tension` (spadki/kryzys/koszty), `bullish_growth` (wzrosty/zyski), `analytical_neutral` (decyzje, dane makro). Cisza przy wniosku bywa lepsza niż dodatkowy efekt.

@@ -26,7 +26,20 @@ MIN_SCENES, MAX_SCENES = 4, 8
 TARGET_WORDS = 45
 HARD_MAX_WORDS = 52
 HARD_MAX_CHARS = 395
-NUMBER_RE = re.compile(r"\d+[,.]?\d*\s*(%|zł|tys|mln|proc)?|\d{3,}", re.I)
+# Mirror hasConcreteNumericToken (src/utils/scriptQa.ts): digits OR Polish number
+# words spelled out, since voiceover text writes numbers in words ("pięćset złotych").
+POLISH_NUMBER_WORDS = (
+    "zero|jeden|jedna|jedno|dwa|dwie|trzy|cztery|pięć|piec|sześć|szesc|siedem|osiem|"
+    "dziewięć|dziewiec|dziesięć|dziesiec|jedenaście|dwanaście|piętnaście|dwadzieścia|"
+    "trzydzieści|czterdzieści|pięćdziesiąt|sto|dwieście|pięćset|tysiąc|tysiące|tysięcy|"
+    "milion|miliony|milionów|miliard|procent|procenta"
+)
+NUMBER_RE = re.compile(
+    r"\d+[,.]?\d*\s*(%|zł|tys|mln|proc)?|\d{3,}|(?<![\wąćęłńóśźżĄĆĘŁŃÓŚŹŻ])("
+    + POLISH_NUMBER_WORDS
+    + r")(?![\wąćęłńóśźżĄĆĘŁŃÓŚŹŻ])",
+    re.I,
+)
 BAD_QUERY_TERMS = ["cinematic", "8k", "beautiful", "amazing", "dolly", "crane", "orbit", "35mm", "50mm", "lens"]
 PET_TERMS = ["kitten", "puppy", "sleeping cat", "cat on keyboard", "dog on keyboard"]
 

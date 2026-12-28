@@ -797,7 +797,7 @@ async function gatherSafeFinanceFallbackCandidates(params: {
   scriptTitle: string;
 }): Promise<StockCandidate[]> {
   const byKey = new Map<string, StockCandidate>();
-  const sceneContext = `${params.scriptTitle} ${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl}`;
+  const sceneContext = `${params.scriptTitle} ${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl} ${params.scene.stockSearchQueries?.specific || ''}`;
   const roleQueries = isSocialContributionContext(sceneContext)
     ? SOCIAL_CONTRIBUTION_FALLBACK_QUERIES
     : (SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
@@ -818,7 +818,7 @@ async function gatherSafeFinanceFallbackCandidates(params: {
         isCandidateVisuallyBlocked(
           c,
           params.scriptTitle,
-          `${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl}`,
+          `${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl} ${params.scene.stockSearchQueries?.specific || ''}`,
         )
       )
         continue;

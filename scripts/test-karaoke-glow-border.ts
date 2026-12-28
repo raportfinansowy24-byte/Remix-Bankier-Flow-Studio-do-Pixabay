@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { buildAssSubtitlesContent } from '../server/videoAssembly.ts';
 
-// Regression: short #916 had the karaoke highlight cutting through caption text.
-// The glow layer must use BorderStyle 3 (outline+box halo) like SceneHeadline,
-// not BorderStyle 1, so it never draws a solid block over the glyphs.
+// KaraokeGlow must stay BorderStyle 1. An earlier "fix" to BorderStyle 3 (inspired
+// by the old repo) was reverted after an FFmpeg/libass render proved that
+// BorderStyle 3 paints a filled rectangle behind the glyphs — a solid red block
+// over the active word (Codex review, PR #23). The original #916 defect is not
+// caused by BorderStyle 1; this test locks the render-verified value in place.
 const ass = buildAssSubtitlesContent({
   timings: [
     {
@@ -29,8 +31,8 @@ const fields = glowLine.replace(/^Style: /, '').split(',');
 // ASS V4+ Format: ... BorderStyle is field index 15 (0-based after Name).
 assert.equal(
   fields[15],
-  '3',
-  `KaraokeGlow BorderStyle musi być 3, jest: ${fields[15]} (${glowLine})`,
+  '1',
+  `KaraokeGlow BorderStyle musi być 1 (render-verified), jest: ${fields[15]} (${glowLine})`,
 );
 
 const mainLine = ass
@@ -43,4 +45,4 @@ assert.equal(
   'KaraokeMain BorderStyle zostaje 1 (główna warstwa tekstu bez zmian)',
 );
 
-console.log('Karaoke glow BorderStyle regression test passed: KaraokeGlow=3, KaraokeMain=1.');
+console.log('Karaoke glow BorderStyle regression test passed: KaraokeGlow=1, KaraokeMain=1 (render-verified).');
