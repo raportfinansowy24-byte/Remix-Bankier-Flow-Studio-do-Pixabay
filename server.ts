@@ -67,6 +67,8 @@ import {
 } from './server/freshnessGuard.ts';
 import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
 import { getComparatorContext, getComparatorStatus } from './server/comparator.ts';
+import { isValidHttpSourceUrl } from './server/editorialFacts.ts';
+import { extractCanonicalNumericTokens } from './src/utils/numericClaims.ts';
 import {
   autoMatchAndDownloadStockForScript,
   createStockBundleZip,
@@ -824,6 +826,35 @@ async function bootstrap() {
       }
       if (body.newsFacts !== undefined && !Array.isArray(body.newsFacts)) {
         res.status(400).json({ error: 'Pole newsFacts musi być tablicą zweryfikowanych faktów.' });
+        return;
+      }
+
+      const providedFacts = Array.isArray(body.newsFacts) ? body.newsFacts : [];
+      const hasValidSourceUrl =
+        isValidHttpSourceUrl(body.articleUrl) ||
+        providedFacts.some((f) => f && isValidHttpSourceUrl(f.source_url));
+      if (!hasValidSourceUrl) {
+        res.status(422).json({
+          error:
+            'STOP: brak zweryfikowanego adresu URL źródła RSS/artykułu. Nie uruchamiam generowania scenariusza bez źródła — wybierz temat z kanału RSS lub podaj link źródłowy.',
+        });
+        return;
+      }
+
+      const sourceNumericPoolText = [
+        body.articleTitle.trim(),
+        effectiveText,
+        ...effectiveFacts,
+        ...providedFacts.map((f) => (f && typeof f.claim === 'string' ? f.claim : '')),
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const sourceNumericCount = extractCanonicalNumericTokens(sourceNumericPoolText).length;
+      if (sourceNumericCount === 0 && !body.calculation) {
+        res.status(422).json({
+          error:
+            'STOP: w źródłowym artykule brakuje konkretnych danych liczbowych. Nie pozwalam modelowi wymyślać liczb — wybierz temat z danymi liczbowymi lub uzupełnij potwierdzone dane.',
+        });
         return;
       }
 

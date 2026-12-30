@@ -32,6 +32,7 @@
     "test:karaoke-glow-border": "tsx scripts/test-karaoke-glow-border.ts",
     "test:social-contribution-stock": "tsx scripts/test-social-contribution-stock.ts",
     "test:tts-and-ass-timeline": "tsx scripts/test-tts-and-ass-timeline.ts",
+    "test:source-and-offer-gates": "tsx scripts/test-source-and-offer-gates.ts",
     "check:gemini-keys": "tsx scripts/check-gemini-keys.ts"
   },
   "dependencies": {

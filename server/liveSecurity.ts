@@ -308,15 +308,23 @@ export async function loadAndVerifyTrustedLiveContext(params: {
       };
     }
     if (parts.offerRelevance) {
-      if (parts.offerRelevance.band === 'rejected') {
+      if (parts.offerRelevance.band === 'rejected' || parts.offerRelevance.score < 60) {
         return {
           ok: false,
           code: 'TRUSTED_CONTEXT_STALE_OR_INVALID',
-          error: `Oferta w rekordzie ma odrzucone dopasowanie (${parts.offerRelevance.score}/100).`,
+          error: `Oferta w rekordzie ma odrzucone lub zbyt niskie dopasowanie (${parts.offerRelevance.score}/100).`,
+        };
+      }
+      if (parts.offerRelevance.blockingReasons.length > 0) {
+        return {
+          ok: false,
+          code: 'TRUSTED_CONTEXT_STALE_OR_INVALID',
+          error: `Oferta w rekordzie nie przeszła twardych kontroli (${parts.offerRelevance.blockingReasons.join('; ')}).`,
         };
       }
       if (
-        parts.offerRelevance.band === 'requires_confirmation' &&
+        (parts.offerRelevance.band === 'requires_confirmation' ||
+          parts.offerRelevance.score < 80) &&
         !parts.offerRelevance.confirmedByUser
       ) {
         return {

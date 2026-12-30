@@ -405,16 +405,30 @@ export function validateEditorialCommercialClaims(
       }
     }
 
-    if (
-      script.offerRelevance &&
-      script.offerRelevance.band === 'requires_confirmation' &&
-      !script.offerRelevance.confirmedByUser
-    ) {
-      pushIssue({
-        code: 'OFFER_NOT_FRESH_AT_GATE',
-        severity: 'critical',
-        message: `Oferta z przedziału 60–79 pkt (${script.offerRelevance.score} pkt) wymaga jawnego zatwierdzenia operatora przed akceptacją.`,
-      });
+    if (script.offerRelevance) {
+      if (script.offerRelevance.band === 'rejected' || script.offerRelevance.score < 60) {
+        pushIssue({
+          code: 'OFFER_NOT_FRESH_AT_GATE',
+          severity: 'critical',
+          message: `Oferta ma odrzucone lub zbyt słabe dopasowanie (${script.offerRelevance.score}/100, próg warunkowy: 60 pkt, próg automatyczny: 80 pkt) i nie może trafić do scenariusza.`,
+        });
+      } else if (script.offerRelevance.blockingReasons.length > 0) {
+        pushIssue({
+          code: 'OFFER_NOT_FRESH_AT_GATE',
+          severity: 'critical',
+          message: `Oferta nie przeszła twardych kontroli (${script.offerRelevance.blockingReasons.join('; ')}) i nie może trafić do scenariusza.`,
+        });
+      } else if (
+        (script.offerRelevance.band === 'requires_confirmation' ||
+          script.offerRelevance.score < 80) &&
+        !script.offerRelevance.confirmedByUser
+      ) {
+        pushIssue({
+          code: 'OFFER_NOT_FRESH_AT_GATE',
+          severity: 'critical',
+          message: `Oferta z przedziału 60–79 pkt (${script.offerRelevance.score} pkt) wymaga jawnego zatwierdzenia operatora przed akceptacją.`,
+        });
+      }
     }
 
     if (script.offerDecisionSnapshot?.isStale) {

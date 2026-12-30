@@ -312,3 +312,85 @@ export function buildStructuredNewsFactsFromNewsItem(
     source: item.source,
   });
 }
+
+export function isValidHttpSourceUrl(raw?: string | null): boolean {
+  const value = String(raw || '').trim();
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export interface EditorialSourceGroundingResult {
+  ok: boolean;
+  code?: 'MISSING_SOURCE' | 'INVALID_FACT_SOURCE' | 'MISSING_NUMERIC_DATA';
+  reason?: string;
+  numericTokenCount: number;
+  verifiedFactCount: number;
+}
+
+/**
+ * Enforces RSS-first grounding before calling Gemini script generation:
+ * - Requires at least one verified fact with source_name, valid http(s) source_url, and timestamp.
+ * - Requires at least one concrete numeric token in the source facts (unless a reproducible calculation is provided).
+ * Stops production with a clear Polish reason instead of letting the LLM invent facts or numbers.
+ */
+export function validateEditorialSourceGrounding(params: {
+  newsFacts: NewsFactItem[];
+  hasValidCalculation?: boolean;
+}): EditorialSourceGroundingResult {
+  const facts = Array.isArray(params.newsFacts) ? params.newsFacts : [];
+  if (facts.length === 0) {
+    return {
+      ok: false,
+      code: 'MISSING_SOURCE',
+      reason:
+        'STOP: brak zweryfikowanych faktów ze źródła RSS/artykułu. Nie uruchamiam generowania scenariusza bez źródła.',
+      numericTokenCount: 0,
+      verifiedFactCount: 0,
+    };
+  }
+
+  let numericTokenCount = 0;
+  for (const fact of facts) {
+    const hasClaim = typeof fact.claim === 'string' && fact.claim.trim().length >= 8;
+    const hasSourceName = typeof fact.source_name === 'string' && fact.source_name.trim().length > 0;
+    const hasValidUrl = isValidHttpSourceUrl(fact.source_url);
+    const hasDate =
+      Number.isFinite(Date.parse(fact.publication_date)) ||
+      Number.isFinite(Date.parse(fact.retrieved_at));
+
+    if (!hasClaim || !hasSourceName || !hasValidUrl || !hasDate) {
+      return {
+        ok: false,
+        code: 'INVALID_FACT_SOURCE',
+        reason: `STOP: fakt źródłowy „${fact.fact_id || 'bez ID'}” nie posiada kompletnych metadanych źródła (treść, nazwa wydawcy, poprawny adres URL http/https oraz data).`,
+        numericTokenCount: 0,
+        verifiedFactCount: 0,
+      };
+    }
+
+    numericTokenCount += getCanonicalTokensForFact(fact).length;
+  }
+
+  if (numericTokenCount === 0 && !params.hasValidCalculation) {
+    return {
+      ok: false,
+      code: 'MISSING_NUMERIC_DATA',
+      reason:
+        'STOP: w źródłowym artykule brakuje konkretnych danych liczbowych. Nie pozwalam modelowi wymyślać liczb — wybierz temat z danymi liczbowymi lub uzupełnij potwierdzone źródło.',
+      numericTokenCount: 0,
+      verifiedFactCount: facts.length,
+    };
+  }
+
+  return {
+    ok: true,
+    numericTokenCount,
+    verifiedFactCount: facts.length,
+  };
+}
+

@@ -1847,6 +1847,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   }
 
   // Explicit locked offer from Reżyserka or user selection (Decision F.3: NEVER bypass hard gates or 60-79 confirmation rule!)
+  let lockedOfferDowngradeReason: string | undefined;
   if (params.lockedOfferId && params.ctaModeOverride !== 'category_or_calculator_card' && !excludedIds.has(params.lockedOfferId)) {
     const lockedEntry = scoredOffers.find((s) => s.offer.id === params.lockedOfferId);
     if (lockedEntry) {
@@ -1896,6 +1897,12 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
           offerRelevance: assessment,
         };
       }
+      lockedOfferDowngradeReason =
+        assessment.blockingReasons.length > 0
+          ? `Zablokowano wybraną ofertę „${offer.title}” (${assessment.blockingReasons[0]}) — użyto wariantu neutralnego z kalkulatorem RF24.`
+          : assessment.band === 'requires_confirmation'
+          ? `Wybrana oferta „${offer.title}” ma wynik warunkowy ${assessment.score}/100 (60–79 pkt) i wymaga ręcznej akceptacji — użyto wariantu neutralnego z kalkulatorem RF24.`
+          : `Wybrana oferta „${offer.title}” ma zbyt niskie dopasowanie (${assessment.score}/100, próg 80 pkt) — użyto wariantu neutralnego z kalkulatorem RF24.`;
     }
   }
 
@@ -1998,7 +2005,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         ...(spec.kind === 'calculator' ? { calculatorId: spec.id } : {}),
         fitScore: computedScore,
         thresholdApplied: CATEGORY_CARD_THRESHOLD,
-        fitReason: params.downgradeReason || indirectCheck.reasonHint || 'Temat pośredni — rekomendowany kalkulator lub kategoria.',
+        fitReason: params.downgradeReason || lockedOfferDowngradeReason || indirectCheck.reasonHint || 'Temat pośredni — rekomendowany kalkulator lub kategoria.',
         canonicalUrl: `${baseUrl}${spec.landingPath}`,
         displayLabel: spec.displayLabel,
         displayBenefit: spec.displayBenefit,
@@ -2087,11 +2094,13 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
     const topOffer = scoredOffers[0];
     const reason = params.downgradeReason
       ? params.downgradeReason
+      : lockedOfferDowngradeReason
+      ? lockedOfferDowngradeReason
       : topOffer?.assessment.band === 'requires_confirmation' && !params.allowConditionalOffer60To79
-      ? `Najlepsza oferta uzyskała wynik warunkowy ${topOffer.assessment.score}/100 (60–79 pkt) i wymaga ręcznego zatwierdzenia — wybrano kategorię ${spec.categoryLabel}.`
+      ? `Najlepsza oferta uzyskała wynik warunkowy ${topOffer.assessment.score}/100 (60–79 pkt) i wymaga ręcznego zatwierdzenia — wybrano wariant neutralny (${spec.categoryLabel} na RF24).`
       : topOffer && topOffer.assessment.blockingReasons.length > 0 && topOffer.score >= PRODUCT_CARD_THRESHOLD
-      ? `Oferta nie przeszła kontroli twardych (${topOffer.assessment.blockingReasons[0]}) — wybrano kategorię ${spec.categoryLabel}.`
-      : `Dopasowanie tematyczne do kategorii ${spec.categoryLabel} (bez narzucania jednego banku).`;
+      ? `Oferta nie przeszła kontroli twardych (${topOffer.assessment.blockingReasons[0]}) — wybrano wariant neutralny (${spec.categoryLabel} na RF24).`
+      : `Dopasowanie tematyczne do kategorii ${spec.categoryLabel} na RF24 (bez narzucania jednego banku).`;
     const { sanitized } = validateEndCardReadability({
       id: buildSnapshotId(['cat', spec.id, sourceVersion, title]),
       ctaMode: 'category_or_calculator_card',
@@ -2128,6 +2137,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
       fitScore: Math.max(scoredOffers[0]?.score ?? 0, bestCategory?.score ?? 0),
       fitReason:
         params.downgradeReason ||
+        lockedOfferDowngradeReason ||
         (catalogIsStale
           ? 'Dane ofertowe wymagają odświeżenia — zastosowano neutralne CTA.'
           : 'Temat informacyjny bez mocnego powiązania z produktem lub kalkulatorem — zastosowano neutralne CTA.'),

@@ -46,6 +46,7 @@ import {
   buildStructuredNewsFacts,
   resolveHookNewsAttribution,
   selectNewsFactIdsForText,
+  validateEditorialSourceGrounding,
 } from './editorialFacts.ts';
 import {
   extractCanonicalNumericTokens,
@@ -1644,55 +1645,49 @@ export async function transformNewsToScript(
     allowConditionalOffer60To79: req.allowConditionalOffer60To79,
   });
 
-  let snapshot: OfferDecisionSnapshot = req.offerDecisionSnapshot
-    ? validateEndCardReadability(req.offerDecisionSnapshot).sanitized
-    : resolvedDecision.snapshot;
+  // Never let a caller-supplied product_card snapshot bypass server-side relevance/confirmation/freshness gates.
+  const serverResolved = resolvedDecision.snapshot;
+  const serverRelevance = resolvedDecision.offerRelevance;
+  let snapshot: OfferDecisionSnapshot = serverResolved;
+  if (req.offerDecisionSnapshot) {
+    const requestedSnapshot = validateEndCardReadability(req.offerDecisionSnapshot).sanitized;
+    const requestedIsProductCard = requestedSnapshot.ctaMode === 'product_card';
+    const serverAllowsSameOffer =
+      serverResolved.ctaMode === 'product_card' &&
+      Boolean(serverResolved.offerId) &&
+      serverResolved.offerId === requestedSnapshot.offerId &&
+      serverRelevance.blockingReasons.length === 0 &&
+      (serverRelevance.score >= 80 ||
+        (serverRelevance.score >= 60 && req.allowConditionalOffer60To79 === true));
+
+    if (!requestedIsProductCard || serverAllowsSameOffer) {
+      snapshot = requestedSnapshot;
+    } else {
+      console.warn(
+        `[Offer Gate] Odrzucono niepotwierdzoną lub nieaktualną kartę oferty (${requestedSnapshot.offerId || 'brak ID'}, wynik ${serverRelevance.score}/100) — używam bezpiecznego wariantu ${serverResolved.ctaMode}.`,
+      );
+      snapshot = serverResolved;
+    }
+  }
 
   if (req.offerMode === 'none' && snapshot.ctaMode !== 'neutral_cta') {
-    snapshot = resolvedDecision.snapshot;
+    snapshot = serverResolved;
   }
 
   let offerCandidates: OfferSnapshotCandidate[] = resolvedDecision.candidates;
   let activeStructuredOffer: StructuredOfferSnapshot | null =
     v2Enabled && snapshot.ctaMode === 'product_card'
-      ? req.structuredOffer !== undefined
+      ? req.structuredOffer !== undefined &&
+        req.structuredOffer?.offer_id === snapshot.offerId
         ? req.structuredOffer
         : resolvedDecision.structuredOffer
       : null;
   let offerRelevance: OfferRelevanceAssessment =
-    req.offerRelevance ?? resolvedDecision.offerRelevance;
-
-  // Build isolated data block 1: Editorial newsFacts
-  let newsFacts: NewsFactItem[] = [];
-  if (v2Enabled) {
-    if (Array.isArray(req.newsFacts) && req.newsFacts.length > 0) {
-      newsFacts = req.newsFacts;
-    } else {
-      const baseFacts = buildStructuredNewsFacts({
-        articleTitle: req.articleTitle,
-        articleUrl: req.articleUrl || 'https://www.bankier.pl',
-        sourceName: req.articleUrl ? undefined : 'Bankier.pl',
-        articleFacts: req.articleFacts,
-        summary: req.articleText,
-        source: req.articleUrl ? 'bankier-rss' : 'manual',
-      });
-      if (groundingSources.length > 0 && groundedFactsSummary) {
-        const extraGroundedFacts = buildStructuredNewsFacts({
-          articleTitle: req.articleTitle,
-          articleUrl: groundingSources[0].uri,
-          sourceName: groundingSources[0].title || 'Google Search',
-          summary: groundedFactsSummary,
-          source: 'google-search',
-        }).map((f, idx) => ({
-          ...f,
-          fact_id: `nf-ground-${idx + 1}`,
-        }));
-        newsFacts = [...baseFacts, ...extraGroundedFacts];
-      } else {
-        newsFacts = baseFacts;
-      }
-    }
-  }
+    snapshot.ctaMode === 'product_card'
+      ? serverRelevance
+      : req.offerRelevance && req.offerRelevance.band === 'rejected'
+        ? req.offerRelevance
+        : serverRelevance;
 
   // Build isolated data block 3: Deterministic calculation (Decision F.1: skip -> null unless reproducible inputs/assumptions exist)
   let calculation: FinancialCalculation | null = null;
@@ -1704,6 +1699,31 @@ export async function transformNewsToScript(
       );
     }
     calculation = req.calculation;
+  }
+
+  // Build isolated data block 1: Editorial newsFacts (NEVER fabricate a fallback URL)
+  let newsFacts: NewsFactItem[] = [];
+  if (v2Enabled) {
+    if (Array.isArray(req.newsFacts) && req.newsFacts.length > 0) {
+      newsFacts = req.newsFacts;
+    } else {
+      newsFacts = buildStructuredNewsFacts({
+        articleTitle: req.articleTitle,
+        articleUrl: req.articleUrl ? req.articleUrl.trim() : '',
+        sourceName: req.articleUrl?.trim() ? undefined : '',
+        articleFacts: req.articleFacts,
+        summary: req.articleText,
+        source: req.articleUrl?.trim() ? 'bankier-rss' : 'manual',
+      });
+    }
+
+    const groundingCheck = validateEditorialSourceGrounding({
+      newsFacts,
+      hasValidCalculation: Boolean(calculation),
+    });
+    if (!groundingCheck.ok) {
+      throw new Error(`QA_BLOCKED: ${groundingCheck.reason}`);
+    }
   }
 
   let isNeutralCta = snapshot.ctaMode === 'neutral_cta';
@@ -3422,7 +3442,7 @@ ${JSON.stringify(
     ...(normalizedAutomationPack ? { automationPack: normalizedAutomationPack } : {}),
     groundingSources,
     groundedFactsSummary,
-    groundingStatus: !req.useSearchGrounding ? 'not_requested' : groundingSources.length > 0 ? 'verified' : 'unavailable',
+    groundingStatus: 'not_requested',
     ...(v2Enabled
       ? {
           schemaVersion: 'v2_editorial_commercial' as const,

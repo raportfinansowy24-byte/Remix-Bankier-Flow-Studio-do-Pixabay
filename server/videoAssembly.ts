@@ -1472,13 +1472,19 @@ export async function verifyOfferFreshnessForPreRenderGate(params: {
   }
 
   if (params.offerRelevance) {
-    if (params.offerRelevance.band === 'rejected') {
+    if (params.offerRelevance.band === 'rejected' || params.offerRelevance.score < 60) {
       throw new Error(
-        `QA_BLOCKED: Oferta ma zbyt niską ocenę dopasowania (${params.offerRelevance.score}/100) do publikacji jako karta produktu.`,
+        `QA_BLOCKED: Oferta ma zbyt niską ocenę dopasowania (${params.offerRelevance.score}/100; próg warunkowy: 60 pkt) do publikacji jako karta produktu.`,
+      );
+    }
+    if (params.offerRelevance.blockingReasons.length > 0) {
+      throw new Error(
+        `QA_BLOCKED: Oferta nie przeszła twardych kontroli jakości (${params.offerRelevance.blockingReasons.join('; ')}).`,
       );
     }
     if (
-      params.offerRelevance.band === 'requires_confirmation' &&
+      (params.offerRelevance.band === 'requires_confirmation' ||
+        params.offerRelevance.score < 80) &&
       !params.offerRelevance.confirmedByUser
     ) {
       throw new Error(
