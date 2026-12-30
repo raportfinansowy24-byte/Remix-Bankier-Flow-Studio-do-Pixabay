@@ -465,7 +465,7 @@ export function expandPolishAbbreviationsForTts(rawText: string): string {
 
   // Remove URL scheme & www. prefix, strip URL paths/query strings while preserving trailing sentence punctuation.
   text = text.replace(
-    /(?:https?:\/\/)?(?:www\.)?raport[\s-]*finansowy[\s-]*(?:24|dwadzieścia\s+cztery)\.pl(?:\/[^\s.,;!?)\]]*(?:[.,][^\s.,;!?)\]]+)*)?/giu,
+    /(?:https?:\/\/)?(?:www\.)?raport[\s_-]*finansowy[\s_-]*(?:24|dwadzieścia\s+cztery)(?:\.|\s+kropka\s+)pl(?:\/[^\s.,;!?)\]]*(?:[.,][^\s.,;!?)\]]+)*)?/giu,
     PHONETIC_PRIMARY_DOMAIN,
   );
   text = text.replace(
@@ -1385,6 +1385,108 @@ function readValidCachedTtsResult(
   }
 }
 
+async function recoverValidTtsResultFromJobDir(params: {
+  jobId: string;
+  jobDir: string;
+  voice?: GeminiTtsVoice;
+  expectedClips?: Array<{ clipIndex: number; text: string }>;
+}): Promise<GeneratedTtsResult | null> {
+  const { jobId, jobDir, voice = 'Charon', expectedClips } = params;
+  if (!fs.existsSync(jobDir)) return null;
+  try {
+    const entries = fs.readdirSync(jobDir);
+    const fullCandidates = entries
+      .filter((name) => /^tts-full-(?:cached-)?(\d+)\.wav$/i.test(name))
+      .map((name) => {
+        const full = path.join(jobDir, name);
+        try {
+          const st = fs.statSync(full);
+          const m = name.match(/^tts-full-(cached-)?(\d+)\.wav$/i);
+          return {
+            name,
+            full,
+            isCached: Boolean(m?.[1]),
+            stampSuffix: m?.[2] || '',
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null && item.size >= MIN_VALID_TTS_AUDIO_BYTES)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    for (const fullItem of fullCandidates) {
+      const clipFiles = entries
+        .map((name) => {
+          const m = name.match(/^tts-clip-(\d+)-(cached-)?(\d+)\.wav$/i);
+          if (!m) return null;
+          if (fullItem.stampSuffix && m[3] !== fullItem.stampSuffix) return null;
+          if (Boolean(m[2]) !== fullItem.isCached) return null;
+          if (!isNonEmptyJobFile(jobDir, name, MIN_VALID_TTS_AUDIO_BYTES)) return null;
+          return {
+            clipIndex: Number(m[1]),
+            filename: name,
+            full: path.join(jobDir, name),
+          };
+        })
+        .filter((c): c is NonNullable<typeof c> => c !== null)
+        .sort((a, b) => a.clipIndex - b.clipIndex);
+
+      if (clipFiles.length === 0) continue;
+
+      if (expectedClips && expectedClips.length > 0) {
+        const clipByIdx = new Map(clipFiles.map((c) => [c.clipIndex, c]));
+        if (clipFiles.length !== expectedClips.length) continue;
+        if (!expectedClips.every((ec) => clipByIdx.has(ec.clipIndex))) continue;
+      }
+
+      const fullProbe = await probeMediaFile(fullItem.full);
+      const totalDurationSec = fullProbe.audioDurationSec || fullProbe.durationSec || 0;
+      if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) continue;
+
+      const recoveredClips: GeneratedTtsClipAudio[] = [];
+      let allClipsValid = true;
+      for (const c of clipFiles) {
+        let dur = 0;
+        try {
+          const cProbe = await probeMediaFile(c.full);
+          dur = cProbe.audioDurationSec || cProbe.durationSec || 0;
+        } catch {
+          dur = 0;
+        }
+        if (!Number.isFinite(dur) || dur <= 0) {
+          allClipsValid = false;
+          break;
+        }
+        const matchedText = expectedClips?.find((ec) => ec.clipIndex === c.clipIndex)?.text || '';
+        recoveredClips.push({
+          clipIndex: c.clipIndex,
+          filename: c.filename,
+          audioUrl: `/api/assembly/files/${jobId}/${c.filename}`,
+          durationSec: dur,
+          text: matchedText,
+        });
+      }
+      if (!allClipsValid) continue;
+
+      return {
+        jobId,
+        voice,
+        clips: recoveredClips,
+        fullAudioUrl: `/api/assembly/files/${jobId}/${fullItem.name}`,
+        totalDurationSec,
+        isOneTake: true,
+        locked: true,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function writeCachedTtsResult(
   jobDir: string,
   signature: string,
@@ -1630,8 +1732,18 @@ export async function generatePolishTtsForScript(params: {
 
   // HARD 1-TTS-PER-SHORT LOCK: only AFTER editorial/claim/freshness gates pass,
   // reuse valid disk audio for this jobId without calling paid TTS again.
-  const lockedCached = readValidCachedTtsResult(jobDir);
+  const lockedCached =
+    readValidCachedTtsResult(jobDir) ??
+    (await recoverValidTtsResultFromJobDir({
+      jobId,
+      jobDir,
+      voice,
+      expectedClips: nonEmptyClips,
+    }));
   if (lockedCached) {
+    if (!readValidCachedTtsResult(jobDir)) {
+      writeCachedTtsResult(jobDir, signature, voice, lockedCached);
+    }
     console.info(
       `[TTS Lock 1/1] Zwracam zapisane audio z dysku bez wywołania płatnego TTS (jobId=${jobId}, clips=${lockedCached.clips.length}, duration=${lockedCached.totalDurationSec}s).`,
     );
@@ -2045,8 +2157,8 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     ttsProvider = 'gemini-lite';
   }
 
-  if (!result) {
-    throw new Error('Nie udało się wygenerować dźwięku TTS.');
+  if (!result || result.data.length < MIN_VALID_TTS_AUDIO_BYTES) {
+    throw new Error('Wygenerowany plik audio TTS jest pusty lub uszkodzony.');
   }
 
   const latestFailoverNotice: FailoverNotice | undefined = result.failoverNotice;
@@ -2391,7 +2503,8 @@ function tokenizeForKaraoke(rawText: string): KaraokeWordToken[] {
 function balanceChunkIntoLines(words: KaraokeWordToken[]): KaraokeWordToken[][] {
   if (words.length <= 1) return [words];
   const fullLen = words.map((w) => w.display).join(' ').length;
-  if (words.length === 2 && fullLen <= 16) {
+  const hasLongToken = words.some((w) => w.display.length >= 14);
+  if (words.length === 2 && fullLen <= 16 && !hasLongToken) {
     return [words];
   }
 
@@ -2716,6 +2829,14 @@ export function buildAssSubtitlesContent(params: {
             prevEndCs = wEndCs;
           }
 
+          const maxLineLen = chunk.lines.reduce(
+            (max, line) => Math.max(max, line.map((w) => w.display).join(' ').length),
+            0,
+          );
+          // Scale down long tokens (e.g. RAPORT-FINANSOWY24.PL) so karaoke never force-wraps into 3 lines or collides with CtaBar.
+          const karaokeFsTag =
+            maxLineLen > 21 ? '\\fs68' : maxLineLen > 17 ? '\\fs78' : '';
+
           for (let activeIdx = 0; activeIdx < chunk.words.length; activeIdx++) {
             const slot = wordSlots[activeIdx];
             if (slot.endCs <= slot.startCs) continue;
@@ -2740,7 +2861,7 @@ export function buildAssSubtitlesContent(params: {
                 startCs: slot.startCs,
                 endCs: slot.endCs,
                 style: 'KaraokeGlow',
-                text: glowLineStr,
+                text: `${karaokeFsTag ? `{${karaokeFsTag}}` : ''}${glowLineStr}`,
               });
             }
 
@@ -2768,7 +2889,7 @@ export function buildAssSubtitlesContent(params: {
               startCs: slot.startCs,
               endCs: slot.endCs,
               style: 'KaraokeMain',
-              text: mainLineStr,
+              text: `${karaokeFsTag ? `{${karaokeFsTag}}` : ''}${mainLineStr}`,
             });
           }
         }
@@ -2776,6 +2897,7 @@ export function buildAssSubtitlesContent(params: {
     }
 
     // Variant 3: At most ONE pre-final editorial banner bar ("Belka przedfinałowa") strictly before EndCard.
+    // Positioned at y=880 so it maintains >=200px vertical clearance above KaraokeGlow/KaraokeMain and below SceneHeadline.
     if (ctaMode !== 'neutral_cta' && latestCtaSpan) {
       const preFinalCs = Math.round(
         Math.max(1.5, Math.min(3.0, params.preFinalBarDurationSec ?? 2.0)) * 100,
@@ -2785,6 +2907,7 @@ export function buildAssSubtitlesContent(params: {
         const barStartCs = Math.max(latestCtaSpan.startCs, latestCtaSpan.endCs - Math.min(preFinalCs, spanDurCs));
         const barEndCs = bodyHardCapCs !== null ? Math.min(latestCtaSpan.endCs, bodyHardCapCs) : latestCtaSpan.endCs;
         if (barEndCs > barStartCs) {
+          const barY = 880;
           const barPath = 'm -390 -40 l 390 -40 l 390 40 l -390 40';
           const arrowPath = 'm -10 -10 l 14 0 l -10 10 l -4 -4 l 5 -6 l -5 -6 z';
           const barLabel = escapeAssText(
@@ -2796,28 +2919,28 @@ export function buildAssSubtitlesContent(params: {
           const barLine = barValue && barValue !== barLabel
             ? `${barLabel}  ·  ${barValue}`
             : barLabel;
-          const barFs = barLine.length > 38 ? 24 : 28;
+          const barFs = barLine.length > 48 ? 20 : barLine.length > 38 ? 24 : 28;
 
           ctaBarShapeEvents.push({
             layer: 2,
             startCs: barStartCs,
             endCs: barEndCs,
             style: 'CtaBarShape',
-            text: `{\\an5\\pos(494,986)\\1c&H001B160C&\\3c&H0081D310&\\bord2.5\\1a&H12&\\fad(100,70)\\p1}${barPath}{\\p0}`,
+            text: `{\\an5\\pos(494,${barY})\\1c&H001B160C&\\3c&H0081D310&\\bord2.5\\1a&H12&\\fad(100,70)\\p1}${barPath}{\\p0}`,
           });
           ctaBarTextEvents.push({
             layer: 3,
             startCs: barStartCs,
             endCs: barEndCs,
             style: 'CtaBarText',
-            text: `{\\an5\\pos(466,986)\\fs${barFs}\\fad(100,70)}${barLine}`,
+            text: `{\\an5\\pos(466,${barY})\\fs${barFs}\\fad(100,70)}${barLine}`,
           });
           ctaArrowEvents.push({
             layer: 4,
             startCs: barStartCs,
             endCs: barEndCs,
             style: 'CtaArrowShape',
-            text: `{\\an5\\pos(842,986)\\1c&H0026D4FF&\\3c&H00051410&\\bord0\\fad(100,70)\\t(100,380,\\fscx118\\fscy118)\\t(380,680,\\fscx98\\fscy98)\\p1}${arrowPath}{\\p0}`,
+            text: `{\\an5\\pos(842,${barY})\\1c&H0026D4FF&\\3c&H00051410&\\bord0\\fad(100,70)\\t(100,380,\\fscx118\\fscy118)\\t(380,680,\\fscx98\\fscy98)\\p1}${arrowPath}{\\p0}`,
           });
         }
       }
@@ -2839,11 +2962,12 @@ export function buildAssSubtitlesContent(params: {
       20,
     );
     const titleLines = titleWrapped.split('\\N').length;
-    const titleFs = titleLines >= 3 ? 42 : titleWrapped.length > 26 ? 48 : 54;
+    const titleFs = titleLines >= 3 ? 38 : titleWrapped.length > 26 ? 46 : 54;
 
-    const valueText = escapeAssText(
-      (safeSnapshot?.displayValue || '').toLocaleUpperCase('pl-PL'),
-    );
+    const valueText =
+      ctaMode === 'neutral_cta'
+        ? ''
+        : escapeAssText((safeSnapshot?.displayValue || '').toLocaleUpperCase('pl-PL'));
     const benefitWrapped = wrapAssHeadlineText(
       safeSnapshot?.displayBenefit || 'Sprawdź aktualne zestawienie w porównywarce',
       32,
@@ -2884,7 +3008,7 @@ export function buildAssSubtitlesContent(params: {
         startCs: endCardStartCs,
         endCs: endCardEndCs,
         style: 'EndCardDomain',
-        text: `{\\an5\\pos(494,716)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
+        text: `{\\an5\\pos(494,712)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
       },
     );
     if (valueText) {
@@ -3963,9 +4087,7 @@ export async function renderFinalShortVideo(params: {
           : (clip.voiceoverPl || clip.onScreenText || '').trim();
       // Muted-start retention: Scene 1 ALWAYS shows high-contrast opening hook headline from t=0.0s (unless on_screen_only already renders onScreenText)
       const isHookScene = idx === 0 || clip.index === 1;
-      const isLastCtaScene =
-        idx === orderedClips.length - 1 ||
-        String(clip.role || '').toLowerCase() === 'payoff_cta';
+      const isLastCtaScene = idx === orderedClips.length - 1;
       const resolvedHeadlineText =
         captionMode === 'headline_plus_karaoke'
           ? (clip.onScreenText || '').trim()
@@ -4651,71 +4773,10 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
   let ttsDurationSec = ttsResult?.totalDurationSec || 0;
 
   if (!ttsResult) {
-    const ttsCandidates = entries
-      .filter((name) => /^tts-full-.*\.wav$/i.test(name))
-      .map((name) => {
-        const full = path.join(jobDir, name);
-        const st = fs.statSync(full);
-        return { name, full, mtimeMs: st.mtimeMs, size: st.size };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-    const latestTts = ttsCandidates[0];
-    if (latestTts && latestTts.size > 0) {
-      ttsFullAudioUrl = `/api/assembly/files/${jobId}/${latestTts.name}`;
-      try {
-        const probe = await probeMediaFile(latestTts.full);
-        ttsDurationSec = probe.audioDurationSec || probe.durationSec || 0;
-      } catch {
-        ttsDurationSec = 0;
-      }
-
-      const stampMatch = latestTts.name.match(/^tts-full-(\d+)\.wav$/i);
-      const stampSuffix = stampMatch?.[1];
-      const clipFiles = entries
-        .filter((name) => {
-          const m = name.match(/^tts-clip-(\d+)-(\d+)\.wav$/i);
-          if (!m) return false;
-          return stampSuffix ? m[2] === stampSuffix : true;
-        })
-        .map((name) => {
-          const m = name.match(/^tts-clip-(\d+)-(\d+)\.wav$/i)!;
-          return {
-            clipIndex: Number(m[1]),
-            filename: name,
-            full: path.join(jobDir, name),
-          };
-        })
-        .filter((c) => isNonEmptyJobFile(jobDir, c.filename))
-        .sort((a, b) => a.clipIndex - b.clipIndex);
-
-      if (clipFiles.length > 0) {
-        const recoveredClips: GeneratedTtsClipAudio[] = [];
-        for (const c of clipFiles) {
-          let dur = 2.5;
-          try {
-            const cProbe = await probeMediaFile(c.full);
-            dur = cProbe.audioDurationSec || cProbe.durationSec || dur;
-          } catch {
-            // keep default duration estimate
-          }
-          recoveredClips.push({
-            clipIndex: c.clipIndex,
-            filename: c.filename,
-            audioUrl: `/api/assembly/files/${jobId}/${c.filename}`,
-            durationSec: dur,
-            text: '',
-          });
-        }
-        ttsResult = {
-          jobId,
-          voice: 'Charon',
-          clips: recoveredClips,
-          fullAudioUrl: ttsFullAudioUrl,
-          totalDurationSec: ttsDurationSec,
-          isOneTake: true,
-        };
-      }
+    ttsResult = await recoverValidTtsResultFromJobDir({ jobId, jobDir });
+    if (ttsResult) {
+      ttsFullAudioUrl = ttsResult.fullAudioUrl;
+      ttsDurationSec = ttsResult.totalDurationSec;
     }
   }
 

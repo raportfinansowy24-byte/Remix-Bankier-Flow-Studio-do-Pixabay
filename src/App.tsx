@@ -1591,8 +1591,12 @@ function StudioApp({
   ): Promise<AssembledVideoResult | null> => {
     if (stockClips.length === 0) return null;
 
-    const jobId = getJobIdForEntry(entryId);
     const historyMeta = scriptHistory.find((item) => item.id === entryId);
+    const jobId =
+      ttsResult?.jobId ||
+      stockStateByEntry[entryId]?.jobId ||
+      historyMeta?.stockJobId ||
+      getJobIdForEntry(entryId);
     setAssemblingByEntry((prev) => ({
       ...prev,
       [entryId]: { loading: true },

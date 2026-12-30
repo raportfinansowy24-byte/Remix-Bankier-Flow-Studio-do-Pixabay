@@ -1494,10 +1494,10 @@ export async function createStockBundleZip(jobId: string): Promise<{
     zip.file(`${num}-${roleSlug}-${clip.provider}.mp4`, fs.readFileSync(filePath));
   }
 
-  // Attach latest full One-Take WAV voiceover if generated in same jobDir
+  // Attach latest full One-Take WAV voiceover (including content-cache hits) if generated in same jobDir
   const filesInJob = fs.readdirSync(jobDir);
   const wavs = filesInJob
-    .filter((f) => /^tts-full-\d+\.wav$/.test(f))
+    .filter((f) => /^tts-full-(?:cached-)?\d+\.wav$/.test(f))
     .sort()
     .reverse();
   if (wavs[0]) {

@@ -63,6 +63,8 @@ async function run() {
     'Wejdź na https://www.raport-finansowy24.pl/kalkulator-pit?utm_source=yt.',
     'Sprawdź na raport finansowy 24.pl.',
     'Sprawdź na raportfinansowy24.pl.',
+    'Sprawdź na raport_finansowy24.pl.',
+    'Sprawdź na raport-finansowy24 kropka pl.',
     'Sprawdź na raport-finansowy24.pl raport-finansowy24.pl.',
   ];
   for (const input of domainCases) {
@@ -222,6 +224,36 @@ async function run() {
     fs.rmSync(cacheJobDir, { recursive: true, force: true });
   }
 
+  // 3b. Same-jobId disk audio reuse even when tts-meta.json is missing (ZERO paid API call)
+  const recoveryJobId = `test_ttsrecover_${Date.now()}`;
+  const recoveryJobDir = getJobDir(recoveryJobId);
+  try {
+    const stamp = 1735600000000;
+    await createToneWav(path.join(recoveryJobDir, `tts-full-cached-${stamp}.wav`), 18.0);
+    for (const c of testClips) {
+      await createToneWav(path.join(recoveryJobDir, `tts-clip-${c.clipIndex}-cached-${stamp}.wav`), 4.5);
+      fs.writeFileSync(
+        path.join(recoveryJobDir, `stock-scene-${String(c.clipIndex).padStart(2, '0')}-test.mp4`),
+        Buffer.alloc(2048, 1),
+      );
+    }
+    const recovered = await generatePolishTtsForScript({
+      jobId: recoveryJobId,
+      voice: 'Charon',
+      requireStockReady: true,
+      videoFormat: 'ostrzezenie_przed_bledem',
+      hookFormula: 'warning',
+      triggersUsed: ['strata', 'ciekawosc', 'kontrola'],
+      ctaMode: 'category_or_calculator_card',
+      clips: testClips,
+    });
+    assert.equal(recovered.locked, true);
+    assert.equal(recovered.clips.length, 4);
+    assert.ok(fs.existsSync(path.join(recoveryJobDir, 'tts-meta.json')), 'Expected recovered audio lock to be persisted');
+  } finally {
+    fs.rmSync(recoveryJobDir, { recursive: true, force: true });
+  }
+
   // 4. ASS timeline collision audit (multi-beat scenes + xfade overlap + dense words + multiple CTA scenes + EndCard)
   const endCardStartSec = 15.2;
   const endCardEndSec = 17.4;
@@ -346,6 +378,17 @@ async function run() {
   assert.equal(events.filter((e) => e.style === 'CtaBarShape').length, 1, 'Expected at most 1 pre-final CTA bar');
   assert.equal(events.filter((e) => e.style === 'CtaBarText').length, 1, 'Expected 1 pre-final CTA bar text');
   assert.equal(events.filter((e) => e.style === 'CtaArrowShape').length, 1, 'Expected 1 pre-final CTA arrow');
+
+  const ctaBarShapeEv = events.find((e) => e.style === 'CtaBarShape');
+  assert.ok(ctaBarShapeEv?.text.includes('\\pos(494,880)'), `Expected CtaBar positioned at y=880 for karaoke clearance, got: ${ctaBarShapeEv?.text}`);
+  const domainKaraokeEv = events.find(
+    (e) => e.style === 'KaraokeMain' && e.text.includes('RAPORT-FINANSOWY24.PL'),
+  );
+  assert.ok(domainKaraokeEv, 'Expected domain token in KaraokeMain');
+  assert.ok(
+    /\\fs(?:68|78)/.test(domainKaraokeEv!.text),
+    `Expected scaled font tag for long domain token in karaoke: ${domainKaraokeEv!.text}`,
+  );
 
   const endCardEvents = events.filter((e) => e.style.startsWith('EndCard'));
   assert.ok(endCardEvents.length >= 4, 'Expected EndCard events');
