@@ -65,6 +65,9 @@ const STUCK_RENDER_STATUS_MS = 2 * 60 * 60 * 1000;
 const ASSEMBLY_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const OFFER_MEDIA_CACHE_DIR = path.join(ASSEMBLY_DATA_DIR, 'offer-media-cache');
 const OFFER_MEDIA_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TTS_CONTENT_CACHE_DIR = path.join(ASSEMBLY_DATA_DIR, 'tts-audio-cache');
+const TTS_CONTENT_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const MIN_VALID_TTS_AUDIO_BYTES = 1_000;
 
 export interface AssemblyCleanupStats {
   removedJobs: number;
@@ -168,6 +171,32 @@ function cleanupOfferMediaCache(now: number): { removedFiles: number; freedBytes
         if (isStaleTemp || isExpiredCache) {
           freedBytes += st.size;
           fs.rmSync(filePath, { force: true });
+          removedFiles += 1;
+        }
+      } catch {
+        // Non-fatal cache cleanup.
+      }
+    }
+  } catch {
+    // Non-fatal cache cleanup.
+  }
+  return { removedFiles, freedBytes };
+}
+
+function cleanupTtsAudioCache(now: number): { removedFiles: number; freedBytes: number } {
+  let removedFiles = 0;
+  let freedBytes = 0;
+  try {
+    if (!fs.existsSync(TTS_CONTENT_CACHE_DIR)) return { removedFiles, freedBytes };
+    const entries = fs.readdirSync(TTS_CONTENT_CACHE_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const entryDir = path.join(TTS_CONTENT_CACHE_DIR, entry.name);
+      try {
+        const st = fs.statSync(entryDir);
+        if (now - st.mtimeMs > TTS_CONTENT_CACHE_TTL_MS) {
+          freedBytes += measurePathBytes(entryDir);
+          fs.rmSync(entryDir, { recursive: true, force: true });
           removedFiles += 1;
         }
       } catch {
@@ -326,9 +355,14 @@ export function cleanupExpiredAssemblyJobs(options?: {
     stats.removedCacheFiles += cacheStats.removedFiles;
     stats.freedBytes += cacheStats.freedBytes;
 
+    const ttsCacheStats = cleanupTtsAudioCache(now);
+    stats.removedCacheFiles += ttsCacheStats.removedFiles;
+    stats.freedBytes += ttsCacheStats.freedBytes;
+
     for (const entry of fs.readdirSync(ASSEMBLY_DATA_DIR, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
+      if (entry.name === path.basename(TTS_CONTENT_CACHE_DIR)) continue;
 
       const fullPath = path.join(ASSEMBLY_DATA_DIR, entry.name);
       const stat = fs.statSync(fullPath);
@@ -405,24 +439,62 @@ function pickPolishCountForm(rawNum: string, one: string, few: string, many: str
   return many;
 }
 
+const PHONETIC_PRIMARY_DOMAIN = 'raport finansowy dwadzieścia cztery kropka pl';
+
+const TTS_FORBIDDEN_META_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+  { pattern: /\bignore\s+(?:all\s+)?previous\s+instructions?\b/i, reason: 'wykryto wtrącenie typu prompt-injection' },
+  { pattern: /\bsystem\s+prompt\b/i, reason: 'wykryto wzmiankę systemową w tekście lektora' },
+  { pattern: /\bas\s+an\s+ai\b/i, reason: 'wykryto halucynację modelu AI w tekście lektora' },
+  { pattern: /\bjako\s+model\s+j[eę]zykowy\b/i, reason: 'wykryto halucynację modelu AI w tekście lektora' },
+  { pattern: /\blorem\s+ipsum\b/i, reason: 'wykryto tekst zastępczy lorem ipsum' },
+  { pattern: /\b(?:tu\s+wpisz|wstaw\s+tekst|placeholder)\b/i, reason: 'wykryto nieuzupełniony placeholder w tekście lektora' },
+];
+
+const TTS_GENITIVE_PREFIX_RE =
+  /(?:^|[\s,(])(?:od|do|z|ze|dla|bez|poniżej|powyżej|około|ponad|wartośc\w*|kwot\w*|limit\w*|prog\w*|maksymalnie|minimalnie|blisko|prawie|mniej\s+niż|więcej\s+niż|rzędu|wynosi\s+od)\s*$/i;
+
 /**
  * Expands Polish abbreviations, currency symbols, percentages, and domain dots
- * strictly for TTS narration so ElevenLabs/Gemini never read "mld" or "p.p." awkwardly.
+ * strictly for TTS narration so ElevenLabs/Gemini never read "mld", "p.p.", or
+ * "raport-finansowy24.pl" awkwardly.
  * Display captions continue to use the original concise text.
  */
 export function expandPolishAbbreviationsForTts(rawText: string): string {
   let text = String(rawText || '');
   if (!text.trim()) return '';
 
-  // Domain dots (e.g., raport-finansowy24.pl -> raport finansowy 24 kropka pl)
-  text = text.replace(/\braport-finansowy24\.pl\b/gi, 'raport finansowy 24 kropka pl');
-  text = text.replace(/\b([a-z0-9-]+)\.pl\b/gi, (_m, name: string) => `${name.replace(/-/g, ' ')} kropka pl`);
+  // Remove URL scheme & www. prefix, strip URL paths/query strings while preserving trailing sentence punctuation.
+  text = text.replace(
+    /(?:https?:\/\/)?(?:www\.)?raport[\s-]*finansowy[\s-]*(?:24|dwadzieścia\s+cztery)\.pl(?:\/[^\s.,;!?)\]]*(?:[.,][^\s.,;!?)\]]+)*)?/giu,
+    PHONETIC_PRIMARY_DOMAIN,
+  );
+  text = text.replace(
+    /(?:https?:\/\/)?(?:www\.)?bankier\.pl(?:\/[^\s.,;!?)\]]*(?:[.,][^\s.,;!?)\]]+)*)?/giu,
+    'bankier kropka pl',
+  );
+  text = text.replace(
+    /(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+)\.(pl|com|eu)(?:\/[^\s.,;!?)\]]*(?:[.,][^\s.,;!?)\]]+)*)?/giu,
+    (_m, name: string, tld: string) => {
+      const spokenName = name.replace(/-/g, ' ').replace(/(\D)24\b/g, '$1 dwadzieścia cztery');
+      return `${spokenName} kropka ${tld.toLowerCase()}`;
+    },
+  );
+  // Collapse accidental repeated phonetic domain back-to-back (prevents tail stutter/hallucination)
+  text = text.replace(
+    new RegExp(`(${PHONETIC_PRIMARY_DOMAIN})(?:\\s*[,.;:!?-]?\\s*\\1)+`, 'giu'),
+    '$1',
+  );
 
   // Ratios & shorthand editorial abbreviations
   text = text
     .replace(/\br\/r\b/gi, 'rok do roku')
     .replace(/\bm\/m\b/gi, 'miesiąc do miesiąca')
     .replace(/\bkw\/kw\b/gi, 'kwartał do kwartału')
+    .replace(
+      /(\d+(?:[.,]\d+)?)\s*p\.p\.(?=\s|$|[,;!?])/gi,
+      (_m, num: string) =>
+        `${num} ${pickPolishCountForm(num, 'punkt procentowy', 'punkty procentowe', 'punktów procentowych', 'punktu procentowego')}`,
+    )
     .replace(/\bp\.p\.(?=\s|$|[,;!?])/gi, 'punktów procentowych')
     .replace(/\bnp\.(?=\s)/gi, 'na przykład')
     .replace(/\bok\.(?=\s|\d)/gi, 'około')
@@ -431,22 +503,34 @@ export function expandPolishAbbreviationsForTts(rawText: string): string {
     .replace(/\bvs\.?(?=\s)/gi, 'kontra')
     .replace(/\b(\d{4})\s*r\.(?=\s|$|[,;!?])/gi, '$1 roku');
 
-  // Numeric magnitudes with Polish inflection (e.g. "11 mld" -> "11 miliardów")
+  // Numeric magnitudes with Polish inflection (supports space-grouped thousands like "20 000 zł")
+  const numPattern = '(\\d{1,3}(?:\\s\\d{3})+|\\d+(?:[.,]\\d+)?)';
   text = text
-    .replace(/(\d+(?:[.,]\d+)?)\s*mld\.?(?=$|[\s.,;!?%)\]])/gi, (_m, num: string) =>
+    .replace(new RegExp(`${numPattern}\\s*mld\\.?(?=$|[\\s.,;!?%)\\]])`, 'gi'), (_m, num: string) =>
       `${num} ${pickPolishCountForm(num, 'miliard', 'miliardy', 'miliardów', 'miliarda')}`,
     )
-    .replace(/(\d+(?:[.,]\d+)?)\s*mln\.?(?=$|[\s.,;!?%)\]])/gi, (_m, num: string) =>
+    .replace(new RegExp(`${numPattern}\\s*mln\\.?(?=$|[\\s.,;!?%)\\]])`, 'gi'), (_m, num: string) =>
       `${num} ${pickPolishCountForm(num, 'milion', 'miliony', 'milionów', 'miliona')}`,
     )
-    .replace(/(\d+(?:[.,]\d+)?)\s*tys\.?(?=$|[\s.,;!?%)\]])/gi, (_m, num: string) =>
+    .replace(new RegExp(`${numPattern}\\s*tys\\.?(?=$|[\\s.,;!?%)\\]])`, 'gi'), (_m, num: string) =>
       `${num} ${pickPolishCountForm(num, 'tysiąc', 'tysiące', 'tysięcy', 'tysiąca')}`,
     );
 
   // Currencies & percent symbol
   text = text
-    .replace(/(\d+(?:[.,]\d+)?)\s*(?:zł|pln)(?=$|[\s.,;!?)\]])/gi, (_m, num: string) =>
+    .replace(new RegExp(`${numPattern}\\s*(?:zł|pln)(?=$|[\\s.,;!?)\\]])`, 'gi'), (_m, num: string) =>
       `${num} ${pickPolishCountForm(num, 'złoty', 'złote', 'złotych', 'złotego')}`,
+    )
+    .replace(new RegExp(`${numPattern}\\s*€`, 'g'), '$1 euro')
+    .replace(new RegExp(`€\\s*${numPattern}`, 'g'), '$1 euro')
+    .replace(new RegExp(`${numPattern}\\s*\\$`, 'g'), (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'dolar', 'dolary', 'dolarów', 'dolara')}`,
+    )
+    .replace(new RegExp(`\\$\\s*${numPattern}`, 'g'), (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'dolar', 'dolary', 'dolarów', 'dolara')}`,
+    )
+    .replace(new RegExp(`${numPattern}\\s*£`, 'g'), (_m, num: string) =>
+      `${num} ${pickPolishCountForm(num, 'funt', 'funty', 'funtów', 'funta')}`,
     )
     .replace(/(?<![\p{L}\p{N}])zł(?![\p{L}\p{N}])/giu, 'złotych')
     .replace(/\bPLN\b/g, 'złotych')
@@ -455,6 +539,189 @@ export function expandPolishAbbreviationsForTts(rawText: string): string {
     .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 procent');
 
   return text.replace(/[ \t]+/g, ' ').trim();
+}
+
+export interface TtsSanitizeResult {
+  text: string;
+  warnings: string[];
+  blockedReasons: string[];
+}
+
+/**
+ * Hard pre-TTS text filter run right before sending copy to ElevenLabs or Gemini TTS.
+ * Strips stage directions, markdown, emojis, URL paths, and weird symbols; expands
+ * Polish domains/abbreviations/numbers phonetically; blocks prompt-injection fragments,
+ * malformed Polish number/currency inflections, and unpronounceable artifacts.
+ */
+export function sanitizeAndValidateTextForTts(rawText: string): TtsSanitizeResult {
+  const warnings: string[] = [];
+  const blockedReasons: string[] = [];
+  let text = String(rawText || '').replace(/\r\n?/g, '\n');
+
+  if (!text.trim()) {
+    return { text: '', warnings, blockedReasons: ['Tekst lektora jest pusty.'] };
+  }
+
+  // Check prompt-injection / hallucination meta markers BEFORE stripping
+  for (const rule of TTS_FORBIDDEN_META_PATTERNS) {
+    if (rule.pattern.test(text)) {
+      blockedReasons.push(`Niedozwolone wtrącenie w tekście lektora: ${rule.reason}.`);
+    }
+  }
+
+  // Strip zero-width, BOM, control chars (keep \n and \t temporarily)
+  const beforeCtrl = text;
+  text = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+  if (text !== beforeCtrl) warnings.push('Usunięto niewidoczne znaki sterujące.');
+
+  // Strip HTML tags
+  const beforeHtml = text;
+  text = text.replace(/<[^>]+>/g, ' ');
+  if (text !== beforeHtml) warnings.push('Usunięto znaczniki HTML.');
+
+  // Strip editorial speaker/scene prefixes (e.g. "Lektor:", "Scena 1:", "CTA:", "HOOK:")
+  const beforeLabels = text;
+  text = text.replace(
+    /(?:^|\n)\s*(?:lektor|narrator|voiceover|scena\s*\d+|clip\s*\d+|hook|cta|uwaga|opis)\s*:\s*/giu,
+    '\n',
+  );
+  if (text !== beforeLabels) warnings.push('Usunięto nagłówki techniczne sceny/lektora.');
+
+  // Strip bracketed stage directions (e.g. "[pauza]", "[śmiech]", "[SFX]")
+  const beforeBrackets = text;
+  text = text.replace(/\[[^\]\n]{1,80}\]/g, ' ');
+  if (text !== beforeBrackets) warnings.push('Usunięto wtrącenia w nawiasach kwadratowych.');
+
+  // Strip parenthetical audio/acting cues (e.g. "(śmiech)", "(pauza)", "(pause)", "(muzyka)")
+  const beforeParenCues = text;
+  text = text.replace(
+    /\(\s*(?:śmiech|pauza|pause|westchnienie|cicho|szept(?:em)?|energią|muzyka|sfx|dźwięk|cisza|uśmiech|szybciej|wolniej|dramatycznie|entuzjastycznie|oddech|kaszel|applause|laughs?|sighs?|whispers?|music|beat)\s*\)/giu,
+    ' ',
+  );
+  if (text !== beforeParenCues) warnings.push('Usunięto wskazówki aktorskie w nawiasach.');
+
+  // Strip emojis / pictographs / variation selectors
+  const beforeEmoji = text;
+  text = text.replace(/[\p{Extended_Pictographic}\uFE0E\uFE0F]/gu, '');
+  if (text !== beforeEmoji) warnings.push('Usunięto emoji z tekstu lektora.');
+
+  // Strip markdown emphasis / heading markers
+  text = text
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/(?:^|\n)\s*#+\s*/g, '\n')
+    .replace(/(?:^|\n)\s*>\s*/g, '\n')
+    .replace(/(?:^|\n)\s*[-*•▪▸►→]\s+/g, '\n');
+
+  // Normalize domain phonetics, abbreviations, currencies, percentages
+  text = expandPolishAbbreviationsForTts(text);
+
+  // Replace stray weird/technical symbols with spaces
+  const beforeSymbols = text;
+  text = text.replace(/[@#~^|\\/*=_<>«»„”“‟`•→←↑↓▸►▪§†‡¤]/g, ' ');
+  text = text.replace(/[–—]+/g, ', ');
+  if (text !== beforeSymbols) warnings.push('Usunięto dziwne znaki specjalne przed TTS.');
+
+  // Collapse repeated punctuation & whitespace; avoid trailing junk that triggers ElevenLabs hallucinations
+  text = text
+    .replace(/\n+/g, ' ')
+    .replace(/\s*,\s*(?:,\s*)+/g, ', ')
+    .replace(/\.{2,}/g, '.')
+    .replace(/!{2,}/g, '!')
+    .replace(/\?{2,}/g, '?')
+    .replace(/([,.!?])[,;:\s]*([,.!?])+/g, '$1')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([;:!?])(?=[\p{L}\p{N}])/gu, '$1 ')
+    .replace(/([,.])(?=\p{L})/gu, '$1 ')
+    .replace(/(?<!\d)([,.])(?=\d)/gu, '$1 ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  // Deduplicate accidental repeated adjacent words (e.g. "się się", "pl pl")
+  text = text.replace(/(?<![\p{L}\p{N}])([\p{L}\p{N}]+)(?:\s+\1(?![\p{L}\p{N}]))+/giu, '$1');
+  // Deduplicate repeated phonetic domain separated by punctuation
+  text = text.replace(
+    new RegExp(`(${PHONETIC_PRIMARY_DOMAIN})(?:\\s*[,.;:!?-]?\\s*\\1)+`, 'giu'),
+    '$1',
+  );
+
+  // Strip orphan leading/trailing dashes/colons/commas
+  text = text.replace(/^[,;:\-.\s]+/, '').replace(/[,;:\-\s]+$/, '').trim();
+  if (text && !/[.!?]$/.test(text)) {
+    text = `${text}.`;
+  }
+
+  // --- HARD VALIDATION GATES ---
+  const letterCount = (text.match(/\p{L}/gu) || []).length;
+  if (!text || letterCount < 3) {
+    blockedReasons.push('Tekst lektora po oczyszczeniu jest pusty lub zbyt krótki.');
+  }
+
+  if (/[\uFFFD[\]{}<>]/.test(text)) {
+    blockedReasons.push('Wykryto uszkodzone lub techniczne znaki w tekście lektora.');
+  }
+
+  if (/https?:|www\.|:\/\/|raport-finansowy24\.pl|\.(?:pl|com|eu)\b/i.test(text)) {
+    blockedReasons.push('Domena lub adres URL nie zostały przekształcone fonetycznie przed TTS.');
+  }
+
+  // Reject non-Polish/non-Latin scripts (Cyrillic, Greek, Arabic, CJK, Hebrew)
+  if (/[\u0400-\u04FF\u0370-\u03FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(text)) {
+    blockedReasons.push('Wykryto znaki spoza alfabetu łacińskiego/polskiego w tekście lektora.');
+  }
+
+  // Reject unexpanded numeric abbreviations or raw percent symbols
+  if (/(?<![\p{L}\p{N}])(?:zł|pln|usd|eur|mld|mln|tys\.|p\.p\.)(?![\p{L}\p{N}])/iu.test(text)) {
+    blockedReasons.push('Wykryto nierozwinięty skrót waluty lub jednostki przed TTS.');
+  }
+  if (/%/.test(text)) {
+    blockedReasons.push('Wykryto nierozwinięty znak procentu przed TTS.');
+  }
+  if (/\d\.\.\d|\d,,\d/.test(text)) {
+    blockedReasons.push('Wykryto uszkodzony format liczby w tekście lektora.');
+  }
+
+  // Reject Polish number/amount inflection errors (Unicode boundaries so Polish diacritics never split words)
+  const inflectionChecks: Array<{ re: RegExp; checkGenitive?: boolean; label: string }> = [
+    { re: /(?<![\p{L}\p{N}])1\s+złotych(?![\p{L}\p{N}])/giu, label: 'błąd odmiany „1 złotych”' },
+    { re: /(?<![\p{L}\p{N}])(?:[2-9]|\d{2,})\s+złoty(?![\p{L}\p{N}])/giu, label: 'błąd odmiany „złoty” przy liczbie > 1' },
+    { re: /(?<![\p{L}\p{N}])[234]\s+złotych(?![\p{L}\p{N}])/giu, checkGenitive: true, label: 'błąd odmiany „2–4 złotych” poza dopełniaczem' },
+    { re: /(?<![\p{L}\p{N}])(?:[5-9]|\d{2,})\s+złote(?![\p{L}\p{N}])/giu, label: 'błąd odmiany „złote” przy nieprawidłowej liczbie' },
+    { re: /(?<![\p{L}\p{N}])\d+[.,]\d+\s+(?:milionów|miliardów|tysięcy)(?![\p{L}\p{N}])/giu, label: 'błąd odmiany ułamka przy milionach/miliardach/tysiącach' },
+    { re: /(?<![\p{L}\p{N}])(?:[2-9]|\d{2,})\s+(?:miliard|milion|tysiąc)(?![\p{L}\p{N}])/giu, label: 'błąd odmiany liczby pojedynczej miliard/milion/tysiąc' },
+  ];
+  for (const check of inflectionChecks) {
+    let match: RegExpExecArray | null;
+    while ((match = check.re.exec(text)) !== null) {
+      if (check.label.includes('złote')) {
+        const numMatch = match[0].match(/^\d+/);
+        const n = numMatch ? Number(numMatch[0]) : 0;
+        const lastTwo = n % 100;
+        const lastOne = n % 10;
+        // Numbers like 22, 23, 24, 32, 972 legitimately take "złote"
+        if (n >= 22 && lastOne >= 2 && lastOne <= 4 && !(lastTwo >= 12 && lastTwo <= 14)) {
+          continue;
+        }
+      }
+      if (check.checkGenitive) {
+        const prefix = text.slice(Math.max(0, match.index - 24), match.index);
+        if (TTS_GENITIVE_PREFIX_RE.test(prefix)) {
+          continue;
+        }
+      }
+      blockedReasons.push(`Wykryto ${check.label} (${match[0]}).`);
+    }
+  }
+
+  // Reject keyboard-mash / hallucinated repeated vowel/consonant runs (e.g. "aaaaaa", "żżżżż")
+  if (/([\p{L}])\1{4,}/iu.test(text)) {
+    blockedReasons.push('Wykryto podejrzany ciąg powtórzonych znaków w tekście lektora.');
+  }
+
+  return {
+    text,
+    warnings: [...new Set(warnings)],
+    blockedReasons: [...new Set(blockedReasons)],
+  };
 }
 
 async function generateElevenLabsAudio(params: {
@@ -936,13 +1203,153 @@ function computeTtsSignature(
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24);
 }
 
-function isNonEmptyJobFile(jobDir: string, filename?: string | null): boolean {
+function isNonEmptyJobFile(jobDir: string, filename?: string | null, minBytes = 1): boolean {
   if (!filename) return false;
   const full = path.join(jobDir, path.basename(filename));
   try {
-    return fs.existsSync(full) && fs.statSync(full).size > 0;
+    return fs.existsSync(full) && fs.statSync(full).size >= minBytes;
   } catch {
     return false;
+  }
+}
+
+export function computeTtsContentCacheKey(params: {
+  voice: GeminiTtsVoice;
+  elevenLabsVoiceId?: string;
+  sanitizedSceneTexts: string[];
+}): string {
+  const payload = JSON.stringify({
+    v: 1,
+    voice: params.voice,
+    elevenLabsVoiceId: (params.elevenLabsVoiceId || '').trim(),
+    scenes: params.sanitizedSceneTexts.map((t) => t.replace(/\s+/g, ' ').trim()),
+  });
+  return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 32);
+}
+
+interface StoredContentCachedTtsMeta {
+  cacheKey: string;
+  voice: GeminiTtsVoice;
+  createdAt: string;
+  totalDurationSec: number;
+  splitMode: GeneratedTtsResult['splitMode'];
+  ttsProvider?: GeneratedTtsResult['ttsProvider'];
+  fullFilename: string;
+  clips: Array<{ clipIndex: number; filename: string; durationSec: number; text: string }>;
+}
+
+function readValidContentCachedTtsResult(params: {
+  cacheKey: string;
+  jobId: string;
+  jobDir: string;
+  voice: GeminiTtsVoice;
+  nonEmptyClips: NormalizedTtsClipInput[];
+}): GeneratedTtsResult | null {
+  try {
+    const entryDir = path.join(TTS_CONTENT_CACHE_DIR, params.cacheKey);
+    const metaPath = path.join(entryDir, 'meta.json');
+    if (!fs.existsSync(metaPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StoredContentCachedTtsMeta;
+    if (!parsed?.fullFilename || !Array.isArray(parsed.clips)) return null;
+    if (parsed.clips.length !== params.nonEmptyClips.length) return null;
+    if (!isNonEmptyJobFile(entryDir, parsed.fullFilename, MIN_VALID_TTS_AUDIO_BYTES)) return null;
+    if (!Number.isFinite(parsed.totalDurationSec) || parsed.totalDurationSec <= 0) return null;
+
+    for (const clip of parsed.clips) {
+      if (!isNonEmptyJobFile(entryDir, clip.filename, MIN_VALID_TTS_AUDIO_BYTES)) return null;
+    }
+
+    const stamp = Date.now();
+    const targetFullName = `tts-full-cached-${stamp}.wav`;
+    fs.copyFileSync(
+      path.join(entryDir, path.basename(parsed.fullFilename)),
+      path.join(params.jobDir, targetFullName),
+    );
+    const copiedClips: GeneratedTtsClipAudio[] = parsed.clips.map((c, idx) => {
+      const targetClipName = `tts-clip-${params.nonEmptyClips[idx].clipIndex}-cached-${stamp}.wav`;
+      fs.copyFileSync(
+        path.join(entryDir, path.basename(c.filename)),
+        path.join(params.jobDir, targetClipName),
+      );
+      return {
+        clipIndex: params.nonEmptyClips[idx].clipIndex,
+        filename: targetClipName,
+        audioUrl: `/api/assembly/files/${params.jobId}/${targetClipName}`,
+        durationSec: c.durationSec,
+        text: params.nonEmptyClips[idx].text,
+      };
+    });
+
+    // Refresh cache mtime so frequently reused audio stays warm
+    try {
+      const now = new Date();
+      fs.utimesSync(entryDir, now, now);
+    } catch {
+      // Non-fatal
+    }
+
+    return {
+      jobId: params.jobId,
+      voice: params.voice,
+      clips: copiedClips,
+      fullAudioUrl: `/api/assembly/files/${params.jobId}/${targetFullName}`,
+      totalDurationSec: parsed.totalDurationSec,
+      isOneTake: true,
+      splitMode: parsed.splitMode,
+      locked: true,
+      ...(parsed.ttsProvider ? { ttsProvider: parsed.ttsProvider } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeContentCachedTtsResult(params: {
+  cacheKey: string;
+  jobDir: string;
+  result: GeneratedTtsResult;
+}): void {
+  try {
+    const fullFilename = path.basename(params.result.fullAudioUrl.split('?')[0]);
+    if (!isNonEmptyJobFile(params.jobDir, fullFilename, MIN_VALID_TTS_AUDIO_BYTES)) return;
+    if (!params.result.clips.length) return;
+    if (!Number.isFinite(params.result.totalDurationSec) || params.result.totalDurationSec <= 0) return;
+    for (const clip of params.result.clips) {
+      if (!isNonEmptyJobFile(params.jobDir, clip.filename, MIN_VALID_TTS_AUDIO_BYTES)) return;
+    }
+
+    fs.mkdirSync(TTS_CONTENT_CACHE_DIR, { recursive: true });
+    const entryDir = path.join(TTS_CONTENT_CACHE_DIR, params.cacheKey);
+    const tmpDir = path.join(TTS_CONTENT_CACHE_DIR, `${params.cacheKey}.tmp-${Date.now()}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.copyFileSync(path.join(params.jobDir, fullFilename), path.join(tmpDir, 'full.wav'));
+    const clipMetas = params.result.clips.map((c) => {
+      const cachedClipName = `clip-${c.clipIndex}.wav`;
+      fs.copyFileSync(path.join(params.jobDir, path.basename(c.filename)), path.join(tmpDir, cachedClipName));
+      return {
+        clipIndex: c.clipIndex,
+        filename: cachedClipName,
+        durationSec: c.durationSec,
+        text: c.text,
+      };
+    });
+    const meta: StoredContentCachedTtsMeta = {
+      cacheKey: params.cacheKey,
+      voice: params.result.voice,
+      createdAt: new Date().toISOString(),
+      totalDurationSec: params.result.totalDurationSec,
+      splitMode: params.result.splitMode,
+      ...(params.result.ttsProvider ? { ttsProvider: params.result.ttsProvider } : {}),
+      fullFilename: 'full.wav',
+      clips: clipMetas,
+    };
+    fs.writeFileSync(path.join(tmpDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
+    if (fs.existsSync(entryDir)) {
+      fs.rmSync(entryDir, { recursive: true, force: true });
+    }
+    fs.renameSync(tmpDir, entryDir);
+  } catch {
+    // Non-fatal cache write error
   }
 }
 
@@ -958,14 +1365,17 @@ function readValidCachedTtsResult(
     if (expectedSignature && parsed.signature !== expectedSignature) {
       return null;
     }
+    if (!Number.isFinite(parsed.result.totalDurationSec) || parsed.result.totalDurationSec <= 0) {
+      return null;
+    }
     const fullFilename = path.basename(parsed.result.fullAudioUrl.split('?')[0]);
-    if (!isNonEmptyJobFile(jobDir, fullFilename)) {
+    if (!isNonEmptyJobFile(jobDir, fullFilename, MIN_VALID_TTS_AUDIO_BYTES)) {
       return null;
     }
     const clips = Array.isArray(parsed.result.clips) ? parsed.result.clips : [];
     if (clips.length === 0) return null;
     for (const clip of clips) {
-      if (!isNonEmptyJobFile(jobDir, clip.filename)) {
+      if (!isNonEmptyJobFile(jobDir, clip.filename, MIN_VALID_TTS_AUDIO_BYTES)) {
         return null;
       }
     }
@@ -1441,7 +1851,55 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   // Antoni is a stable multilingual premade voice; override with ELEVENLABS_VOICE_ID when desired.
   const elevenLabsVoiceId =
     process.env.ELEVENLABS_VOICE_ID?.trim() || 'ErXwobaYiN019PkySvjV';
-  const ttsCombinedScriptText = expandPolishAbbreviationsForTts(combinedScriptText);
+
+  // HARD PRE-TTS SANITIZER & VALIDATOR: run on every scene and combined script before any paid TTS call.
+  const sanitizedSceneTexts: string[] = [];
+  const allTtsBlockReasons: string[] = [];
+  const allTtsWarnings: string[] = [];
+  for (const entry of sceneArcEntries) {
+    const sanitized = sanitizeAndValidateTextForTts(entry.text);
+    if (sanitized.warnings.length > 0) allTtsWarnings.push(...sanitized.warnings);
+    if (sanitized.blockedReasons.length > 0) {
+      allTtsBlockReasons.push(
+        ...sanitized.blockedReasons.map((r) => `Scena ${entry.clipIndex}: ${r}`),
+      );
+    }
+    sanitizedSceneTexts.push(sanitized.text);
+  }
+  const combinedSanitized = sanitizeAndValidateTextForTts(sanitizedSceneTexts.join(' '));
+  if (combinedSanitized.warnings.length > 0) allTtsWarnings.push(...combinedSanitized.warnings);
+  if (combinedSanitized.blockedReasons.length > 0) {
+    allTtsBlockReasons.push(...combinedSanitized.blockedReasons);
+  }
+  if (allTtsBlockReasons.length > 0) {
+    throw new Error(`QA_BLOCKED: Filtr TTS zablokował nagranie: ${[...new Set(allTtsBlockReasons)].join(' ')}`);
+  }
+  if (allTtsWarnings.length > 0) {
+    console.info(`[TTS Filter] Oczyszczono tekst przed TTS: ${[...new Set(allTtsWarnings)].join(' ')}`);
+  }
+  const ttsCombinedScriptText = combinedSanitized.text;
+
+  // Content-addressed audio cache: reuse identical valid audio across jobs without paying for TTS again.
+  const contentCacheKey = computeTtsContentCacheKey({
+    voice,
+    elevenLabsVoiceId: elevenLabsApiKey ? elevenLabsVoiceId : '',
+    sanitizedSceneTexts,
+  });
+  const contentCached = readValidContentCachedTtsResult({
+    cacheKey: contentCacheKey,
+    jobId,
+    jobDir,
+    voice,
+    nonEmptyClips,
+  });
+  if (contentCached) {
+    writeCachedTtsResult(jobDir, signature, voice, contentCached);
+    console.info(
+      `[TTS Cache] Ponownie użyto zapisanego audio z dysku (cacheKey=${contentCacheKey.slice(0, 10)}, duration=${contentCached.totalDurationSec}s).`,
+    );
+    return contentCached;
+  }
+
   if (elevenLabsApiKey) {
     try {
       const elevenLabsAudio = await generateElevenLabsAudio({
@@ -1474,27 +1932,24 @@ async function runGeneratePolishTtsForScriptInternal(params: {
           sceneArcEntries.length >= 3
             ? [
                 {
-                  text: `${expandPolishAbbreviationsForTts(sceneArcEntries[0].text)} `,
+                  text: `${sanitizedSceneTexts[0]} `,
                   speechMetadata: { style: sceneArcEntries[0].style },
                 },
                 {
-                  text: `${sceneArcEntries
-                    .slice(1, -1)
-                    .map((e) => expandPolishAbbreviationsForTts(e.text))
-                    .join(' ')} `,
+                  text: `${sanitizedSceneTexts.slice(1, -1).join(' ')} `,
                   speechMetadata: {
                     style: `${VOICE_STYLE_HINTS[voice]} Fast-paced YouTube Shorts middle read: keep momentum brisk, continuous, and crisp across all sentences with zero long pauses.`,
                   },
                 },
                 {
-                  text: expandPolishAbbreviationsForTts(sceneArcEntries[sceneArcEntries.length - 1].text),
+                  text: sanitizedSceneTexts[sanitizedSceneTexts.length - 1],
                   speechMetadata: {
                     style: sceneArcEntries[sceneArcEntries.length - 1].style,
                   },
                 },
               ]
-            : sceneArcEntries.map((entry) => ({
-                text: expandPolishAbbreviationsForTts(entry.textWithBreak),
+            : sceneArcEntries.map((entry, idx) => ({
+                text: `${sanitizedSceneTexts[idx]}${idx < sceneArcEntries.length - 1 ? ' ' : ''}`,
                 speechMetadata: {
                   style: entry.style,
                 },
@@ -1653,6 +2108,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
       ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
     };
     writeCachedTtsResult(jobDir, signature, voice, singleResult);
+    writeContentCachedTtsResult({ cacheKey: contentCacheKey, jobDir, result: singleResult });
     return singleResult;
   }
 
@@ -1772,6 +2228,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
   };
   writeCachedTtsResult(jobDir, signature, voice, finalResult);
+  writeContentCachedTtsResult({ cacheKey: contentCacheKey, jobDir, result: finalResult });
   return finalResult;
 }
 
@@ -1788,16 +2245,56 @@ interface KaraokeChunk {
   endsWithSentence: boolean;
 }
 
-function formatAssTime(sec: number): string {
-  const safe = Math.max(0, sec);
-  const hours = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  const cs = Math.min(99, Math.round((safe - Math.floor(safe)) * 100));
+function toAssCs(sec: number): number {
+  if (!Number.isFinite(sec)) return 0;
+  return Math.max(0, Math.round(sec * 100));
+}
+
+function formatAssCs(totalCs: number): string {
+  const safeCs = Math.max(0, Math.round(totalCs));
+  const hours = Math.floor(safeCs / 360000);
+  const mins = Math.floor((safeCs % 360000) / 6000);
+  const secs = Math.floor((safeCs % 6000) / 100);
+  const cs = safeCs % 100;
   return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(
     2,
     '0',
   )}.${String(cs).padStart(2, '0')}`;
+}
+
+interface TimedAssEvent {
+  layer: number;
+  startCs: number;
+  endCs: number;
+  style: string;
+  text: string;
+}
+
+/**
+ * Enforces strictly non-overlapping centisecond intervals within a single overlay family
+ * and drops degenerate events where endCs <= startCs.
+ */
+function enforceNonOverlappingAssLane(
+  items: TimedAssEvent[],
+  hardCapCs: number | null,
+): TimedAssEvent[] {
+  if (items.length === 0) return [];
+  const sorted = [...items].sort((a, b) => a.startCs - b.startCs || a.endCs - b.endCs);
+  const cleaned: TimedAssEvent[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = { ...sorted[i] };
+    if (hardCapCs !== null) {
+      cur.endCs = Math.min(cur.endCs, hardCapCs);
+    }
+    const next = sorted[i + 1];
+    if (next && cur.endCs > next.startCs) {
+      cur.endCs = next.startCs;
+    }
+    if (cur.endCs > cur.startCs) {
+      cleaned.push(cur);
+    }
+  }
+  return cleaned;
 }
 
 function createTransitionSfxTrack(params: {
@@ -2076,91 +2573,146 @@ export function buildAssSubtitlesContent(params: {
     ctaDomainText: string;
   };
 }): string {
-  const events: string[] = [];
   const captionColors = getCaptionColors(params.captionStyle);
   const safeSnapshot = params.snapshot
     ? validateEndCardReadability(params.snapshot).sanitized
     : undefined;
   const ctaMode: CtaDecisionMode = safeSnapshot?.ctaMode ?? 'category_or_calculator_card';
 
-  // Span scene-level headline & sourceLabel across all beats of the same clipIndex so beat cuts never flicker
-  const clipSpanEndByIndex = new Map<number, number>();
-  const ctaSpanByIndex = new Map<number, { startSec: number; endSec: number }>();
-  for (const item of params.timings) {
-    const capEnd = params.endCard
-      ? Math.min(item.endSec, params.endCard.startSec - 0.03)
-      : item.endSec;
-    const prevEnd = clipSpanEndByIndex.get(item.clipIndex) ?? 0;
-    if (capEnd > prevEnd) {
-      clipSpanEndByIndex.set(item.clipIndex, capEnd);
-    }
-    if (item.isCtaScene && item.startSec < capEnd) {
-      const existing = ctaSpanByIndex.get(item.clipIndex);
-      ctaSpanByIndex.set(item.clipIndex, {
-        startSec: existing ? Math.min(existing.startSec, item.startSec) : item.startSec,
-        endSec: existing ? Math.max(existing.endSec, capEnd) : capEnd,
+  const hasEndCard = Boolean(params.endCard && params.endCard.ctaDomainText);
+  const endCardStartCs = hasEndCard ? toAssCs(params.endCard!.startSec) : null;
+  const endCardEndCs = hasEndCard ? toAssCs(params.endCard!.endSec) : null;
+  // Leave a strict 40ms gap between the last body overlay frame and EndCard start.
+  const bodyHardCapCs = endCardStartCs !== null ? Math.max(0, endCardStartCs - 4) : null;
+
+  const sortedTimings = [...params.timings].sort(
+    (a, b) => a.startSec - b.startSec || a.speechStartSec - b.speechStartSec || a.clipIndex - b.clipIndex,
+  );
+
+  // Separate lanes so each overlay family guarantees zero same-frame collisions.
+  const headlineEvents: TimedAssEvent[] = [];
+  const sourceEvents: TimedAssEvent[] = [];
+  const karaokeGlowEvents: TimedAssEvent[] = [];
+  const karaokeMainEvents: TimedAssEvent[] = [];
+  const ctaBarShapeEvents: TimedAssEvent[] = [];
+  const ctaBarTextEvents: TimedAssEvent[] = [];
+  const ctaArrowEvents: TimedAssEvent[] = [];
+  const endCardEvents: TimedAssEvent[] = [];
+
+  // Aggregate ONE headline/source span per clipIndex so multi-beat scenes never emit duplicate layers.
+  interface ClipOverlaySpan {
+    clipIndex: number;
+    startCs: number;
+    endCs: number;
+    headlineText?: string;
+    sourceLabel?: string;
+  }
+  const clipOverlayByIndex = new Map<number, ClipOverlaySpan>();
+  let latestCtaSpan: { startCs: number; endCs: number } | null = null;
+
+  for (const item of sortedTimings) {
+    const rawStartCs = toAssCs(item.startSec);
+    const rawEndCs = toAssCs(item.endSec);
+    const cappedEndCs = bodyHardCapCs !== null ? Math.min(rawEndCs, bodyHardCapCs) : rawEndCs;
+    if (cappedEndCs <= rawStartCs) continue;
+
+    const existing = clipOverlayByIndex.get(item.clipIndex);
+    if (!existing) {
+      clipOverlayByIndex.set(item.clipIndex, {
+        clipIndex: item.clipIndex,
+        startCs: item.clipIndex === 1 ? 0 : rawStartCs,
+        endCs: cappedEndCs,
+        headlineText: item.headlineText,
+        sourceLabel: item.sourceLabel,
       });
+    } else {
+      existing.startCs = Math.min(existing.startCs, item.clipIndex === 1 ? 0 : rawStartCs);
+      existing.endCs = Math.max(existing.endCs, cappedEndCs);
+      if (!existing.headlineText && item.headlineText) existing.headlineText = item.headlineText;
+      if (!existing.sourceLabel && item.sourceLabel) existing.sourceLabel = item.sourceLabel;
+    }
+
+    if (item.isCtaScene) {
+      if (latestCtaSpan && rawStartCs <= latestCtaSpan.endCs + 30) {
+        latestCtaSpan = {
+          startCs: Math.min(latestCtaSpan.startCs, rawStartCs),
+          endCs: Math.max(latestCtaSpan.endCs, cappedEndCs),
+        };
+      } else {
+        latestCtaSpan = { startCs: rawStartCs, endCs: cappedEndCs };
+      }
     }
   }
 
   if (params.burnCaptions) {
-    for (const item of params.timings) {
-      const hardCapEnd = params.endCard
-        ? Math.min(item.endSec, params.endCard.startSec - 0.03)
-        : item.endSec;
-      const sceneGroupEnd = Math.max(
-        hardCapEnd,
-        clipSpanEndByIndex.get(item.clipIndex) ?? hardCapEnd,
-      );
-
-      if (item.headlineText && item.startSec < sceneGroupEnd) {
-        // Keep headline wrapped inside 9:16 safe area (72..924px) with dark pill box backing
-        const wrappedHeadline = wrapAssHeadlineText(item.headlineText, 22);
+    const orderedClipSpans = [...clipOverlayByIndex.values()].sort((a, b) => a.startCs - b.startCs);
+    for (const span of orderedClipSpans) {
+      if (span.headlineText && span.endCs > span.startCs) {
+        const wrappedHeadline = wrapAssHeadlineText(span.headlineText, 22);
         if (wrappedHeadline) {
           const lineCount = wrappedHeadline.split('\\N').length;
           const fontSize = lineCount >= 3 ? 46 : wrappedHeadline.length > 30 ? 50 : 56;
-          const hStart = formatAssTime(item.clipIndex === 1 ? 0 : item.startSec);
-          const hEnd = formatAssTime(sceneGroupEnd);
-          const fadeTag = item.clipIndex === 1 ? '\\fad(0,70)' : '\\fad(70,70)';
-          events.push(
-            `Dialogue: 2,${hStart},${hEnd},SceneHeadline,,0,0,0,,{\\an5\\pos(498,292)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
-          );
+          const fadeTag = span.clipIndex === 1 ? '\\fad(0,70)' : '\\fad(70,70)';
+          headlineEvents.push({
+            layer: 2,
+            startCs: span.startCs,
+            endCs: span.endCs,
+            style: 'SceneHeadline',
+            text: `{\\an5\\pos(498,292)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
+          });
         }
       }
 
-      if (item.sourceLabel && item.startSec < sceneGroupEnd) {
-        const sourceText = escapeAssText(item.sourceLabel.toLocaleUpperCase('pl-PL'));
-        const sStart = formatAssTime(item.clipIndex === 1 ? 0 : item.startSec);
-        const sFade = item.clipIndex === 1 ? '\\fad(0,80)' : '\\fad(80,80)';
-        events.push(
-          `Dialogue: 2,${sStart},${formatAssTime(sceneGroupEnd)},SourceLabel,,0,0,0,,{\\an5\\pos(498,154)${sFade}}${sourceText}`,
-        );
+      if (span.sourceLabel && span.endCs > span.startCs) {
+        const sourceText = escapeAssText(span.sourceLabel.toLocaleUpperCase('pl-PL'));
+        const sFade = span.clipIndex === 1 ? '\\fad(0,80)' : '\\fad(80,80)';
+        sourceEvents.push({
+          layer: 2,
+          startCs: span.startCs,
+          endCs: span.endCs,
+          style: 'SourceLabel',
+          text: `{\\an5\\pos(498,154)${sFade}}${sourceText}`,
+        });
       }
+    }
+
+    // Clamp every beat's karaoke speech window to never exceed next beat's start or bodyHardCapCs.
+    for (let i = 0; i < sortedTimings.length; i++) {
+      const item = sortedTimings[i];
+      const nextItem = sortedTimings[i + 1];
+      const rawCapCs = bodyHardCapCs !== null ? Math.min(toAssCs(item.endSec), bodyHardCapCs) : toAssCs(item.endSec);
+      const nextSpeechStartCs = nextItem ? toAssCs(nextItem.speechStartSec) : null;
+      const beatCapCs = nextSpeechStartCs !== null ? Math.min(rawCapCs, nextSpeechStartCs) : rawCapCs;
+      const speechStartCs = toAssCs(item.speechStartSec);
+      if (speechStartCs >= beatCapCs) continue;
 
       const tokens = tokenizeForKaraoke(item.karaokeText);
       const chunks = groupTokensIntoKaraokeChunks(tokens);
       const totalWeight = tokens.reduce((sum, t) => sum + t.weight, 0);
-      const safeSpeechEnd = Math.min(hardCapEnd, Math.max(item.speechStartSec + 0.35, item.speechEndSec));
-      const activeWindow = Math.max(0.35, safeSpeechEnd - item.speechStartSec);
+      const speechEndCs = Math.min(beatCapCs, Math.max(speechStartCs + 1, toAssCs(item.speechEndSec)));
+      const windowCs = Math.max(1, speechEndCs - speechStartCs);
 
       if (chunks.length > 0 && totalWeight > 0) {
-        let timeCursor = item.speechStartSec;
+        let cumulativeWeight = 0;
+        let prevEndCs = speechStartCs;
 
         for (const chunk of chunks) {
-          const wordSlots: Array<{ start: number; end: number }> = [];
+          const wordSlots: Array<{ startCs: number; endCs: number }> = [];
           for (const w of chunk.words) {
-            const wDur = (w.weight / totalWeight) * activeWindow;
-            const wStart = timeCursor;
-            const wEnd = Math.min(hardCapEnd, wStart + wDur);
-            wordSlots.push({ start: wStart, end: Math.max(wStart + 0.04, wEnd) });
-            timeCursor = wEnd;
+            cumulativeWeight += w.weight;
+            const targetEndCs = Math.min(
+              beatCapCs,
+              speechStartCs + Math.round((cumulativeWeight / totalWeight) * windowCs),
+            );
+            const wStartCs = prevEndCs;
+            const wEndCs = Math.min(beatCapCs, Math.max(wStartCs, targetEndCs));
+            wordSlots.push({ startCs: wStartCs, endCs: wEndCs });
+            prevEndCs = wEndCs;
           }
 
           for (let activeIdx = 0; activeIdx < chunk.words.length; activeIdx++) {
             const slot = wordSlots[activeIdx];
-            if (slot.start >= hardCapEnd) continue;
-            const startStr = formatAssTime(slot.start);
-            const endStr = formatAssTime(Math.min(hardCapEnd, slot.end));
+            if (slot.endCs <= slot.startCs) continue;
 
             if (captionColors.hasRedGlow) {
               let wordCounterGlow = 0;
@@ -2177,9 +2729,13 @@ export function buildAssSubtitlesContent(params: {
                 )
                 .join('\\N');
 
-              events.push(
-                `Dialogue: 0,${startStr},${endStr},KaraokeGlow,,0,0,0,,${glowLineStr}`,
-              );
+              karaokeGlowEvents.push({
+                layer: 0,
+                startCs: slot.startCs,
+                endCs: slot.endCs,
+                style: 'KaraokeGlow',
+                text: glowLineStr,
+              });
             }
 
             let wordCounterMain = 0;
@@ -2201,54 +2757,68 @@ export function buildAssSubtitlesContent(params: {
               )
               .join('\\N');
 
-            events.push(
-              `Dialogue: 1,${startStr},${endStr},KaraokeMain,,0,0,0,,${mainLineStr}`,
-            );
+            karaokeMainEvents.push({
+              layer: 1,
+              startCs: slot.startCs,
+              endCs: slot.endCs,
+              style: 'KaraokeMain',
+              text: mainLineStr,
+            });
           }
         }
       }
     }
 
-    // Variant 3: Pre-final editorial banner bar ("Belka przedfinałowa") ONLY for product_card & category_or_calculator_card,
-    // strictly inside safe zone (x: 64..924, y: 940..1032) above captions & below top headline.
-    if (ctaMode !== 'neutral_cta') {
-      const preFinalSec = Math.max(1.5, Math.min(3.0, params.preFinalBarDurationSec ?? 2.0));
-      for (const ctaSpan of ctaSpanByIndex.values()) {
-        const spanDur = Math.max(0, ctaSpan.endSec - ctaSpan.startSec);
-        if (spanDur < 0.4) continue;
-        const barStartSec = Math.max(ctaSpan.startSec, ctaSpan.endSec - Math.min(preFinalSec, spanDur));
-        const cStart = formatAssTime(barStartSec);
-        const cEnd = formatAssTime(ctaSpan.endSec);
-        const barPath = 'm -390 -40 l 390 -40 l 390 40 l -390 40';
-        const arrowPath = 'm -10 -10 l 14 0 l -10 10 l -4 -4 l 5 -6 l -5 -6 z';
-        const barLabel = escapeAssText(
-          (safeSnapshot?.preFinalBarLabel || safeSnapshot?.displayLabel || 'PORÓWNAJ WARUNKI').toLocaleUpperCase('pl-PL'),
-        );
-        const barValue = escapeAssText(
-          (safeSnapshot?.preFinalBarValue || safeSnapshot?.displayValue || 'RAPORT-FINANSOWY24.PL').toLocaleUpperCase('pl-PL'),
-        );
-        const barLine = barValue && barValue !== barLabel
-          ? `${barLabel}  ·  ${barValue}`
-          : barLabel;
-        const barFs = barLine.length > 38 ? 24 : 28;
+    // Variant 3: At most ONE pre-final editorial banner bar ("Belka przedfinałowa") strictly before EndCard.
+    if (ctaMode !== 'neutral_cta' && latestCtaSpan) {
+      const preFinalCs = Math.round(
+        Math.max(1.5, Math.min(3.0, params.preFinalBarDurationSec ?? 2.0)) * 100,
+      );
+      const spanDurCs = Math.max(0, latestCtaSpan.endCs - latestCtaSpan.startCs);
+      if (spanDurCs >= 40) {
+        const barStartCs = Math.max(latestCtaSpan.startCs, latestCtaSpan.endCs - Math.min(preFinalCs, spanDurCs));
+        const barEndCs = bodyHardCapCs !== null ? Math.min(latestCtaSpan.endCs, bodyHardCapCs) : latestCtaSpan.endCs;
+        if (barEndCs > barStartCs) {
+          const barPath = 'm -390 -40 l 390 -40 l 390 40 l -390 40';
+          const arrowPath = 'm -10 -10 l 14 0 l -10 10 l -4 -4 l 5 -6 l -5 -6 z';
+          const barLabel = escapeAssText(
+            (safeSnapshot?.preFinalBarLabel || safeSnapshot?.displayLabel || 'PORÓWNAJ WARUNKI').toLocaleUpperCase('pl-PL'),
+          );
+          const barValue = escapeAssText(
+            (safeSnapshot?.preFinalBarValue || safeSnapshot?.displayValue || 'RAPORT-FINANSOWY24.PL').toLocaleUpperCase('pl-PL'),
+          );
+          const barLine = barValue && barValue !== barLabel
+            ? `${barLabel}  ·  ${barValue}`
+            : barLabel;
+          const barFs = barLine.length > 38 ? 24 : 28;
 
-        events.push(
-          `Dialogue: 2,${cStart},${cEnd},CtaBarShape,,0,0,0,,{\\an5\\pos(494,986)\\1c&H001B160C&\\3c&H0081D310&\\bord2.5\\1a&H12&\\fad(100,70)\\p1}${barPath}{\\p0}`,
-        );
-        events.push(
-          `Dialogue: 3,${cStart},${cEnd},CtaBarText,,0,0,0,,{\\an5\\pos(466,986)\\fs${barFs}\\fad(100,70)}${barLine}`,
-        );
-        events.push(
-          `Dialogue: 4,${cStart},${cEnd},CtaArrowShape,,0,0,0,,{\\an5\\pos(842,986)\\1c&H0026D4FF&\\3c&H00051410&\\bord0\\fad(100,70)\\t(100,380,\\fscx118\\fscy118)\\t(380,680,\\fscx98\\fscy98)\\p1}${arrowPath}{\\p0}`,
-        );
+          ctaBarShapeEvents.push({
+            layer: 2,
+            startCs: barStartCs,
+            endCs: barEndCs,
+            style: 'CtaBarShape',
+            text: `{\\an5\\pos(494,986)\\1c&H001B160C&\\3c&H0081D310&\\bord2.5\\1a&H12&\\fad(100,70)\\p1}${barPath}{\\p0}`,
+          });
+          ctaBarTextEvents.push({
+            layer: 3,
+            startCs: barStartCs,
+            endCs: barEndCs,
+            style: 'CtaBarText',
+            text: `{\\an5\\pos(466,986)\\fs${barFs}\\fad(100,70)}${barLine}`,
+          });
+          ctaArrowEvents.push({
+            layer: 4,
+            startCs: barStartCs,
+            endCs: barEndCs,
+            style: 'CtaArrowShape',
+            text: `{\\an5\\pos(842,986)\\1c&H0026D4FF&\\3c&H00051410&\\bord0\\fad(100,70)\\t(100,380,\\fscx118\\fscy118)\\t(380,680,\\fscx98\\fscy98)\\p1}${arrowPath}{\\p0}`,
+          });
+        }
       }
     }
   }
 
-  if (params.endCard && params.endCard.ctaDomainText) {
-    const start = formatAssTime(params.endCard.startSec);
-    const end = formatAssTime(params.endCard.endSec);
-
+  if (hasEndCard && endCardStartCs !== null && endCardEndCs !== null && endCardEndCs > endCardStartCs) {
     const kickerLabel =
       ctaMode === 'product_card'
         ? AFFILIATE_ENDCARD_DISCLOSURE_LABEL
@@ -2259,7 +2829,7 @@ export function buildAssSubtitlesContent(params: {
         : 'PODSUMOWANIE INFORMACJI';
 
     const titleWrapped = wrapAssHeadlineText(
-      safeSnapshot?.displayLabel || params.endCard.ctaDomainText,
+      safeSnapshot?.displayLabel || params.endCard!.ctaDomainText,
       20,
     );
     const titleLines = titleWrapped.split('\\N').length;
@@ -2280,7 +2850,7 @@ export function buildAssSubtitlesContent(params: {
     const cleanCanonicalDisplay =
       ctaMode === 'neutral_cta'
         ? 'ŹRÓDŁO: BANKIER.PL'
-        : (safeSnapshot?.canonicalUrl || params.endCard.ctaDomainText)
+        : (safeSnapshot?.canonicalUrl || params.endCard!.ctaDomainText)
             .replace(/^https?:\/\//i, '')
             .toLocaleUpperCase('pl-PL');
     const conditionsNotice =
@@ -2295,27 +2865,69 @@ export function buildAssSubtitlesContent(params: {
         : 32
       : 25;
 
-    events.push(
-      `Dialogue: 2,${start},${end},EndCardKicker,,0,0,0,,{\\an5\\pos(494,608)\\fad(120,80)}${kickerLabel}`,
-    );
-    events.push(
-      `Dialogue: 2,${start},${end},EndCardDomain,,0,0,0,,{\\an5\\pos(494,716)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
+    endCardEvents.push(
+      {
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardKicker',
+        text: `{\\an5\\pos(494,608)\\fad(120,80)}${kickerLabel}`,
+      },
+      {
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardDomain',
+        text: `{\\an5\\pos(494,716)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
+      },
     );
     if (valueText) {
-      events.push(
-        `Dialogue: 2,${start},${end},EndCardMetric,,0,0,0,,{\\an5\\pos(494,824)\\fad(130,80)}${valueText}`,
-      );
+      endCardEvents.push({
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardMetric',
+        text: `{\\an5\\pos(494,824)\\fad(130,80)}${valueText}`,
+      });
     }
-    events.push(
-      `Dialogue: 2,${start},${end},EndCardBenefit,,0,0,0,,{\\an5\\pos(494,${valueText ? 920 : 860})\\fad(140,80)}${benefitWrapped}`,
-    );
-    events.push(
-      `Dialogue: 2,${start},${end},EndCardCtaBtn,,0,0,0,,{\\an5\\pos(${ctaMode === 'neutral_cta' ? 494 : 472},1046)\\fs${ctaBtnFs}\\fad(140,80)}${ctaBtnText}`,
-    );
-    events.push(
-      `Dialogue: 2,${start},${end},EndCardSub,,0,0,0,,{\\an5\\pos(494,1174)\\fs${urlFs}\\fad(150,80)}${escapeAssText(conditionsNotice)}`,
+    endCardEvents.push(
+      {
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardBenefit',
+        text: `{\\an5\\pos(494,${valueText ? 920 : 860})\\fad(140,80)}${benefitWrapped}`,
+      },
+      {
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardCtaBtn',
+        text: `{\\an5\\pos(${ctaMode === 'neutral_cta' ? 494 : 472},1046)\\fs${ctaBtnFs}\\fad(140,80)}${ctaBtnText}`,
+      },
+      {
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardSub',
+        text: `{\\an5\\pos(494,1174)\\fs${urlFs}\\fad(150,80)}${escapeAssText(conditionsNotice)}`,
+      },
     );
   }
+
+  const allNormalizedEvents: TimedAssEvent[] = [
+    ...enforceNonOverlappingAssLane(headlineEvents, bodyHardCapCs),
+    ...enforceNonOverlappingAssLane(sourceEvents, bodyHardCapCs),
+    ...enforceNonOverlappingAssLane(karaokeGlowEvents, bodyHardCapCs),
+    ...enforceNonOverlappingAssLane(karaokeMainEvents, bodyHardCapCs),
+    ...enforceNonOverlappingAssLane(ctaBarShapeEvents, bodyHardCapCs),
+    ...enforceNonOverlappingAssLane(ctaBarTextEvents, bodyHardCapCs),
+    ...enforceNonOverlappingAssLane(ctaArrowEvents, bodyHardCapCs),
+    ...endCardEvents,
+  ];
+  const events = allNormalizedEvents.map(
+    (ev) => `Dialogue: ${ev.layer},${formatAssCs(ev.startCs)},${formatAssCs(ev.endCs)},${ev.style},,0,0,0,,${ev.text}`,
+  );
 
   return `[Script Info]
 ScriptType: v4.00+
@@ -2328,9 +2940,9 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: SceneHeadline,Montserrat Black,52,${captionColors.headlineAss},${captionColors.headlineAss},&H3A18110B&,&H3A18110B&,0,0,0,0,100,100,0.4,0,3,16,0,5,72,156,0,1
 Style: SourceLabel,Roboto Medium,30,&H00E8F5EE&,&H00E8F5EE&,&H58161009&,&H58161009&,0,0,0,0,100,100,0.6,0,3,10,0,5,72,156,0,1
-// KaraokeGlow MUST stay BorderStyle 1: libass draws BorderStyle 3 as a filled
-// rectangle behind the glyphs, which renders as a solid block over the caption
-// (verified by FFmpeg ASS render — Codex review on PR #23). Do not "fix" to 3.
+; KaraokeGlow MUST stay BorderStyle 1: libass draws BorderStyle 3 as a filled
+; rectangle behind the glyphs, which renders as a solid block over the caption
+; (verified by FFmpeg ASS render — Codex review on PR #23). Do not "fix" to 3.
 Style: KaraokeGlow,Anton,94,&H001414FF&,&H001414FF&,&H000000FF&,&H00000000&,0,0,0,0,100,100,1.4,0,1,12,0,2,72,164,560,1
 Style: KaraokeMain,Anton,94,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H88000000&,0,0,0,0,100,100,1.4,0,1,2.2,1.5,2,72,164,560,1
 Style: CtaBarShape,Montserrat Black,28,&H001B160C&,&H001B160C&,&H0081D310&,&H00000000&,0,0,0,0,100,100,0,0,1,2.5,0,5,64,156,0,1
@@ -4214,6 +4826,7 @@ export function listDiskShortsForPublisher(): DiskPublisherShort[] {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (entry.name === path.basename(OFFER_MEDIA_CACHE_DIR)) continue;
+    if (entry.name === path.basename(TTS_CONTENT_CACHE_DIR)) continue;
     if (!/^[a-zA-Z0-9_-]{6,64}$/.test(entry.name)) continue;
 
     const jobId = entry.name;
