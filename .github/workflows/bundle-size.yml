@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: bundle-size-${{ github.workflow }}-${{ github.ref }}
+  group: bundle-size-${{ github.workflow }}-${{ github.ref }}-${{ github.run_attempt }}
   cancel-in-progress: true
 
 jobs:
