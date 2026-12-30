@@ -558,13 +558,13 @@ export function ScriptWorkbench({
   };
 
   return (
-    <section id="generator-panel" className="space-y-5 min-w-0">
+    <section id="generator-panel" className="space-y-5 min-w-0 max-w-full">
       {/* Active News Context + Strategy Controls */}
-      <div className="studio-card bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-5 transition-colors">
+      <div className="studio-card min-w-0 max-w-full overflow-hidden bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl p-4 sm:p-6 space-y-5 transition-colors">
         {activeNews ? (
-          <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800/80 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                 <span className="font-medium text-slate-700 dark:text-slate-300">
                   {activeNews.source === 'manual'
                     ? 'Własny artykuł'
@@ -573,7 +573,7 @@ export function ScriptWorkbench({
                 {typeof activeNews.viralScore === 'number' && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                       Viral {activeNews.viralScore}/100
                     </span>
                   </>
@@ -586,7 +586,7 @@ export function ScriptWorkbench({
                     return (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold min-w-0 [overflow-wrap:anywhere]">
                           Oferta: {lockedOffer.title}
                         </span>
                       </>
@@ -596,7 +596,7 @@ export function ScriptWorkbench({
                     return (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                        <span className="text-emerald-700 dark:text-emerald-400 font-medium min-w-0 [overflow-wrap:anywhere]">
                           Sugestia: {previewMatch.offer.title}
                         </span>
                       </>
@@ -610,7 +610,7 @@ export function ScriptWorkbench({
                   href={activeNews.link}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white font-medium whitespace-nowrap"
+                  className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white font-medium whitespace-nowrap shrink-0"
                 >
                   Artykuł źródłowy
                   <ExternalLink className="w-3 h-3" />
@@ -618,23 +618,23 @@ export function ScriptWorkbench({
               )}
             </div>
 
-            <h1 className="text-xl sm:text-2xl font-display font-bold text-slate-950 dark:text-white leading-tight tracking-tight text-balance">
+            <h1 className="text-xl sm:text-2xl font-display font-bold text-slate-950 dark:text-white leading-tight tracking-tight min-w-0 [overflow-wrap:anywhere]">
               {activeNews.title}
             </h1>
 
             {activeNews.viralReason && (
-              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 leading-relaxed">
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 leading-relaxed min-w-0 [overflow-wrap:anywhere]">
                 {activeNews.viralReason}
               </p>
             )}
 
             {enrichingActiveNews ? (
-              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 py-1.5">
+              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 py-1.5 min-w-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>Pobieram lead, treść i twarde liczby ze źródła artykułu...</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">Pobieram lead, treść i twarde liczby ze źródła artykułu...</span>
               </div>
             ) : activeNews.summary ? (
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed min-w-0 [overflow-wrap:anywhere] max-h-36 overflow-y-auto pr-1">
                 {activeNews.summary}
               </p>
             ) : (
@@ -655,36 +655,41 @@ export function ScriptWorkbench({
             )}
 
             {activeNews.articleFacts && activeNews.articleFacts.length > 0 && (
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2">
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2 min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                   Kluczowe liczby i fakty ze źródła
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/70 dark:divide-slate-800/80">
-                  {activeNews.articleFacts.slice(0, 3).map((fact, idx) => (
-                    <div
+                <ul className="space-y-2 max-h-56 overflow-y-auto pr-1 min-w-0">
+                  {activeNews.articleFacts.slice(0, 5).map((fact, idx) => (
+                    <li
                       key={idx}
-                      className="py-1.5 sm:py-0 sm:px-3 first:pl-0 last:pr-0 text-xs text-slate-700 dark:text-slate-300 leading-snug tabular-nums"
+                      className="flex items-start gap-2.5 rounded-lg bg-slate-50/90 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-800/80 px-3 py-2 text-xs text-slate-700 dark:text-slate-200 leading-relaxed tabular-nums min-w-0"
                     >
-                      {fact}
-                    </div>
+                      <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0 mt-px">
+                        {idx + 1}.
+                      </span>
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                        {fact}
+                      </span>
+                    </li>
                   ))}
-                </div>
+                </ul>
               </div>
             )}
           </div>
         ) : (
-          <div className="pb-4 border-b border-slate-100 dark:border-slate-800/80">
-            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-slate-100">
+          <div className="pb-4 border-b border-slate-100 dark:border-slate-800/80 min-w-0">
+            <h1 className="text-xl font-display font-bold text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
               Wybierz temat z listy Wybory AI
             </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 [overflow-wrap:anywhere]">
               Lub przełącz na zakładkę „Własny tekst”, aby wkleić dowolną wiadomość gospodarczą.
             </p>
           </div>
         )}
 
-        <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
-          <div>
+        <div className="bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800/80 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-3.5 min-w-0">
+          <div className="min-w-0">
             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Formuła hooka (0–2s)
             </label>
@@ -701,14 +706,14 @@ export function ScriptWorkbench({
             </select>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Format viralowy wideo
             </label>
             <select
               value={videoFormat}
               onChange={(e) => onVideoFormatChange(e.target.value as VideoFormat)}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               {VIDEO_FORMATS.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -718,14 +723,14 @@ export function ScriptWorkbench({
             </select>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Liczba scen 9:16 (Pixabay + Pexels)
             </label>
             <select
               value={sceneCountMode}
               onChange={(e) => onSceneCountModeChange(e.target.value as SceneCountMode)}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               {SCENE_COUNT_MODES.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -735,14 +740,14 @@ export function ScriptWorkbench({
             </select>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Integracja oferty z oferty-kredytowe.pl
             </label>
             <select
               value={offerMode}
               onChange={(e) => onOfferModeChange(e.target.value as OfferIntegrationMode)}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               <option value="bridge_and_comment">
                 Scena finałowa mostek + przypięty komentarz (Zalecane)
@@ -754,7 +759,7 @@ export function ScriptWorkbench({
             </select>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
               Wybór oferty docelowej
             </label>
@@ -762,7 +767,7 @@ export function ScriptWorkbench({
               value={lockedOfferId}
               onChange={(e) => onLockedOfferIdChange(e.target.value)}
               disabled={offerMode === 'none'}
-              className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-50 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
+              className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-50 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               <option value="">Automatyczne dopasowanie do newsa</option>
               {offers
@@ -793,15 +798,15 @@ export function ScriptWorkbench({
             })()}
           </div>
 
-          <div className="flex items-end">
-            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug py-2">
+          <div className="flex items-end min-w-0">
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug py-2 min-w-0 [overflow-wrap:anywhere]">
               Źródło faktów: kanały RSS i treść artykułu (Google Search wyłączony)
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 min-w-0">
+          <p className="text-xs text-slate-500 dark:text-slate-400 flex-1 min-w-0 [overflow-wrap:anywhere]">
             Zasady strategii: hook ≤14 słów i konkretna stawka · jedna oś historii · payoff przed CTA · bez reklamy w scenach 1–N-1
           </p>
           <button

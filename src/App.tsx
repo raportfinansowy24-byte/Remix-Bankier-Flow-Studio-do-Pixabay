@@ -2718,7 +2718,7 @@ function StudioApp({
 
       {/* Main 3-Column Studio Workspace */}
       <main className="studio-main flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 pt-5 sm:pt-7 pb-24 lg:pb-8">
-        <div className="studio-grid grid grid-cols-1 lg:grid-cols-[316px_minmax(0,1fr)_316px] gap-5 xl:gap-6 items-start">
+        <div className="studio-grid grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)_276px] xl:grid-cols-[308px_minmax(0,1fr)_308px] gap-4 xl:gap-6 items-start">
           <div className={mobileTab === 'news' ? 'block' : 'hidden lg:block'}>
             <NewsSidebar
               items={newsItems}
