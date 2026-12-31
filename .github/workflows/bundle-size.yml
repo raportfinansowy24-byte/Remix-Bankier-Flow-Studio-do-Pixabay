@@ -86,6 +86,24 @@ jobs:
       - name: Graceful render drain regression tests
         run: bun run test:render-drain
 
+      - name: RSS to offer linker regression tests
+        run: bun run test:rss-offer-linker
+
+      - name: Export hygiene, M2M link gate and channel compliance tests
+        run: bun run test:export-hygiene
+
+      - name: Source grounding and offer quality gate tests
+        run: bun run test:source-and-offer-gates
+
+      - name: TTS phonetics, cache reuse and ASS timeline tests
+        run: bun run test:tts-and-ass-timeline
+
+      - name: Karaoke glow border regression tests
+        run: bun run test:karaoke-glow-border
+
+      - name: Social contribution stock regression tests
+        run: bun run test:social-contribution-stock
+
       - name: Production build
         run: bun run build
 

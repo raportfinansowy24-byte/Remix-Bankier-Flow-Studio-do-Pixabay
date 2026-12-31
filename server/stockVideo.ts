@@ -1546,6 +1546,48 @@ export async function createStockBundleZip(jobId: string): Promise<{
       );
     }
 
+    const offerLinkPath = path.join(jobDir, 'offer-link.json');
+    const pubMetaPath = path.join(jobDir, 'publisher-meta.json');
+    if (fs.existsSync(offerLinkPath)) {
+      try {
+        zip.file('offer-link.json', fs.readFileSync(offerLinkPath, 'utf-8'));
+      } catch {
+        // optional metadata file
+      }
+    }
+    if (fs.existsSync(pubMetaPath)) {
+      try {
+        const pubMeta = JSON.parse(fs.readFileSync(pubMetaPath, 'utf-8')) as {
+          offerUrl?: string | null;
+          offerUrlGateAction?: string;
+          channelCompliance?: {
+            autoPublishAllowed?: boolean;
+            requiresManualReview?: boolean;
+            blockingReasons?: string[];
+            channels?: { tiktok?: { autoPublishAllowed?: boolean; reason?: string | null } };
+          };
+          metrics?: {
+            renderDurationMs?: number;
+            ttsCharactersCount?: number;
+            ttsProvider?: string;
+            ttsCacheHit?: boolean;
+          };
+        };
+        zip.file('export-meta.json', JSON.stringify(pubMeta, null, 2));
+        lines.push(
+          '',
+          '=== ZGODNOŚĆ KANAŁÓW I METRYKI ===',
+          `Bramka linku M2M: ${pubMeta.offerUrl ?? 'brak'} (${pubMeta.offerUrlGateAction ?? 'n/a'})`,
+          `Auto-publikacja globalna: ${pubMeta.channelCompliance?.autoPublishAllowed ? 'tak' : 'nie (wymaga przeglądu)'}`,
+          `TikTok auto-publikacja: ${pubMeta.channelCompliance?.channels?.tiktok?.autoPublishAllowed ? 'tak' : `nie (${pubMeta.channelCompliance?.channels?.tiktok?.reason ?? 'wymaga ręcznej akceptacji'})`}`,
+          `Czas renderu: ${typeof pubMeta.metrics?.renderDurationMs === 'number' ? `${pubMeta.metrics.renderDurationMs} ms` : 'n/a'}`,
+          `Znaki TTS: ${typeof pubMeta.metrics?.ttsCharactersCount === 'number' ? pubMeta.metrics.ttsCharactersCount : 'n/a'} (cacheHit=${Boolean(pubMeta.metrics?.ttsCacheHit)})`,
+        );
+      } catch {
+        // optional metadata file
+      }
+    }
+
     zip.file('scenariusz-i-seo.txt', lines.join('\n'));
   }
 

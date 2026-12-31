@@ -1741,13 +1741,34 @@ export async function generatePolishTtsForScript(params: {
       expectedClips: nonEmptyClips,
     }));
   if (lockedCached) {
+    const lockedCharsCount = nonEmptyClips.reduce((sum, c) => sum + c.text.length, 0);
+    const enrichedLocked: GeneratedTtsResult = {
+      ...lockedCached,
+      locked: true,
+      ttsCacheHit: true,
+      ttsCharactersCount: lockedCached.ttsCharactersCount ?? lockedCharsCount,
+    };
     if (!readValidCachedTtsResult(jobDir)) {
-      writeCachedTtsResult(jobDir, signature, voice, lockedCached);
+      writeCachedTtsResult(jobDir, signature, voice, enrichedLocked);
     }
-    console.info(
-      `[TTS Lock 1/1] Zwracam zapisane audio z dysku bez wywołania płatnego TTS (jobId=${jobId}, clips=${lockedCached.clips.length}, duration=${lockedCached.totalDurationSec}s).`,
+    savePublisherMeta(
+      jobId,
+      {
+        metrics: {
+          ...(readPublisherMeta(jobId)?.metrics ?? {}),
+          ttsCharactersCount: enrichedLocked.ttsCharactersCount,
+          ttsProvider: enrichedLocked.ttsProvider,
+          ttsCacheHit: true,
+          ttsDurationSec: enrichedLocked.totalDurationSec,
+          recordedAt: new Date().toISOString(),
+        },
+      },
+      false,
     );
-    return { ...lockedCached, locked: true };
+    console.info(
+      `[TTS Lock 1/1] Zwracam zapisane audio z dysku bez wywołania płatnego TTS (jobId=${jobId}, clips=${enrichedLocked.clips.length}, duration=${enrichedLocked.totalDurationSec}s).`,
+    );
+    return enrichedLocked;
   }
 
   const existingPromise = ttsGenerationInFlight.get(jobId);
@@ -2011,11 +2032,30 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     nonEmptyClips,
   });
   if (contentCached) {
-    writeCachedTtsResult(jobDir, signature, voice, contentCached);
-    console.info(
-      `[TTS Cache] Ponownie użyto zapisanego audio z dysku (cacheKey=${contentCacheKey.slice(0, 10)}, duration=${contentCached.totalDurationSec}s).`,
+    const enrichedCached: GeneratedTtsResult = {
+      ...contentCached,
+      ttsCacheHit: true,
+      ttsCharactersCount: contentCached.ttsCharactersCount ?? ttsCombinedScriptText.length,
+    };
+    writeCachedTtsResult(jobDir, signature, voice, enrichedCached);
+    savePublisherMeta(
+      jobId,
+      {
+        metrics: {
+          ...(readPublisherMeta(jobId)?.metrics ?? {}),
+          ttsCharactersCount: enrichedCached.ttsCharactersCount,
+          ttsProvider: enrichedCached.ttsProvider,
+          ttsCacheHit: true,
+          ttsDurationSec: enrichedCached.totalDurationSec,
+          recordedAt: new Date().toISOString(),
+        },
+      },
+      false,
     );
-    return contentCached;
+    console.info(
+      `[TTS Cache] Ponownie użyto zapisanego audio z dysku (cacheKey=${contentCacheKey.slice(0, 10)}, duration=${enrichedCached.totalDurationSec}s).`,
+    );
+    return enrichedCached;
   }
 
   if (elevenLabsApiKey) {
@@ -2344,8 +2384,24 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     ...(ttsProvider ? { ttsProvider } : {}),
     ...(ttsFallbackNotice ? { ttsFallbackNotice } : {}),
     ...(latestFailoverNotice ? { failoverNotice: latestFailoverNotice } : {}),
+    ttsCharactersCount: ttsCombinedScriptText.length,
+    ttsCacheHit: false,
   };
   writeCachedTtsResult(jobDir, signature, voice, finalResult);
+  savePublisherMeta(
+    jobId,
+    {
+      metrics: {
+        ...(readPublisherMeta(jobId)?.metrics ?? {}),
+        ttsCharactersCount: ttsCombinedScriptText.length,
+        ttsProvider: ttsProvider ?? undefined,
+        ttsCacheHit: false,
+        ttsDurationSec: totalDur,
+        recordedAt: new Date().toISOString(),
+      },
+    },
+    false,
+  );
   writeContentCachedTtsResult({ cacheKey: contentCacheKey, jobDir, result: finalResult });
   return finalResult;
 }
@@ -4772,6 +4828,18 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
         offerLink: pubMeta.offerLink as AssembledVideoResult['offerLink'],
       };
     }
+    if (pubMeta?.channelCompliance && !assembledVideo.channelCompliance) {
+      assembledVideo = {
+        ...assembledVideo,
+        channelCompliance: pubMeta.channelCompliance as AssembledVideoResult['channelCompliance'],
+      };
+    }
+    if (pubMeta?.metrics && !assembledVideo.metrics) {
+      assembledVideo = {
+        ...assembledVideo,
+        metrics: pubMeta.metrics as AssembledVideoResult['metrics'],
+      };
+    }
   }
 
   let ttsResult: GeneratedTtsResult | null = readValidCachedTtsResult(jobDir);
@@ -4815,7 +4883,10 @@ export interface PublisherContextMeta {
   fullVoiceoverPl?: string;
   socialMeta?: unknown;
   pinnedComment?: string;
-  offerUrl?: string;
+  offerUrl?: string | null;
+  offerUrlRaw?: string | null;
+  offerUrlGateAction?: string;
+  offerUrlGateReason?: string | null;
   ctaMode?: string;
   source_url?: string | null;
   offer_id?: string | null;
@@ -4824,6 +4895,17 @@ export interface PublisherContextMeta {
   topic_tag?: string;
   affiliate_disclosure?: string | null;
   offerLink?: unknown;
+  channelCompliance?: unknown;
+  metrics?: {
+    renderDurationMs?: number;
+    ttsCharactersCount?: number;
+    ttsProvider?: string;
+    ttsCacheHit?: boolean;
+    ttsDurationSec?: number;
+    videoDurationSec?: number;
+    fileSizeBytes?: number;
+    recordedAt: string;
+  };
   driveFileId?: string;
   driveWebViewLink?: string;
   driveFolderUrl?: string;

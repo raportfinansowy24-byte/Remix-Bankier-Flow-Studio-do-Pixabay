@@ -227,6 +227,44 @@ export interface RssOfferLinkRecord {
   linked_at: string;
 }
 
+export interface M2mLinkGateResult {
+  offerUrl: string | null;
+  rawOfferUrl: string | null;
+  host: string | null;
+  gateAction:
+    | 'allowed_rf24'
+    | 'allowed_partner_approved'
+    | 'fallback_to_rf24_portal'
+    | 'stripped_neutral';
+  gateReason: string | null;
+}
+
+export interface ChannelComplianceMeta {
+  autoPublishAllowed: boolean;
+  requiresManualReview: boolean;
+  hasExternalDomainCta: boolean;
+  hasAffiliateOffer: boolean;
+  affiliateDisclosureRequired: boolean;
+  affiliateDisclosurePresent: boolean;
+  blockingReasons: string[];
+  channels: {
+    tiktok: { autoPublishAllowed: boolean; reason: string | null };
+    youtubeShorts: { autoPublishAllowed: boolean; reason: string | null };
+    instagramReels: { autoPublishAllowed: boolean; reason: string | null };
+  };
+}
+
+export interface JobProductionMetrics {
+  renderDurationMs?: number;
+  ttsCharactersCount?: number;
+  ttsProvider?: string;
+  ttsCacheHit?: boolean;
+  ttsDurationSec?: number;
+  videoDurationSec?: number;
+  fileSizeBytes?: number;
+  recordedAt: string;
+}
+
 export interface EndCardTimingSpec {
   bandLabel: '17-19s' | '20-24s' | '25-28s';
   preFinalBarDurationSec: number;
@@ -993,6 +1031,8 @@ export interface GeneratedTtsResult {
   locked?: boolean;
   rescuedDurationNote?: string;
   failoverNotice?: FailoverNotice;
+  ttsCharactersCount?: number;
+  ttsCacheHit?: boolean;
 }
 
 export interface ScriptTtsState {
@@ -1041,6 +1081,8 @@ export interface AssembledVideoResult {
   driveMetadataFileId?: string;
   driveSyncedAt?: string;
   offerLink?: RssOfferLinkRecord;
+  channelCompliance?: ChannelComplianceMeta;
+  metrics?: JobProductionMetrics;
 }
 
 export const BANKIER_CATEGORIES: ReadonlyArray<{

@@ -79,6 +79,11 @@ import {
   readOfferLinkForJob,
   saveOfferLinkForJob,
 } from './server/rssOfferLinker.ts';
+import {
+  buildChannelComplianceMeta,
+  resolveM2mOfferLink,
+  sanitizePinnedCommentUrls,
+} from './server/exportHygiene.ts';
 import { extractCanonicalNumericTokens } from './src/utils/numericClaims.ts';
 import {
   autoMatchAndDownloadStockForScript,
@@ -1456,8 +1461,27 @@ async function bootstrap() {
       if (incomingOfferLink) {
         saveOfferLinkForJob(body.jobId, incomingOfferLink, true);
       }
+      const persistedOfferLink = incomingOfferLink ?? readOfferLinkForJob(body.jobId);
+      const validPersistedOfferLink =
+        persistedOfferLink && isValidOfferLinkRecord(persistedOfferLink)
+          ? persistedOfferLink
+          : null;
+      const m2mLinkGate = resolveM2mOfferLink({
+        rawOfferUrl: pubCtx?.offerUrl,
+        ctaMode: pubCtx?.ctaMode,
+        offerLink: validPersistedOfferLink,
+      });
+      const sanitizedPinnedComment = sanitizePinnedCommentUrls({
+        pinnedComment: pubCtx?.pinnedComment,
+        allowPartnerHost: m2mLinkGate.gateAction === 'allowed_partner_approved',
+      });
+      const channelCompliance = buildChannelComplianceMeta({
+        offerUrl: m2mLinkGate.offerUrl,
+        ctaMode: pubCtx?.ctaMode,
+        offerLink: validPersistedOfferLink,
+        affiliateDisclosure: validPersistedOfferLink?.commercial_block?.affiliate_disclosure ?? null,
+      });
       if (pubCtx) {
-        const persistedOfferLink = incomingOfferLink ?? readOfferLinkForJob(body.jobId);
         savePublisherMeta(
           body.jobId,
           {
@@ -1467,18 +1491,23 @@ async function bootstrap() {
             ...(pubCtx.articleUrl ? { articleUrl: String(pubCtx.articleUrl).slice(0, 500) } : {}),
             ...(pubCtx.fullVoiceoverPl ? { fullVoiceoverPl: String(pubCtx.fullVoiceoverPl).slice(0, 4000) } : {}),
             ...(pubCtx.socialMeta ? { socialMeta: pubCtx.socialMeta } : {}),
-            ...(pubCtx.pinnedComment ? { pinnedComment: String(pubCtx.pinnedComment).slice(0, 1000) } : {}),
-            ...(pubCtx.offerUrl ? { offerUrl: String(pubCtx.offerUrl).slice(0, 500) } : {}),
+            ...(sanitizedPinnedComment ? { pinnedComment: sanitizedPinnedComment } : {}),
+            offerUrl: m2mLinkGate.offerUrl,
+            offerUrlRaw: m2mLinkGate.rawOfferUrl,
+            offerUrlGateAction: m2mLinkGate.gateAction,
+            offerUrlGateReason: m2mLinkGate.gateReason,
             ...(pubCtx.ctaMode ? { ctaMode: String(pubCtx.ctaMode).slice(0, 64) } : {}),
-            ...(persistedOfferLink && isValidOfferLinkRecord(persistedOfferLink)
+            channelCompliance,
+            ...(validPersistedOfferLink
               ? {
-                  source_url: persistedOfferLink.source_url,
-                  offer_id: persistedOfferLink.offer_id,
-                  match_score: persistedOfferLink.match_score,
-                  validation_status: persistedOfferLink.validation_status,
-                  topic_tag: persistedOfferLink.topic_tag,
-                  affiliate_disclosure: persistedOfferLink.commercial_block?.affiliate_disclosure ?? null,
-                  offerLink: persistedOfferLink,
+                  source_url: validPersistedOfferLink.source_url,
+                  offer_id: validPersistedOfferLink.offer_id,
+                  match_score: validPersistedOfferLink.match_score,
+                  validation_status: validPersistedOfferLink.validation_status,
+                  topic_tag: validPersistedOfferLink.topic_tag,
+                  affiliate_disclosure:
+                    validPersistedOfferLink.commercial_block?.affiliate_disclosure ?? null,
+                  offerLink: validPersistedOfferLink,
                 }
               : {
                   source_url: pubCtx.articleUrl || null,
@@ -1499,8 +1528,18 @@ async function bootstrap() {
         ...(body.schemaVersion ? { schemaVersion: body.schemaVersion } : {}),
         ...(body.structuredOffer !== undefined ? { structuredOffer: body.structuredOffer } : {}),
         ...(body.offerRelevance ? { offerRelevance: body.offerRelevance } : {}),
-        ...(incomingOfferLink ? { offerLink: incomingOfferLink } : {}),
-        ...(pubCtx ? { publisherContext: pubCtx } : {}),
+        ...(validPersistedOfferLink ? { offerLink: validPersistedOfferLink } : {}),
+        offerUrlGate: m2mLinkGate,
+        channelCompliance,
+        ...(pubCtx
+          ? {
+              publisherContext: {
+                ...pubCtx,
+                offerUrl: m2mLinkGate.offerUrl,
+                ...(sanitizedPinnedComment ? { pinnedComment: sanitizedPinnedComment } : {}),
+              },
+            }
+          : {}),
       };
 
       writeRenderJobStatus(body.jobId, {
@@ -1535,6 +1574,7 @@ async function bootstrap() {
             articleUrl: pubCtx?.articleUrl,
             ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
           }).catch((error) => console.warn('[Supabase] Nie zapisano statusu renderowania:', error));
+          const renderStartedAt = Date.now();
           const result = await renderFinalShortVideo({
             jobId: body.jobId!,
             clips,
@@ -1561,6 +1601,7 @@ async function bootstrap() {
             matchedOffer: body.matchedOffer,
             socialMeta: (body.socialMeta ?? (pubCtx?.socialMeta as GeneratedScript['socialMeta'] | undefined)),
           });
+          const renderDurationMs = Math.max(0, Date.now() - renderStartedAt);
           writeRenderJobStatus(body.jobId!, {
             status: 'completed',
             updatedAt: new Date().toISOString(),
@@ -1578,6 +1619,23 @@ async function bootstrap() {
               : typeof assembledRecord.durationSeconds === 'number'
               ? assembledRecord.durationSeconds
               : undefined;
+          const resolvedFileSizeBytes =
+            typeof assembledRecord.fileSizeBytes === 'number'
+              ? assembledRecord.fileSizeBytes
+              : undefined;
+          const existingMetrics = readPublisherMeta(body.jobId!)?.metrics ?? {};
+          const jobMetrics = {
+            ...existingMetrics,
+            renderDurationMs,
+            ...(resolvedDurationSeconds !== undefined ? { videoDurationSec: resolvedDurationSeconds } : {}),
+            ...(resolvedFileSizeBytes !== undefined ? { fileSizeBytes: resolvedFileSizeBytes } : {}),
+            recordedAt: new Date().toISOString(),
+          };
+          savePublisherMeta(body.jobId!, { metrics: jobMetrics }, false);
+          const completedShortMetadata: Record<string, unknown> = {
+            ...sharedShortMetadata,
+            metrics: jobMetrics,
+          };
           await persistShortJob({
             id: body.jobId!,
             status: 'completed',
@@ -1587,8 +1645,10 @@ async function bootstrap() {
             outputUrl: resolvedOutputUrl,
             outputFilename: typeof assembledRecord.filename === 'string' ? assembledRecord.filename : undefined,
             durationSeconds: resolvedDurationSeconds,
-            fileSizeBytes: typeof assembledRecord.fileSizeBytes === 'number' ? assembledRecord.fileSizeBytes : undefined,
-            ...(Object.keys(sharedShortMetadata).length > 0 ? { shortMetadata: sharedShortMetadata } : {}),
+            fileSizeBytes: resolvedFileSizeBytes,
+            ...(Object.keys(completedShortMetadata).length > 0
+              ? { shortMetadata: completedShortMetadata }
+              : {}),
           }).catch((error) => console.warn('[Supabase] Nie zapisano zakończenia renderowania:', error));
           return result;
         } catch (err) {
@@ -1861,7 +1921,11 @@ async function bootstrap() {
         socialMeta: unknown;
         pinnedComment: string | null;
         offerUrl: string | null;
+        offerUrlGateAction: string;
         ctaMode: string | null;
+        offerLink: RssOfferLinkRecord | null;
+        channelCompliance: ReturnType<typeof buildChannelComplianceMeta>;
+        metrics: PublisherContextMeta['metrics'] | null;
       };
     };
 
@@ -1888,6 +1952,22 @@ async function bootstrap() {
               publishedUrl?: unknown;
               notes?: unknown;
             })
+          : null;
+      const rowOfferLink = isValidOfferLinkRecord(sm.offerLink) ? sm.offerLink : null;
+      const rowCtaMode = typeof pubCtx.ctaMode === 'string' ? pubCtx.ctaMode : null;
+      const rowGate = resolveM2mOfferLink({
+        rawOfferUrl: pubCtx.offerUrl,
+        ctaMode: rowCtaMode,
+        offerLink: rowOfferLink,
+      });
+      const rowCompliance = buildChannelComplianceMeta({
+        offerUrl: rowGate.offerUrl,
+        ctaMode: rowCtaMode,
+        offerLink: rowOfferLink,
+      });
+      const rowMetrics =
+        sm.metrics && typeof sm.metrics === 'object'
+          ? (sm.metrics as PublisherContextMeta['metrics'])
           : null;
 
       byId.set(row.id, {
@@ -1937,10 +2017,16 @@ async function bootstrap() {
           fullVoiceoverPl:
             typeof pubCtx.fullVoiceoverPl === 'string' ? pubCtx.fullVoiceoverPl : null,
           socialMeta: pubCtx.socialMeta ?? null,
-          pinnedComment:
-            typeof pubCtx.pinnedComment === 'string' ? pubCtx.pinnedComment : null,
-          offerUrl: typeof pubCtx.offerUrl === 'string' ? pubCtx.offerUrl : null,
-          ctaMode: typeof pubCtx.ctaMode === 'string' ? pubCtx.ctaMode : null,
+          pinnedComment: sanitizePinnedCommentUrls({
+            pinnedComment: pubCtx.pinnedComment,
+            allowPartnerHost: rowGate.gateAction === 'allowed_partner_approved',
+          }),
+          offerUrl: rowGate.offerUrl,
+          offerUrlGateAction: rowGate.gateAction,
+          ctaMode: rowCtaMode,
+          offerLink: rowOfferLink,
+          channelCompliance: rowCompliance,
+          metrics: rowMetrics,
         },
       });
     }
@@ -1948,6 +2034,23 @@ async function bootstrap() {
     for (const disk of diskShorts) {
       const prev = byId.get(disk.jobId);
       const m = disk.meta;
+      const diskOfferLink =
+        (isValidOfferLinkRecord(m?.offerLink) ? m!.offerLink : null) ??
+        readOfferLinkForJob(disk.jobId) ??
+        prev?.metadata.offerLink ??
+        null;
+      const diskCtaMode = m?.ctaMode || prev?.metadata.ctaMode || null;
+      const diskGate = resolveM2mOfferLink({
+        rawOfferUrl: m?.offerUrl ?? prev?.metadata.offerUrl,
+        ctaMode: diskCtaMode,
+        offerLink: diskOfferLink,
+      });
+      const diskCompliance = buildChannelComplianceMeta({
+        offerUrl: diskGate.offerUrl,
+        ctaMode: diskCtaMode,
+        offerLink: diskOfferLink,
+        affiliateDisclosure: m?.affiliate_disclosure ?? null,
+      });
       byId.set(disk.jobId, {
         jobId: disk.jobId,
         title: m?.title || m?.scriptTitle || prev?.title || null,
@@ -1969,9 +2072,16 @@ async function bootstrap() {
           fullVoiceoverPl:
             m?.fullVoiceoverPl || prev?.metadata.fullVoiceoverPl || null,
           socialMeta: m?.socialMeta ?? prev?.metadata.socialMeta ?? null,
-          pinnedComment: m?.pinnedComment || prev?.metadata.pinnedComment || null,
-          offerUrl: m?.offerUrl || prev?.metadata.offerUrl || null,
-          ctaMode: m?.ctaMode || prev?.metadata.ctaMode || null,
+          pinnedComment: sanitizePinnedCommentUrls({
+            pinnedComment: m?.pinnedComment || prev?.metadata.pinnedComment,
+            allowPartnerHost: diskGate.gateAction === 'allowed_partner_approved',
+          }),
+          offerUrl: diskGate.offerUrl,
+          offerUrlGateAction: diskGate.gateAction,
+          ctaMode: diskCtaMode,
+          offerLink: diskOfferLink,
+          channelCompliance: diskCompliance,
+          metrics: m?.metrics ?? prev?.metadata.metrics ?? null,
         },
       });
     }

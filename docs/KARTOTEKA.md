@@ -71,6 +71,7 @@
 ## 05 · Bezpieczeństwo, auth i integracje
 
 - [`server/operatorAuth.ts`](../server/operatorAuth.ts) — logowanie operatora (cookie sesyjne) oraz autoryzacja eksportów maszynowych (`GENERATOR_ASSEMBLY_EXPORT_KEY`, `PUBLISHER_API_KEY`).
+- [`server/exportHygiene.ts`](../server/exportHygiene.ts) — bramka linków M2M (`raport-finansowy24.pl` jako domyślna, `toomasz-money.oferty-kredytowe.pl` tylko dla `approved_auto` z afiliacją), sanitizacja URL w `pinnedComment` i flagi zgodności kanałów (`channelCompliance`, blokada auto-publikacji TikTok przy domenie/CTA).
 - [`server/liveSecurity.ts`](../server/liveSecurity.ts) — zabezpieczenia / kill-switch dla asystenta głosowego `/live` (`ENABLE_LIVE_WS`).
 - [`server/supabase.ts`](../server/supabase.ts) — zapis `short_jobs`, wyników pipeline i diagnostyki Gemini do Supabase (gdy skonfigurowane env).
 - [`server/manus.ts`](../server/manus.ts) — opcjonalna integracja zadań Manus.
@@ -139,11 +140,12 @@
 | `npm run test:etap3-security` | [`scripts/test-etap3-security-and-cache.ts`](../scripts/test-etap3-security-and-cache.ts) | Tak |
 | `npm run test:operator-auth` | [`scripts/test-operator-auth.ts`](../scripts/test-operator-auth.ts) | Tak |
 | `npm run test:render-drain` | [`scripts/test-render-drain.ts`](../scripts/test-render-drain.ts) | Tak |
-| `npm run test:rss-offer-linker` | [`scripts/test-rss-offer-linker.ts`](../scripts/test-rss-offer-linker.ts) | **Do dopięcia** |
-| `npm run test:source-and-offer-gates` | [`scripts/test-source-and-offer-gates.ts`](../scripts/test-source-and-offer-gates.ts) | **Do dopięcia** |
-| `npm run test:tts-and-ass-timeline` | [`scripts/test-tts-and-ass-timeline.ts`](../scripts/test-tts-and-ass-timeline.ts) | **Do dopięcia** |
-| `npm run test:karaoke-glow-border` | [`scripts/test-karaoke-glow-border.ts`](../scripts/test-karaoke-glow-border.ts) | **Do dopięcia** |
-| `npm run test:social-contribution-stock` | [`scripts/test-social-contribution-stock.ts`](../scripts/test-social-contribution-stock.ts) | **Do dopięcia** |
+| `npm run test:rss-offer-linker` | [`scripts/test-rss-offer-linker.ts`](../scripts/test-rss-offer-linker.ts) | Tak |
+| `npm run test:export-hygiene` | [`scripts/test-export-hygiene.ts`](../scripts/test-export-hygiene.ts) | Tak |
+| `npm run test:source-and-offer-gates` | [`scripts/test-source-and-offer-gates.ts`](../scripts/test-source-and-offer-gates.ts) | Tak |
+| `npm run test:tts-and-ass-timeline` | [`scripts/test-tts-and-ass-timeline.ts`](../scripts/test-tts-and-ass-timeline.ts) | Tak |
+| `npm run test:karaoke-glow-border` | [`scripts/test-karaoke-glow-border.ts`](../scripts/test-karaoke-glow-border.ts) | Tak |
+| `npm run test:social-contribution-stock` | [`scripts/test-social-contribution-stock.ts`](../scripts/test-social-contribution-stock.ts) | Tak |
 | `npm run test:assembly-cleanup` | [`scripts/test-assembly-cleanup.ts`](../scripts/test-assembly-cleanup.ts) | Lokalnie |
 | `npm run test:gemini-rotation-audit` | [`scripts/test-gemini-rotation-audit.ts`](../scripts/test-gemini-rotation-audit.ts) | Lokalnie |
 | `npm run test:gemini-diagnostics` | [`scripts/test-gemini-diagnostics.ts`](../scripts/test-gemini-diagnostics.ts) | Lokalnie |

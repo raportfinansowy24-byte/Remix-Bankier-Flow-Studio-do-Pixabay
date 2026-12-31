@@ -60,5 +60,5 @@ Pełna lista nazw zmiennych znajduje się w [`.env.example`](.env.example) (wył
 
 ## Status dokumentacji i CI
 
-- Do dopięcia w [`.github/workflows/bundle-size.yml`](.github/workflows/bundle-size.yml): `test:rss-offer-linker`, `test:source-and-offer-gates`, `test:tts-and-ass-timeline`, `test:karaoke-glow-border`, `test:social-contribution-stock`.
-- Do ewentualnej rozbudowy: trwała flaga blokady auto-publikacji (np. pod wymogi TikToka) oraz zapis kosztów TTS/LLM i czasu renderu per `jobId`.
+- W [`.github/workflows/bundle-size.yml`](.github/workflows/bundle-size.yml) wpięto już `test:rss-offer-linker`, `test:export-hygiene`, `test:source-and-offer-gates`, `test:tts-and-ass-timeline`, `test:karaoke-glow-border` i `test:social-contribution-stock`.
+- Eksport M2M (`server/exportHygiene.ts`, `/api/publisher/shorts`, ZIP) wymusza bramkę domenową `raport-finansowy24.pl`, flagi zgodności kanałów (`channelCompliance`, w tym ręczny przegląd na TikToku dla kreacji z domeną/afiliacją) oraz zapis metryk `renderDurationMs` i `ttsCharactersCount` per `jobId`.
