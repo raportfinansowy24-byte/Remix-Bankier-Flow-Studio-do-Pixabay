@@ -2779,6 +2779,21 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
           else dataOrigin = 'editorial';
         }
 
+        // Commercial scene roles are never allowed to retain an editorial/news
+        // origin supplied by the model. Without this normalization a malformed
+        // plan can reach Claim Validation as `market_example + news`, which is
+        // both semantically contradictory and unsafe for offer numbers.
+        if (sceneRole === 'market_example' || sceneRole === 'conditions') {
+          if (activeStructuredOffer) {
+            dataOrigin = 'offer';
+            offerId = offerId || activeStructuredOffer.offer_id;
+          } else {
+            sceneRole = 'viewer_impact';
+            dataOrigin = 'editorial';
+            offerId = undefined;
+          }
+        }
+
         if (isFirst) {
           dataOrigin = dataOrigin === 'news' ? 'news' : 'editorial';
           offerId = undefined;
@@ -3209,7 +3224,7 @@ WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 
 ZASADY NAPRAWY:
-- Scena 1 ("hook"): maksymalnie ${hookMaxWords} słów (twardy walidator dopuszcza ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką albo konkretnej, opartej na faktach konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem. NIGDY nazwy banku/oferty w Scenie 1.
+- Scena 1 ("hook"): maksymalnie ${hookMaxWords} słów (twardy walidator dopuszcza ${RETENTION_QA_MAX_HOOK_WORDS}); użyj wyłącznie liczby, której dokładny (wartość + jednostka) odpowiednik istnieje w dozwolonym newsFacts[]. Jeśli liczba z obecnego hooka nie ma takiego odpowiednika, USUŃ ją i zastąp potwierdzonym faktem albo konkretną konsekwencją bez liczby. Nie wolno zachować „7 tys.” ani „7 tys. zł” tylko dlatego, że brzmią wiarygodnie. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem. NIGDY nazwy banku/oferty w Scenie 1.
 - Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
 - ${handyOfferLeakageBlock}
 - Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
@@ -3275,7 +3290,7 @@ ${JSON.stringify(
           model: 'gemini-3.5-flash-lite',
           contents: repairPrompt,
           config: {
-            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl. Liczby z katalogu ofert podręcznych są zakazane w scenach newsowych, nawet jeśli tematycznie pasują; w news/hook wolno zachować wyłącznie liczby z newsFacts[]. W ostatniej scenie usuń wszystkie liczby techniczne lub nieprzypisane do źródła, w szczególności czas filmu typu „20 sekund”, numer sceny i liczbę ujęć; pozostaw tylko liczby potwierdzone źródłem lub obliczeniem z jawną jednostką.`,
+            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl. Liczby z katalogu ofert podręcznych są zakazane w scenach newsowych, nawet jeśli tematycznie pasują; w news/hook wolno zachować wyłącznie liczby z newsFacts[]. Każda liczba w hooku musi mieć dokładny odpowiednik wartości i jednostki w newsFacts[]; nie zachowuj niezweryfikowanych wartości typu „7 tys.” lub „7 tys. zł”. W ostatniej scenie usuń wszystkie liczby techniczne lub nieprzypisane do źródła, w szczególności czas filmu typu „20 sekund”, numer sceny i liczbę ujęć; pozostaw tylko liczby potwierdzone źródłem lub obliczeniem z jawną jednostką.`,
             responseMimeType: 'application/json',
             responseSchema: repairSchema,
           },
