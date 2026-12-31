@@ -705,6 +705,29 @@ const HOOK_GENERIC_NOISE_CUES = [
   'coffee cup',
 ];
 
+const HOOK_OBJECT_FIRST_CUES = [
+  'hands',
+  'hand',
+  'loan document',
+  'loan documents',
+  'paperwork',
+  'bill',
+  'bills',
+  'receipt',
+  'calculator',
+  'credit card',
+  'bank statement',
+];
+
+const HOOK_FACE_CUES = [
+  'portrait',
+  'headshot',
+  'close up face',
+  'businessman meeting',
+  'businesswoman meeting',
+  'people meeting',
+];
+
 function normalizeSearchText(value: string): string {
   return value
     .toLowerCase()
@@ -748,6 +771,11 @@ function scoreHookVisualRelevance(
   const visualCueCount = countMatchingCues(actualMetaText, HOOK_VISUAL_CUES);
   const actionCueCount = countMatchingCues(actualMetaText, HOOK_ACTION_CUES);
   const genericNoiseCount = countMatchingCues(actualMetaText, HOOK_GENERIC_NOISE_CUES);
+  const consumerDebtHook = isConsumerDebtContext(
+    `${scene.voiceoverPl} ${scene.onScreenText} ${scene.visualCriteriaPl} ${scene.stockSearchQueries?.specific || ''}`,
+  );
+  const objectFirstCount = countMatchingCues(actualMetaText, HOOK_OBJECT_FIRST_CUES);
+  const faceCueCount = countMatchingCues(actualMetaText, HOOK_FACE_CUES);
 
   let score = 0;
 
@@ -776,6 +804,13 @@ function scoreHookVisualRelevance(
   if (genericNoiseCount > 0 && visualCueCount === 0) {
     score -= 18;
   }
+
+  // For consumer-credit hooks, lead with the financial evidence itself rather
+  // than an anonymous portrait: hands, bills, paperwork and calculator read
+  // faster and leave cleaner space for the verified headline.
+  if (consumerDebtHook && objectFirstCount >= 1) score += 14;
+  if (consumerDebtHook && objectFirstCount >= 2) score += 6;
+  if (consumerDebtHook && objectFirstCount === 0 && faceCueCount > 0) score -= 12;
 
   // Krótkie ujęcia lepiej nadają się do otwarcia; unikamy powolnych klipów.
   if (candidate.durationSec >= 2.5 && candidate.durationSec <= 12) {

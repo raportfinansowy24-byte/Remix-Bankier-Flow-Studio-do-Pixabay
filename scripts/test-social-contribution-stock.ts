@@ -199,4 +199,29 @@ assert.ok(
   'Podciągi typu taxi/billboard/skyline nie mogą udawać słów tax/bill w hooku',
 );
 
+const debtHookScene = {
+  ...hookScene,
+  visualCriteriaPl: 'Dokumenty kredytowe, rachunki i kalkulator rat',
+  stockSearchQueries: {
+    specific: 'person reviewing loan documents with calculator',
+    metaphor: 'borrower comparing loan payments and bills at desk',
+    broad: 'credit card bills calculator finance',
+  },
+  onScreenText: '30 tys. zł długów',
+  voiceoverPl: 'Trzydzieści tysięcy złotych długów niszczy budżet.',
+};
+
+const portraitCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pexels-portrait',
+  tags: 'portrait businessman office serious man',
+  queryUsed: 'worried businessman office portrait',
+};
+
+assert.ok(
+  scoreCandidateDeterministic(loanDocumentsCandidate, debtHookScene) >
+    scoreCandidateDeterministic(portraitCandidate, debtHookScene),
+  'Hook object-first z dokumentami musi wygrać z samym portretem',
+);
+
 console.log('Social contribution stock regression test passed: detektor ZUS/payroll + blokada zwierząt + hook scoring.');
