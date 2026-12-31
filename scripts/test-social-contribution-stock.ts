@@ -126,4 +126,28 @@ assert.ok(
   'Hook payroll z kalkulatorem musi wygrać z generycznym biurkiem',
 );
 
-console.log('Social contribution stock regression test passed: detektor ZUS/payroll + blokada zwierząt.');
+const falseSubstringHookCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pexels-taxi-skyline',
+  tags: 'yellow taxi traffic city skyline billboard',
+  queryUsed: 'employee payslip and calculator close up on desk',
+  queryTierScore: 3,
+  durationSec: 6,
+};
+
+const actionHookCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pexels-action-calculator',
+  tags: 'hands checking calculator payslip',
+  queryUsed: 'payroll costs calculator desk',
+  queryTierScore: 2,
+  durationSec: 6,
+};
+
+assert.ok(
+  scoreCandidateDeterministic(actionHookCandidate, hookScene) >
+    scoreCandidateDeterministic(falseSubstringHookCandidate, hookScene),
+  'Podciągi typu taxi/billboard/skyline nie mogą udawać słów tax/bill w hooku',
+);
+
+console.log('Social contribution stock regression test passed: detektor ZUS/payroll + blokada zwierząt + hook scoring.');

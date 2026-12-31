@@ -505,7 +505,7 @@ const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
   hook: [
     'counting Polish zloty banknotes hands',
     'PLN banknotes calculator financial desk',
-    'worried businessman laptop office',
+    'signing financial document close up',
     'Polish coins stack saving money',
   ],
   fact: [
@@ -664,6 +664,21 @@ const HOOK_ACTION_CUES = [
   'showing',
 ];
 
+const HOOK_GENERIC_NOISE_CUES = [
+  'city',
+  'skyline',
+  'cityscape',
+  'skyscraper',
+  'glass building',
+  'modern office',
+  'traffic',
+  'abstract',
+  'blurred',
+  'background',
+  'lobby',
+  'coffee cup',
+];
+
 function normalizeSearchText(value: string): string {
   return value
     .toLowerCase()
@@ -675,11 +690,13 @@ function normalizeSearchText(value: string): string {
 }
 
 function countMatchingCues(text: string, cues: string[]): number {
-  const normalized = normalizeSearchText(text);
-  return cues.reduce(
-    (count, cue) => count + (normalized.includes(normalizeSearchText(cue)) ? 1 : 0),
-    0,
-  );
+  const padded = ` ${normalizeSearchText(text)} `;
+  if (padded.length <= 2) return 0;
+  return cues.reduce((count, cue) => {
+    const cleanCue = normalizeSearchText(cue);
+    if (!cleanCue) return count;
+    return count + (padded.includes(` ${cleanCue} `) ? 1 : 0);
+  }, 0);
 }
 
 function scoreHookVisualRelevance(
@@ -690,23 +707,49 @@ function scoreHookVisualRelevance(
 
   const specificQuery = normalizeSearchText(scene.stockSearchQueries?.specific || '');
   const candidateQuery = normalizeSearchText(candidate.queryUsed);
-  const candidateText = normalizeSearchText(
-    [candidate.tags, candidate.queryUsed].join(' '),
+  const pageSlug = normalizeSearchText(
+    (() => {
+      try {
+        return new URL(candidate.pageUrl).pathname.replace(/[-/_]+/g, ' ');
+      } catch {
+        return '';
+      }
+    })(),
   );
-  const visualCueCount = countMatchingCues(candidateText, HOOK_VISUAL_CUES);
-  const actionCueCount = countMatchingCues(candidateText, HOOK_ACTION_CUES);
+  // Score cues on actual video metadata (tags + URL slug), never echoing queryUsed
+  // so off-topic search hits don't get boosted just for being returned by a good query.
+  const actualMetaText = normalizeSearchText([candidate.tags, pageSlug].join(' '));
+  const visualCueCount = countMatchingCues(actualMetaText, HOOK_VISUAL_CUES);
+  const actionCueCount = countMatchingCues(actualMetaText, HOOK_ACTION_CUES);
+  const genericNoiseCount = countMatchingCues(actualMetaText, HOOK_GENERIC_NOISE_CUES);
 
   let score = 0;
 
-  // Kandidat z literalnego zapytania sceny ma pierwszeństwo nad metaforą.
-  if (candidateQuery === specificQuery) score += 18;
+  // Kandydat z literalnego zapytania sceny ma pierwszeństwo, jeśli jego tagi nie są generycznym szumem.
+  if (
+    specificQuery &&
+    candidateQuery === specificQuery &&
+    (visualCueCount > 0 || (genericNoiseCount === 0 && !candidate.tags.trim()))
+  ) {
+    score += 18;
+  }
 
-  // Hook musi mieć konkretny obiekt finansowy, nie tylko ogólne "office".
+  // Hook musi mieć konkretny obiekt finansowy, nie tylko ogólne "office" lub "city".
   if (visualCueCount >= 1) score += 12;
   if (visualCueCount >= 2) score += 10;
 
   // Czynność daje widzowi informację już w pierwszej sekundzie.
   if (actionCueCount >= 1) score += 8;
+
+  // Kara dla generycznych ujęć biura/miasta bez konkretnego obiektu i czynności.
+  if (visualCueCount === 0 && actionCueCount === 0) {
+    score -= 22;
+  } else if (visualCueCount === 0) {
+    score -= 8;
+  }
+  if (genericNoiseCount > 0 && visualCueCount === 0) {
+    score -= 18;
+  }
 
   // Krótkie ujęcia lepiej nadają się do otwarcia; unikamy powolnych klipów.
   if (candidate.durationSec >= 2.5 && candidate.durationSec <= 12) {
@@ -917,13 +960,22 @@ async function gatherSafeFinanceFallbackCandidates(params: {
     ? SOCIAL_CONTRIBUTION_FALLBACK_QUERIES
     : (SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
       SAFE_FINANCE_FALLBACK_QUERIES.fact);
-  const fallbackPool = [
-    ...roleQueries,
-    'calculator bills finance',
-    'coins savings jar',
-    'business laptop analytics',
-    'modern office glass building',
-  ];
+  const fallbackPool =
+    params.scene.role === 'hook'
+      ? [
+          ...roleQueries,
+          'calculator bills finance',
+          'signing financial document close up',
+          'counting money cash wallet',
+          'coins savings jar',
+        ]
+      : [
+          ...roleQueries,
+          'calculator bills finance',
+          'coins savings jar',
+          'business laptop analytics',
+          'modern office glass building',
+        ];
   const uniqueQueries = [...new Set(fallbackPool)];
 
   const addClean = (list: StockCandidate[]) => {
@@ -1049,7 +1101,7 @@ async function rerankStockCandidatesWithGemini(params: {
             `  * ${c.candidateKey} [${c.provider.toUpperCase()} | ${c.width}x${c.height} | ${c.durationSec.toFixed(1)}s | query="${c.queryUsed}" | tags="${c.tags.slice(0, 90)}"]`,
         )
         .join('\n');
-      return `SCENA ${scene.index} (${scene.roleLabel}, czas ${scene.targetDurationSec}s):
+      return `SCENA ${scene.index} (role="${scene.role}" · ${scene.roleLabel}, czas ${scene.targetDurationSec}s):
 - Lektor PL: "${scene.voiceoverPl}"
 - Napis na ekranie: "${scene.onScreenText}"
 - Kryterium wizualne: ${scene.visualCriteriaPl}
@@ -1080,14 +1132,14 @@ ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
    - Ujęcia całkowicie oderwane od finansów, nieruchomości, pracy biurowej, cen lub oszczędności (np. plaża, gotowanie, ślub, sport, kasyno).
    - ZAWSZE odrzuć obrazowo sprzeczne materiały: euro lub obce waluty, gdy lektor mówi o złotych/PLN; amerykańskie formularze podatkowe (np. IRS Form 1040, W-2), gdy lektor mówi o polskim PIT/podatkach; kiczowate/bajkowe motywy (kociołek ze złotymi monetami, skrzynia skarbów, czekoladowe monety, zabawkowe pieniądze); fotele gamingowe i biurka z RGB niezwiązane z finansami; polisę domu lub formularz ubezpieczenia, gdy lektor mówi o ZUS, emeryturze, świadczeniach albo górnictwie.
    - Jeśli lektor wskazuje konkretną branżę, instytucję, produkt albo zdarzenie, preferuj obraz tej branży/instytucji/produktu. Neutralny wykres lub biurowy kalkulator jest znacznie lepszy niż błędny albo kiczowaty stock.
-3. SKALA DOPASOWANIA ("relevanceScore" 1–10):
+4. SKALA DOPASOWANIA ("relevanceScore" 1–10):
    - 8–10: Idealne lub bardzo mocne ujęcie finansowe/biznesowe/życiowe spójne z tekstem lektora.
    - 6–7: Akceptowalne, neutralne ujęcie biurowe/miejskie/finansowe bez błędów.
    - 1–5: Nietrafione lub niezgodne z wykluczeniami — system automatycznie odrzuci i dopyta bezpieczne frazy finansowe!
-4. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru, ale nie odrzucaj dynamicznego lub odważnego kadru tylko dlatego, że nie jest neutralny — jeśli ma silny punkt skupienia i zostawia czytelne miejsce na napisy.
-5. SPÓJNOŚĆ JĘZYKOWA I WALUTOWA: Czytaj treść sceny dosłownie. Nie uznawaj euro za odpowiednik złotówek i nie uznawaj dowolnego formularza za dokument emerytalny.
-6. DLA SCENY O ROLI "hook": pierwsza sekunda musi pokazywać konkretny obiekt lub czynność związane z tezą. Preferuj zbliżenie na kalkulator, pasek wynagrodzenia, dokument, rachunek, etykietę cenową, wykres albo podpisywane dokumenty. Odrzucaj generyczne biurko, samo miasto, abstrakcyjne banknoty i atmosferyczne ujęcia bez czynności. Liczba z hooka może być nałożona przez aplikację — stock nie musi zawierać tej samej liczby.
-7. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
+5. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru, ale nie odrzucaj dynamicznego lub odważnego kadru tylko dlatego, że nie jest neutralny — jeśli ma silny punkt skupienia i zostawia czytelne miejsce na napisy.
+6. SPÓJNOŚĆ JĘZYKOWA I WALUTOWA: Czytaj treść sceny dosłownie. Nie uznawaj euro za odpowiednik złotówek i nie uznawaj dowolnego formularza za dokument emerytalny.
+7. DLA SCENY O ROLI "hook": pierwsza sekunda musi pokazywać konkretny obiekt lub czynność związane z tezą. Preferuj zbliżenie na kalkulator, pasek wynagrodzenia, dokument, rachunek, etykietę cenową, wykres albo podpisywane dokumenty. Odrzucaj generyczne biurko, samo miasto, abstrakcyjne banknoty i atmosferyczne ujęcia bez czynności. Liczba z hooka może być nałożona przez aplikację — stock nie musi zawierać tej samej liczby.
+8. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
 
 ${sceneSummaryText}
 
