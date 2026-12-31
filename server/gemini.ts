@@ -28,8 +28,10 @@ import {
 import {
   evaluateCtaQuality,
   evaluateRetentionQa,
+  hasConcreteHookSignal,
   normalizeCanonicalHookFormula,
   normalizeCanonicalVideoFormat,
+  removeBareNumericTokens,
   RETENTION_QA_HARD_MAX_CHARS,
   RETENTION_QA_HARD_MAX_WORDS,
   RETENTION_QA_MAX_HOOK_WORDS,
@@ -2734,8 +2736,25 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     rawClips: typeof parsed.clips,
   ) => {
     const sanitized = sanitizeGeneratedScriptClips((rawClips ?? []).slice(0, 8));
+    const numericSafeClips = sanitized.clips.map((clip, idx) => {
+      const cleanedVoiceover = removeBareNumericTokens(clip.voiceoverPl || '');
+      const cleanedOnScreen = removeBareNumericTokens(clip.onScreenText || '');
+      if (idx === 0 && !hasConcreteHookSignal(`${cleanedVoiceover} ${cleanedOnScreen}`)) {
+        const fallbackHook = 'Stracisz część budżetu przez tę zmianę?';
+        return {
+          ...clip,
+          voiceoverPl: fallbackHook,
+          onScreenText: fallbackHook,
+        };
+      }
+      return {
+        ...clip,
+        voiceoverPl: cleanedVoiceover,
+        onScreenText: cleanedOnScreen,
+      };
+    });
     let cursor = 0;
-    const mapped = sanitized.clips.map((c, idx, arr) => {
+    const mapped = numericSafeClips.map((c, idx, arr) => {
       const dur = Math.max(
         2.2,
         Math.min(6.5, Number(c.targetDurationSec) || c.estimatedSpeechSec || 3.4),

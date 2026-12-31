@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { evaluateRetentionQa, findBareNumbersWithoutUnits, getLiveRetentionQaReport, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
+import { evaluateRetentionQa, findBareNumbersWithoutUnits, getLiveRetentionQaReport, removeBareNumericTokens, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
 import type { RetentionQaReport } from '../src/types.ts';
 import {
   getRetentionRepairWordBudget,
@@ -247,5 +247,7 @@ const genericHookAfterNumberRemoval = evaluateRetentionQa({
 });
 assert.equal(genericHookAfterNumberRemoval.passed, false, 'Usunięcie niezweryfikowanej liczby nie może zamienić hooka w ogólnik');
 assert.ok(genericHookAfterNumberRemoval.errors.some((error) => error.includes('sprawdzalną stawkę')));
+
+assert.equal(removeBareNumericTokens('31 oraz 1 — ale 2,5% i 31 dni zostają.'), 'oraz — ale 2,5% i 31 dni zostają.');
 
 console.log('retention QA tests: 17/17 passed');

@@ -255,6 +255,35 @@ export function findBareNumbersWithoutUnits(
   return bare;
 }
 
+/**
+ * Removes numeric tokens which have no unit. This is intentionally narrower
+ * than numeric claim validation: verified values such as `6%` or `31 dni` are
+ * preserved, while technical/model-invented tokens such as `31`, `1` or `2`
+ * are removed before a plan can reach TTS or render.
+ */
+export function removeBareNumericTokens(raw: string): string {
+  const source = String(raw || '');
+  if (!source.trim()) return source;
+  const masked = maskSafeNonMetricTokens(source);
+  const matches: Array<{ start: number; end: number }> = [];
+  const numRe = /(?<![\p{L}\p{N}._-])(\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?)(?![\p{L}\p{N}_-])/gu;
+  let match: RegExpExecArray | null;
+  while ((match = numRe.exec(masked)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const before = masked.slice(Math.max(0, start - 18), start);
+    const after = masked.slice(end, Math.min(masked.length, end + 28));
+    if (VALID_UNIT_AFTER_RE.test(after)) continue;
+    if (/(?:pln|zł|eur|usd|chf)\s*$/i.test(before)) continue;
+    matches.push({ start, end });
+  }
+  let result = source;
+  for (const item of matches.reverse()) {
+    result = `${result.slice(0, item.start)}${result.slice(item.end)}`;
+  }
+  return result.replace(/\s{2,}/g, ' ').replace(/\s+([,.!?;:])/g, '$1').trim();
+}
+
 const GENERIC_CTA_FILLER_RE =
   /(?<![\p{L}\p{N}])(?:dobrze\s+sprawd[źz]|warto\s+si[ęe]\s+zastanowi[ćc]|pami[ęe]taj\s+o\s+ryzyku|ka[żz]da\s+inwestycja\s+wi[ąa][żz]e\s+si[ęe]|przed\s+podj[ęe]ciem\s+decyzji\s+sprawd[źz])(?![\p{L}\p{N}])/iu;
 
@@ -461,7 +490,7 @@ export function getLiveRetentionQaReport(
   return evaluateRetentionQa(params);
 }
 
-function hasConcreteHookSignal(raw: string): boolean {
+export function hasConcreteHookSignal(raw: string): boolean {
   if (hasConcreteNumericToken(raw)) return true;
   const tokens = String(raw || '').toLocaleLowerCase('pl-PL').match(/\p{L}+/gu) || [];
   const consequenceStems = [
