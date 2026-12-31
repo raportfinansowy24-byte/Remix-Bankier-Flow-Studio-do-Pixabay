@@ -1903,7 +1903,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         assessment.blockingReasons.length === 0 &&
         (assessment.band === 'approved_candidate' ||
           (assessment.band === 'requires_confirmation' && params.allowConditionalOffer60To79 === true));
-      if (passesBandPolicy && structuredSnapshot) {
+      if (passesBandPolicy && structuredSnapshot && lockedEntry.directProductMatch) {
         const valueText = extractPrimaryMetricValue(offer);
         const { sanitized } = validateEndCardReadability({
           id: buildSnapshotId(['product', offer.id, sourceVersion, title]),
@@ -1945,7 +1945,9 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
         };
       }
       lockedOfferDowngradeReason =
-        assessment.blockingReasons.length > 0
+        !lockedEntry.directProductMatch
+          ? `Zablokowano wybraną ofertę „${offer.title}” — nie pasuje bezpośrednio do tematu artykułu; użyto wariantu neutralnego.`
+          : assessment.blockingReasons.length > 0
           ? `Zablokowano wybraną ofertę „${offer.title}” (${assessment.blockingReasons[0]}) — użyto wariantu neutralnego z kalkulatorem RF24.`
           : assessment.band === 'requires_confirmation'
           ? `Wybrana oferta „${offer.title}” ma wynik warunkowy ${assessment.score}/100 (60–79 pkt) i wymaga ręcznej akceptacji — użyto wariantu neutralnego z kalkulatorem RF24.`
@@ -2080,7 +2082,7 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   const bestConfirmedProduct = scoredOffers.find((entry) => {
     if (excludedIds.has(entry.offer.id)) return false;
     if (entry.assessment.blockingReasons.length > 0) return false;
-    if (!entry.directProductMatch && params.ctaModeOverride !== 'product_card') return false;
+    if (!entry.directProductMatch) return false;
     if (entry.assessment.band === 'approved_candidate') return true;
     if (
       entry.assessment.band === 'requires_confirmation' &&

@@ -807,7 +807,9 @@ export function selectRelevantHandyOffers(params: {
   });
 
   return scored
-    .filter((item) => item.score >= 22 || item.offer.priority === 'pinned')
+    // Pinned means preferred ordering, never permission to leak an unrelated
+    // product into an editorial/news script.
+    .filter((item) => item.score >= 22)
     .sort((a, b) => b.score - a.score)
     .slice(0, params.limit ?? 3);
 }

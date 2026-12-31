@@ -311,6 +311,20 @@ async function run() {
   assert.match(lockedUnconfirmedFallback.snapshot.canonicalUrl, /^https:\/\/raport-finansowy24\.pl\//);
   assert.match(lockedUnconfirmedFallback.snapshot.fitReason, /wymaga ręcznej akceptacji.*RF24/i);
 
+  // 6. A locked product must still be rejected when the article is about tax,
+  // even if the offer itself is fresh and otherwise fully confirmed.
+  const taxTopicWithLoan = resolveOfferDecisionSyncFromCatalog({
+    catalog,
+    articleTitle: 'Nowy podatek dla bogatych — co czeka klasę średnią?',
+    articleSummary: 'Projekt zmian podatkowych zmienia zasady rozliczeń i progi dla podatników.',
+    articleCategory: 'finanse',
+    lockedOfferId: 'offer-mid-pko',
+    ctaModeOverride: 'product_card',
+  });
+  assert.notEqual(taxTopicWithLoan.snapshot.ctaMode, 'product_card');
+  assert.equal(taxTopicWithLoan.structuredOffer, null);
+  assert.match(taxTopicWithLoan.snapshot.fitReason, /nie pasuje bezpośrednio do tematu/i);
+
   console.log('ALL SOURCE GROUNDING & OFFER QUALITY GATE TESTS PASSED!');
 }
 

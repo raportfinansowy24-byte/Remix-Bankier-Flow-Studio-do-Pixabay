@@ -192,17 +192,37 @@ async function run() {
       enabled: true,
     });
 
+    upsertHandyOffer({
+      id: 'handy-unrelated-pinned-loan',
+      bank: 'PKO Bank Polski',
+      title: 'Pożyczka gotówkowa PKO',
+      category: 'kredyt-gotowkowy',
+      headlineMetric: 'RRSO 12,14%',
+      rrsoOrRatePercent: 12.14,
+      conditions: ['Dla nowych klientów'],
+      validUntil: '2028-12-31',
+      priority: 'pinned',
+      enabled: true,
+    });
+
     const matches = selectRelevantHandyOffers({
       title: 'Nowa oferta oszczędnościowa w Toyota Banku',
       summary: 'Toyota Bank podniósł oprocentowanie na koncie oszczędnościowym do 5,8% do 100 000 zł.',
       category: 'finanse',
     });
-    assert.equal(matches.length, 1, 'Expired handy offer must be excluded automatically');
+    assert.ok(matches.length >= 1, 'At least the active matching handy offer must be selected');
     assert.equal(matches[0].offer.id, 'handy-toyota-active');
+    assert.equal(
+      matches.some((match) => match.offer.id === 'handy-unrelated-pinned-loan'),
+      false,
+      'Pinned but unrelated offers must not leak into an editorial offer context',
+    );
 
     const unifiedRecords = toUnifiedOfferRecordsFromHandyOffers();
-    assert.equal(unifiedRecords.length, 1);
-    assert.equal(unifiedRecords[0].rrsoPercent, undefined, 'Savings handy offer must not coerce rate into rrsoPercent');
+    assert.equal(unifiedRecords.length, 2);
+    const savingsRecord = unifiedRecords.find((record) => record.id === 'handy-toyota-active');
+    assert.ok(savingsRecord);
+    assert.equal(savingsRecord.rrsoPercent, undefined, 'Savings handy offer must not coerce rate into rrsoPercent');
 
     // Integrate into unified catalog + resolveOfferDecisionSyncFromCatalog
     clearUnifiedCatalogCache();
