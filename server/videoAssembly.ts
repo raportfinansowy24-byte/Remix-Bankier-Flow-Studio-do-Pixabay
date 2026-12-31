@@ -4766,6 +4766,12 @@ export async function inspectAssemblyJob(rawJobId: string): Promise<{
         driveSyncedAt: pubMeta.driveSyncedAt,
       };
     }
+    if (pubMeta?.offerLink && !assembledVideo.offerLink) {
+      assembledVideo = {
+        ...assembledVideo,
+        offerLink: pubMeta.offerLink as AssembledVideoResult['offerLink'],
+      };
+    }
   }
 
   let ttsResult: GeneratedTtsResult | null = readValidCachedTtsResult(jobDir);
@@ -4811,6 +4817,13 @@ export interface PublisherContextMeta {
   pinnedComment?: string;
   offerUrl?: string;
   ctaMode?: string;
+  source_url?: string | null;
+  offer_id?: string | null;
+  match_score?: number;
+  validation_status?: string;
+  topic_tag?: string;
+  affiliate_disclosure?: string | null;
+  offerLink?: unknown;
   driveFileId?: string;
   driveWebViewLink?: string;
   driveFolderUrl?: string;

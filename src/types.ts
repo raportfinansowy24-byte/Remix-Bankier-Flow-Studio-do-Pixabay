@@ -150,6 +150,83 @@ export interface OfferSnapshotCandidate {
   blockingReasons?: string[];
 }
 
+export type RssTopicTag =
+  | 'kredyt_hipoteczny'
+  | 'lokata_oszczednosci'
+  | 'kredyt_gotowkowy'
+  | 'konto_osobiste'
+  | 'konto_firmowe'
+  | 'karta_kredytowa'
+  | 'kredyt_konsolidacyjny'
+  | 'zus_emerytury'
+  | 'podatki_pit'
+  | 'inflacja_budzet'
+  | 'ubezpieczenia'
+  | 'inne_finanse';
+
+export type OfferLinkValidationStatus =
+  | 'approved_auto'
+  | 'requires_confirmation'
+  | 'fallback_rf24_calculator'
+  | 'fallback_neutral'
+  | 'blocked_missing_source';
+
+export interface StructuredCatalogOfferEntry {
+  offer_id: string;
+  bank: string;
+  product: string;
+  category: OfferCategory;
+  category_label: string;
+  url: string;
+  internal_tracking_url?: string;
+  updated_at: string;
+  freshness_status: OfferFreshnessStatus;
+  base_score: number;
+  completeness_ok: boolean;
+  source_type: UnifiedOfferRecord['source'];
+  match_resolution_status?: OfferMatchResolutionStatus;
+  partner_domain: string;
+}
+
+export interface RssOfferLinkRecord {
+  job_id?: string;
+  source_url: string;
+  topic_tag: RssTopicTag;
+  offer_id: string | null;
+  bank: string | null;
+  product: string | null;
+  category: OfferCategory | null;
+  url: string | null;
+  offer_updated_at: string | null;
+  match_score: number;
+  threshold_applied: number;
+  validation_status: OfferLinkValidationStatus;
+  validation_reason: string;
+  cta_mode: CtaDecisionMode;
+  requires_human_confirmation: boolean;
+  confirmed_by_user: boolean;
+  candidate_offer_id?: string | null;
+  candidate_match_score?: number | null;
+  editorial_facts: {
+    source_url: string;
+    topic_tag: RssTopicTag;
+    facts: NewsFactItem[];
+  };
+  commercial_block: {
+    mode: CtaDecisionMode;
+    offer_id: string | null;
+    bank: string | null;
+    product: string | null;
+    url: string | null;
+    placement: 'end_card_and_metadata_only';
+    affiliate_disclosure: string | null;
+    pinned_comment_notice: string | null;
+    metadata_note: string | null;
+  };
+  source_version: string;
+  linked_at: string;
+}
+
 export interface EndCardTimingSpec {
   bandLabel: '17-19s' | '20-24s' | '25-28s';
   preFinalBarDurationSec: number;
@@ -803,6 +880,7 @@ export interface GeneratedScript {
   offerRelevance?: OfferRelevanceAssessment;
   calculation?: FinancialCalculation | null;
   claimValidation?: ClaimValidationReport;
+  offerLink?: RssOfferLinkRecord;
   schemaVersion?: 'v1_legacy' | 'v2_editorial_commercial';
   conversionContext?: {
     comparatorBaseUrl: string;
@@ -962,6 +1040,7 @@ export interface AssembledVideoResult {
   driveFolderUrl?: string;
   driveMetadataFileId?: string;
   driveSyncedAt?: string;
+  offerLink?: RssOfferLinkRecord;
 }
 
 export const BANKIER_CATEGORIES: ReadonlyArray<{

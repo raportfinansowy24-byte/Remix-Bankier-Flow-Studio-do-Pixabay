@@ -11,6 +11,7 @@ import { Modality, type LiveServerMessage } from '@google/genai';
 import {
   type NewsItem,
   type OfferCategory,
+  type RssOfferLinkRecord,
   type ScriptGenerationRequest,
 } from './src/types.ts';
 import {
@@ -68,6 +69,16 @@ import {
 import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
 import { getComparatorContext, getComparatorStatus } from './server/comparator.ts';
 import { isValidHttpSourceUrl } from './server/editorialFacts.ts';
+import {
+  assignTopicTagFromEditorialFacts,
+  buildOfferLinkRecordFromResolution,
+  buildStructuredOfferCatalogItems,
+  isValidOfferLinkRecord,
+  linkRssFactsToOfferCatalog,
+  PARTNER_CATALOG_DOMAIN,
+  readOfferLinkForJob,
+  saveOfferLinkForJob,
+} from './server/rssOfferLinker.ts';
 import { extractCanonicalNumericTokens } from './src/utils/numericClaims.ts';
 import {
   autoMatchAndDownloadStockForScript,
@@ -650,6 +661,92 @@ async function bootstrap() {
     res.json(await getUnifiedOfferCatalog(force, { persistDiskCache: force }));
   });
 
+  app.get('/api/offers/structured-catalog', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1';
+      const categoryFilter = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+      const catalog = await getUnifiedOfferCatalog(force, { persistDiskCache: force });
+      let items = buildStructuredOfferCatalogItems(catalog);
+      if (categoryFilter) {
+        items = items.filter((item) => item.category === categoryFilter);
+      }
+      res.json({
+        partnerDomain: PARTNER_CATALOG_DOMAIN,
+        sourceVersion: catalog.sourceVersion,
+        updatedAt: catalog.updatedAt,
+        totalCount: items.length,
+        items,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Błąd ładowania ustrukturyzowanego katalogu ofert.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/offers/link-rss', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        jobId?: string;
+        articleTitle?: string;
+        articleUrl?: string;
+        articleSummary?: string;
+        articleCategory?: string;
+        articleFacts?: string[];
+        newsFacts?: NewsFactItem[];
+        offerMode?: OfferIntegrationMode;
+        ctaModeOverride?: CtaDecisionMode;
+        lockedOfferId?: string;
+        lockedCategoryId?: string;
+        allowConditionalOffer60To79?: unknown;
+        forceRefreshCatalog?: boolean;
+        skipRemoteFreshnessCheck?: boolean;
+      };
+      if (typeof body.articleTitle !== 'string' || !body.articleTitle.trim()) {
+        res.status(400).json({ error: 'Podaj tytuł artykułu RSS (articleTitle).' });
+        return;
+      }
+      if (
+        body.allowConditionalOffer60To79 !== undefined &&
+        typeof body.allowConditionalOffer60To79 !== 'boolean'
+      ) {
+        res.status(400).json({ error: 'Pole allowConditionalOffer60To79 musi być typu boolean.' });
+        return;
+      }
+      const validJobId = body.jobId ? validateStrictJobId(body.jobId) : null;
+      if (body.jobId && !validJobId) {
+        res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji (jobId).' });
+        return;
+      }
+      const linked = await linkRssFactsToOfferCatalog({
+        ...(validJobId ? { jobId: validJobId } : {}),
+        articleTitle: body.articleTitle.trim(),
+        articleUrl: typeof body.articleUrl === 'string' ? body.articleUrl.trim() : undefined,
+        articleSummary: typeof body.articleSummary === 'string' ? body.articleSummary : undefined,
+        articleCategory: typeof body.articleCategory === 'string' ? body.articleCategory : undefined,
+        articleFacts: Array.isArray(body.articleFacts) ? body.articleFacts : undefined,
+        newsFacts: Array.isArray(body.newsFacts) ? body.newsFacts : undefined,
+        offerMode: body.offerMode,
+        ctaModeOverride: body.ctaModeOverride,
+        lockedOfferId: typeof body.lockedOfferId === 'string' ? body.lockedOfferId : undefined,
+        lockedCategoryId: typeof body.lockedCategoryId === 'string' ? body.lockedCategoryId : undefined,
+        allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
+        forceRefreshCatalog: Boolean(body.forceRefreshCatalog),
+        skipRemoteFreshnessCheck: Boolean(body.skipRemoteFreshnessCheck),
+        persistToJob: Boolean(validJobId),
+      });
+      res.status(linked.linkRecord.validation_status === 'blocked_missing_source' ? 422 : 200).json({
+        offerLink: linked.linkRecord,
+        structuredCatalogCount: linked.structuredCatalogCount,
+        snapshot: linked.snapshot,
+        structuredOffer: linked.structuredOffer,
+        offerRelevance: linked.offerRelevance,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Błąd łączenia faktów RSS z katalogiem ofert.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.get('/api/offers/conversion-report', (_req, res) => {
     res.json(getCtaConversionReport());
   });
@@ -895,6 +992,53 @@ async function bootstrap() {
       });
 
       const snapshot = result.offerDecisionSnapshot;
+      const bodyJobId = (body as { jobId?: string }).jobId;
+      const validScriptJobId = bodyJobId ? validateStrictJobId(bodyJobId) : null;
+      let offerLinkRecord: RssOfferLinkRecord | undefined;
+      if (snapshot) {
+        try {
+          const catalog = await getUnifiedOfferCatalog(false);
+          const resolvedSourceUrl =
+            (isValidHttpSourceUrl(body.articleUrl) ? body.articleUrl!.trim() : '') ||
+            (result.newsFacts ?? []).find((f) => isValidHttpSourceUrl(f.source_url))?.source_url ||
+            '';
+          const topicTag = assignTopicTagFromEditorialFacts({
+            articleTitle: body.articleTitle.trim(),
+            articleSummary: effectiveText,
+            articleCategory: body.articleCategory,
+            newsFacts: result.newsFacts,
+          });
+          offerLinkRecord = buildOfferLinkRecordFromResolution({
+            ...(validScriptJobId ? { jobId: validScriptJobId } : {}),
+            sourceUrl: resolvedSourceUrl,
+            topicTag,
+            newsFacts: result.newsFacts ?? [],
+            snapshot,
+            structuredOffer: result.structuredOffer ?? null,
+            offerRelevance: result.offerRelevance ?? {
+              score: snapshot.fitScore,
+              band: snapshot.ctaMode === 'product_card' ? 'approved_candidate' : 'rejected',
+              dimensions: {
+                thematicFit: 0,
+                viewerProblemFit: 0,
+                freshnessAndCompleteness: 0,
+                conditionsNarrability: 0,
+                ctaAlignment: 0,
+              },
+              blockingReasons: [],
+              requiresHumanConfirmation: false,
+            },
+            catalog,
+            confirmedByUser: Boolean(body.allowConditionalOffer60To79),
+          });
+          if (validScriptJobId) {
+            saveOfferLinkForJob(validScriptJobId, offerLinkRecord, true);
+          }
+        } catch {
+          offerLinkRecord = undefined;
+        }
+      }
+
       const pipelineRunId = `run_flow_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const resultRecord = result as GeneratedScript & Record<string, unknown>;
       void persistPipelineRun({
@@ -922,6 +1066,16 @@ async function bootstrap() {
           structuredOffer: result.structuredOffer ?? null,
           calculation: result.calculation ?? null,
           socialMeta: result.socialMeta ?? null,
+          ...(offerLinkRecord
+            ? {
+                source_url: offerLinkRecord.source_url,
+                offer_id: offerLinkRecord.offer_id,
+                match_score: offerLinkRecord.match_score,
+                validation_status: offerLinkRecord.validation_status,
+                topic_tag: offerLinkRecord.topic_tag,
+                offerLink: offerLinkRecord,
+              }
+            : {}),
         },
         architecture: result.clips || [],
       }).catch((error) => console.warn('[Supabase] Nie zapisano przebiegu Flow:', error));
@@ -951,6 +1105,7 @@ async function bootstrap() {
 
       res.json({
         ...result,
+        ...(offerLinkRecord ? { offerLink: offerLinkRecord } : {}),
         pipelineRunId,
         featureFlagV2: isEditorialCommercialV2Enabled(),
         conversionContext: {
@@ -1289,8 +1444,20 @@ async function bootstrap() {
       }
       registeredRenderJobId = body.jobId;
 
-      const pubCtx = body.publisherContext;
+      const pubCtx = body.publisherContext as
+        | (typeof body.publisherContext & {
+            offerLink?: unknown;
+          })
+        | undefined;
+      const incomingOfferLink =
+        pubCtx?.offerLink && isValidOfferLinkRecord(pubCtx.offerLink)
+          ? pubCtx.offerLink
+          : null;
+      if (incomingOfferLink) {
+        saveOfferLinkForJob(body.jobId, incomingOfferLink, true);
+      }
       if (pubCtx) {
+        const persistedOfferLink = incomingOfferLink ?? readOfferLinkForJob(body.jobId);
         savePublisherMeta(
           body.jobId,
           {
@@ -1303,6 +1470,25 @@ async function bootstrap() {
             ...(pubCtx.pinnedComment ? { pinnedComment: String(pubCtx.pinnedComment).slice(0, 1000) } : {}),
             ...(pubCtx.offerUrl ? { offerUrl: String(pubCtx.offerUrl).slice(0, 500) } : {}),
             ...(pubCtx.ctaMode ? { ctaMode: String(pubCtx.ctaMode).slice(0, 64) } : {}),
+            ...(persistedOfferLink && isValidOfferLinkRecord(persistedOfferLink)
+              ? {
+                  source_url: persistedOfferLink.source_url,
+                  offer_id: persistedOfferLink.offer_id,
+                  match_score: persistedOfferLink.match_score,
+                  validation_status: persistedOfferLink.validation_status,
+                  topic_tag: persistedOfferLink.topic_tag,
+                  affiliate_disclosure: persistedOfferLink.commercial_block?.affiliate_disclosure ?? null,
+                  offerLink: persistedOfferLink,
+                }
+              : {
+                  source_url: pubCtx.articleUrl || null,
+                  offer_id:
+                    body.offerDecisionSnapshot?.offerId ??
+                    body.offerDecisionSnapshot?.calculatorId ??
+                    body.offerDecisionSnapshot?.categoryId ??
+                    null,
+                  match_score: body.offerDecisionSnapshot?.fitScore ?? 0,
+                }),
           },
           true,
         );
@@ -1313,6 +1499,7 @@ async function bootstrap() {
         ...(body.schemaVersion ? { schemaVersion: body.schemaVersion } : {}),
         ...(body.structuredOffer !== undefined ? { structuredOffer: body.structuredOffer } : {}),
         ...(body.offerRelevance ? { offerRelevance: body.offerRelevance } : {}),
+        ...(incomingOfferLink ? { offerLink: incomingOfferLink } : {}),
         ...(pubCtx ? { publisherContext: pubCtx } : {}),
       };
 
@@ -1495,6 +1682,24 @@ async function bootstrap() {
     '/api/assembly/job/:jobId',
     requireAssemblyExportOrOperator(),
     createAssemblyJobHandler({ inspectAssemblyJob }),
+  );
+
+  app.get(
+    '/api/assembly/job/:jobId/offer-link',
+    requireAssemblyExportOrOperator(),
+    (req, res) => {
+      const validJobId = validateStrictJobId(req.params.jobId);
+      if (!validJobId) {
+        res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji montażu (jobId).' });
+        return;
+      }
+      const offerLink = readOfferLinkForJob(validJobId);
+      if (!offerLink) {
+        res.status(404).json({ error: 'Brak zapisanego powiązania RSS z ofertą dla tego jobId.' });
+        return;
+      }
+      res.json({ jobId: validJobId, offerLink });
+    },
   );
 
   app.get(

@@ -33,6 +33,7 @@
     "test:social-contribution-stock": "tsx scripts/test-social-contribution-stock.ts",
     "test:tts-and-ass-timeline": "tsx scripts/test-tts-and-ass-timeline.ts",
     "test:source-and-offer-gates": "tsx scripts/test-source-and-offer-gates.ts",
+    "test:rss-offer-linker": "tsx scripts/test-rss-offer-linker.ts",
     "check:gemini-keys": "tsx scripts/check-gemini-keys.ts"
   },
   "dependencies": {

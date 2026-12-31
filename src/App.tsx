@@ -1687,6 +1687,7 @@ function StudioApp({
             pinnedComment,
             offerUrl,
             ctaMode: resolvedCtaMode,
+            ...(targetScript.offerLink ? { offerLink: targetScript.offerLink } : {}),
           },
         }),
       });
