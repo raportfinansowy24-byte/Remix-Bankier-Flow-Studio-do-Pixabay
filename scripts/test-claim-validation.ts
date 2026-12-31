@@ -1062,6 +1062,70 @@ function main() {
     `Expected INVALID_OR_MISSING_UNIT for % vs p.p., got: ${JSON.stringify(ppMismatchReport.issues)}`,
   );
 
+  // Spoken Polish fractional decimal check: "dziewięć i piętnaście setnych procenta" -> 9,15% (must NOT round or fail)
+  const offer915 = makeValidV2ScriptWithOffer();
+  offer915.structuredOffer = {
+    ...offer915.structuredOffer!,
+    value: 9.15,
+    unit: 'RRSO',
+    conditions: ['RRSO 9,15% dla wniosku online', 'Brak prowizji przy konsolidacji'],
+  };
+  offer915.clips[3] = makeClip({
+    index: 4,
+    role: 'proof',
+    sceneRole: 'market_example',
+    dataOrigin: 'offer',
+    offerId: 'm2m-680',
+    voiceoverPl: 'Przykładowo w ofercie RRSO wynosi dziewięć i piętnaście setnych procenta.',
+    onScreenText: 'PRZYKŁAD RYNKOWY: RRSO 9,15%',
+  });
+  offer915.clips[4] = makeClip({
+    index: 5,
+    role: 'context',
+    sceneRole: 'conditions',
+    dataOrigin: 'offer',
+    offerId: 'm2m-680',
+    voiceoverPl: 'Warunek to brak prowizji dla wniosku online.',
+    onScreenText: 'WARUNEK: WNIOSEK ONLINE',
+  });
+  const offer915Report = validateEditorialCommercialClaims(offer915);
+  assert.equal(
+    offer915Report.passed,
+    true,
+    `Expected exact spoken decimal 9,15% RRSO to pass, got: ${JSON.stringify(offer915Report.issues)}`,
+  );
+
+  // Affirmative "zawsze się opłaca" in metadata MUST still fail GUARANTEED_PROFIT_CLAIM
+  const affirmativeMeta = makeValidV2ScriptWithOffer();
+  affirmativeMeta.socialMeta = {
+    ...affirmativeMeta.socialMeta!,
+    youtubeShorts: {
+      title: 'Konsolidacja kredytów zawsze się opłaca!',
+      caption: affirmativeMeta.socialMeta!.youtubeShorts.caption,
+      hashtags: ['#kredyt'],
+    },
+  };
+  const affirmativeMetaReport = validateEditorialCommercialClaims(affirmativeMeta);
+  assert.equal(affirmativeMetaReport.passed, false);
+  assert.ok(affirmativeMetaReport.issues.some((i) => i.code === 'GUARANTEED_PROFIT_CLAIM'));
+
+  // Skeptical question "Czy konsolidacja kredytów zawsze się opłaca?" must NOT false-positive
+  const skepticalQuestionMeta = makeValidV2ScriptWithOffer();
+  skepticalQuestionMeta.socialMeta = {
+    ...skepticalQuestionMeta.socialMeta!,
+    youtubeShorts: {
+      title: 'Czy konsolidacja kredytów zawsze się opłaca?',
+      caption: skepticalQuestionMeta.socialMeta!.youtubeShorts.caption,
+      hashtags: ['#kredyt'],
+    },
+  };
+  const skepticalQuestionReport = validateEditorialCommercialClaims(skepticalQuestionMeta);
+  assert.equal(
+    skepticalQuestionReport.issues.some((i) => i.code === 'GUARANTEED_PROFIT_CLAIM'),
+    false,
+    'Skeptical question must not trigger false-positive GUARANTEED_PROFIT_CLAIM',
+  );
+
   console.log('ALL CLAIM VALIDATION TESTS PASSED');
 }
 

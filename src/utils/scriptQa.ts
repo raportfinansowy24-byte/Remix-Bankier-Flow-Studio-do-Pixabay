@@ -1557,6 +1557,38 @@ export function normalizeVoiceoverForKaraokeDisplay(rawText: string): string {
         continue;
       }
 
+      // Handle "i <n> dziesiątych / setnych" (e.g., "jeden i osiem dziesiątych procenta" -> "1,8%", "dziewięć i piętnaście setnych" -> "9,15")
+      if (cur.word === 'i' && !cur.trail && (currentGroup > 0 || wordCount > 0) && j + 2 < rawTokens.length) {
+        let k = j + 1;
+        let fracVal = 0;
+        let fracWords = 0;
+        let fracStopped = false;
+        while (k < rawTokens.length && k <= j + 4 && !fracStopped) {
+          const fTok = cleanWord(k);
+          const fParsed = getPolishNumberWordValue(fTok.word);
+          if (!fParsed || fParsed.isOrdinal) break;
+          fracVal += fParsed.value;
+          fracWords += 1;
+          if (fTok.trail) fracStopped = true;
+          k += 1;
+        }
+        if (fracWords > 0 && !fracStopped && k < rawTokens.length) {
+          const denomTok = cleanWord(k);
+          const isTenths = /^(?:dziesi[aą]t(?:ych|ej|a|e)|dziesiat(?:ych|ej|a|e))$/i.test(denomTok.word);
+          const isHundredths = /^setn(?:ych|ej|a|e)$/i.test(denomTok.word);
+          const divisor = isTenths ? 10 : isHundredths ? 100 : 0;
+          if (divisor > 0 && fracVal >= 0 && fracVal < divisor) {
+            hasHalf = true;
+            currentGroup += fracVal / divisor;
+            wordCount += k - j + 1;
+            lastTrail = denomTok.trail;
+            j = k + 1;
+            if (lastTrail) parseStoppedOnTrail = true;
+            continue;
+          }
+        }
+      }
+
       // Handle "przecinek" decimal (e.g. "pięć przecinek dwadzieścia pięć", "pięć przecinek zero pięć")
       if (cur.word === 'przecinek' && !cur.trail && j + 1 < rawTokens.length) {
         let leadingZeros = '';

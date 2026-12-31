@@ -1843,12 +1843,12 @@ ZASADY ROZDZIAŁU WARSTWY REDAKCYJNEJ I KOMERCYJNEJ V2 (KRYTYCZNE):
 ${
   activeStructuredOffer
     ? `- Ponieważ aktywna jest oferta "${activeStructuredOffer.provider}" (ID: ${activeStructuredOffer.offer_id}):
-  * Jedna scena środka powinna mieć "sceneRole": "market_example", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "proof" i zaczynać się jawnie jako przykład rynkowy (np. "Przykładowo w ofercie partnerskiej..."). Zachowaj DOKŁADNĄ jednostkę oferty ("${activeStructuredOffer.unit || '%'}")!
+  * Jedna scena środka powinna mieć "sceneRole": "market_example", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "proof" i zaczynać się jawnie jako przykład rynkowy (np. "Przykładowo w ofercie partnerskiej..."). Zachowaj DOKŁADNĄ jednostkę oferty ("${activeStructuredOffer.unit || '%'}")${typeof activeStructuredOffer.value === 'number' ? ` ORAZ dokładną wartość (${String(activeStructuredOffer.value).replace('.', ',')} ${activeStructuredOffer.unit || '%'}) — ZAKAZ zaokrąglania np. 9,15% do „9 proc.”` : ''}!
   * Następna scena (albo ta sama, gdy 4–5 scen) musi mieć "sceneRole": "conditions", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "context" i zwięźle podać kluczowy warunek/opłatę/wyłączenie ze structuredOffer oraz wpisać go do "protectedConditionSummary"!`
     : '- Brak aktywnej oferty produktowej: żadna scena NIE może mieć dataOrigin="offer", sceneRole="market_example" ani pola "offerId".'
 }
 - Dla każdej sceny podaj w "protectedFactNumbers" tablicę użytych w niej zweryfikowanych liczb/jednostek (np. ["5,75%", "1200 zł"]), których późniejsza redakcja nie może przekręcić.
-- ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji") oraz ZAKAZ wymyślania liczb nieobecnych w newsFacts/structuredOffer/calculation!`
+- ZAKAZ obietnic gwarantowanego zysku ("zawsze się opłaca", "gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji") w scenach ORAZ w tytule/opisach/CTA — zamiast tego pisz „od czego zależy opłacalność” lub „kiedy może się opłacać”. ZAKAZ wymyślania czy zaokrąglania liczb nieobecnych w newsFacts/structuredOffer/calculation!`
     : '';
 
   const userPrompt = `Przekształć poniższy news finansowy w kompletny, wieloscenowy skrypt 9:16 pod automatyczne dopasowanie pionowych klipów stockowych Full HD (Pixabay + Pexels) wraz z pełnym 12-punktowym pakietem automatyzacji publikacji dla raport-finansowy24.pl:
@@ -2576,6 +2576,21 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       : AFFILIATE_CAPTION_DISCLOSURE_NOTICE;
   };
 
+  const sanitizeProhibitedGuaranteePhrases = (raw: string): string => {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    return text
+      .replace(/(?<!\bnie\s)\bzawsze\s+si[eę]\s+op[łl]aca\b/gi, 'może obniżyć koszt w zależności od warunków')
+      .replace(/(?<!\bnie\s)\bgwarantowan(?:y|a|e|ego)\s+(zysk|doch[oó]d|zarobek|premi[aę])\b/gi, 'potencjalny wynik ($1 zależny od warunków)')
+      .replace(/(?<!\bnie\s)\bpewn(?:y|a|e)\s+(zysk|zarobek|premi[aę]|zwrot)\b/gi, 'szacowana korzyść')
+      .replace(/\bzarobisz\s+na\s+pewno\b/gi, 'możesz zyskać po spełnieniu warunków')
+      .replace(/\b(?:bez\s+[zż]adnego\s+ryzyka|zero\s+ryzyka|całkowicie\s+bez\s+ryzyka)\b/gi, 'z uwzględnieniem warunków i ryzyka')
+      .replace(/\bdarmowe\s+pieni[aą]dze\s+bez\s+warunk[oó]w\b/gi, 'premia po spełnieniu warunków regulaminu')
+      .replace(/\b100%\s+(?:pewn(?:y|a|e)|gwarancji)\s+(?:zysku|premii|przyznania)\b/gi, 'warunkowa korzyść')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
   const buildOfferAndMetaPayload = (
     targetSnapshot: OfferDecisionSnapshot,
     structured: StructuredOfferSnapshot | null,
@@ -2623,10 +2638,11 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         snapshotId: targetSnapshot.id,
         relevanceScore: targetSnapshot.fitScore,
         relevanceReason: targetSnapshot.fitReason,
-        clip3BridgeLine:
+        clip3BridgeLine: sanitizeProhibitedGuaranteePhrases(
           parsed.matchedOffer?.clip3BridgeLine ||
-          `${targetSnapshot.displayCta.replace(/raport-finansowy24\.pl/gi, '').trim()} na raport finansowy dwadzieścia cztery kropka pl.`,
-        pinnedCommentText: finalPinned,
+            `${targetSnapshot.displayCta.replace(/raport-finansowy24\.pl/gi, '').trim()} na raport finansowy dwadzieścia cztery kropka pl.`,
+        ),
+        pinnedCommentText: sanitizeProhibitedGuaranteePhrases(finalPinned),
         ...((targetSnapshot.logoUrl || parsed.matchedOffer?.logoUrl)
           ? { logoUrl: targetSnapshot.logoUrl || parsed.matchedOffer?.logoUrl }
           : {}),
@@ -2637,9 +2653,10 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
     }
 
     const applyCaptionDisclosure = (raw: string) => {
+      const cleanedGuarantee = sanitizeProhibitedGuaranteePhrases(raw);
       const sanitized = targetNeutral
-        ? sanitizePublicPortalText(raw, '')
-        : sanitizePublicPortalText(raw, targetUrl);
+        ? sanitizePublicPortalText(cleanedGuarantee, '')
+        : sanitizePublicPortalText(cleanedGuarantee, targetUrl);
       if (v2Enabled && targetSnapshot.ctaMode === 'product_card' && structured) {
         return ensureAffiliateDisclosure(sanitized, targetSnapshot.ctaMode);
       }
@@ -2654,6 +2671,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
           },
           youtubeShorts: {
             ...parsed.socialMeta.youtubeShorts,
+            title: sanitizeProhibitedGuaranteePhrases(parsed.socialMeta.youtubeShorts.title),
             caption: applyCaptionDisclosure(parsed.socialMeta.youtubeShorts.caption),
           },
           instagramReels: {
@@ -3196,13 +3214,22 @@ ZASADY NAPRAWY:
 ${newsFactsBlock}
 ${
   activeStructuredOffer
-    ? `- Warunki oferty ("${activeStructuredOffer.provider}"): ${[
+    ? `- DOZWOLONE parametry oferty ("${activeStructuredOffer.provider}" / offerId="${activeStructuredOffer.offer_id}"): ${
+        typeof activeStructuredOffer.value === 'number'
+          ? `DOKŁADNA STAWKA=${String(activeStructuredOffer.value).replace('.', ',')} ${activeStructuredOffer.unit || '%'}`
+          : `jednostka=${activeStructuredOffer.unit || '%'}`
+      }. ZAKAZ zaokrąglania np. „9,15%” na „9 proc.”! Jeśli w scenie market_example/conditions pojawiła się zaokrąglona lub niezweryfikowana liczba, zastąp ją dokładną stawką albo usuń. Warunki: ${[
         ...activeStructuredOffer.conditions,
         ...activeStructuredOffer.fees,
         ...activeStructuredOffer.exclusions,
       ]
         .slice(0, 3)
         .join(' ; ')}`
+    : '- Brak aktywnej oferty produktowej: w żadnej scenie NIE używaj liczb rynkowych ani stawek bankowych spoza newsFacts/calculation!'
+}
+${
+  calculation
+    ? `- DOZWOLONE liczby z obliczenia ("${calculation.calculation_id}"): wynik=${calculation.result.primary_value} ${calculation.result.unit}, wejścia=${JSON.stringify(calculation.input_values)}.`
     : ''
 }
 
@@ -3520,7 +3547,7 @@ ${JSON.stringify(
       ...parsed.hookAnalysis,
       formulaUsed: formulaUiCompat,
       formatUsed: canonicalVideoFormat,
-      hookText: normalizedHookText,
+      hookText: sanitizeProhibitedGuaranteePhrases(normalizedHookText),
       wordCount: hookWords,
       hasConcreteNumber: retentionQa.hookHasNumericToken,
       triggersUsed: normalizedTriggers,

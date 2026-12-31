@@ -210,6 +210,33 @@ const GUARANTEED_PROFIT_PATTERNS: ReadonlyArray<RegExp> = [
   /\b100%\s+(?:pewn(?:y|a|e)|gwarancji)\s+(?:zysku|premii|przyznania)\b/i,
 ];
 
+function findGuaranteedProfitViolation(rawText: string): string | null {
+  const text = String(rawText || '');
+  if (!text.trim()) return null;
+  for (const basePattern of GUARANTEED_PROFIT_PATTERNS) {
+    const flags = basePattern.flags.includes('g') ? basePattern.flags : `${basePattern.flags}g`;
+    const re = new RegExp(basePattern.source, flags);
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const idx = m.index;
+      const before = text.slice(Math.max(0, idx - 80), idx);
+      const after = text.slice(idx + m[0].length, idx + m[0].length + 35);
+      // Explicit negation ("nie zawsze się opłaca", "nie gwarantowany zysk") is not a promise
+      if (/\bnie\s+$/i.test(before)) continue;
+      // Skeptical editorial question ("Czy konsolidacja kredytów zawsze się opłaca?") asks critically rather than guaranteeing profit
+      if (
+        /\bzawsze\s+si[eę]\s+op[łl]aca\b/i.test(m[0]) &&
+        /\bczy\b[^.!?\n]{0,75}$/i.test(before) &&
+        /^[^.!?\n]{0,30}\?/i.test(after)
+      ) {
+        continue;
+      }
+      return m[0];
+    }
+  }
+  return null;
+}
+
 const MARKET_EXAMPLE_FRAMING_PATTERNS: ReadonlyArray<RegExp> = [
   /\bprzyk[łl]ad(?:owo|em)?\b/i,
   /\bw\s+ofercie\b/i,
@@ -697,18 +724,15 @@ export function validateEditorialCommercialClaims(
     }
 
     // Rule 7: Guaranteed profit claims in scene
-    for (const pattern of GUARANTEED_PROFIT_PATTERNS) {
-      const hit = combinedClipText.match(pattern);
-      if (hit) {
-        pushIssue({
-          code: 'GUARANTEED_PROFIT_CLAIM',
-          severity: 'critical',
-          clipIndex: clip.index,
-          message: `Scena ${clip.index} zawiera niedozwoloną obietnicę gwarantowanego zysku lub braku ryzyka ("${hit[0]}").`,
-          evidence: combinedClipText,
-        });
-        break;
-      }
+    const sceneProfitHit = findGuaranteedProfitViolation(combinedClipText);
+    if (sceneProfitHit) {
+      pushIssue({
+        code: 'GUARANTEED_PROFIT_CLAIM',
+        severity: 'critical',
+        clipIndex: clip.index,
+        message: `Scena ${clip.index} zawiera niedozwoloną obietnicę gwarantowanego zysku lub braku ryzyka ("${sceneProfitHit}").`,
+        evidence: combinedClipText,
+      });
     }
   }
 
@@ -743,17 +767,14 @@ export function validateEditorialCommercialClaims(
     script.socialMeta?.instagramReels?.caption || '',
   ].join(' | ');
 
-  for (const pattern of GUARANTEED_PROFIT_PATTERNS) {
-    const hit = globalCopyToCheck.match(pattern);
-    if (hit) {
-      pushIssue({
-        code: 'GUARANTEED_PROFIT_CLAIM',
-        severity: 'critical',
-        message: `Metadane/CTA zawierają niedozwoloną obietnicę gwarantowanego zysku ("${hit[0]}").`,
-        evidence: hit[0],
-      });
-      break;
-    }
+  const globalProfitHit = findGuaranteedProfitViolation(globalCopyToCheck);
+  if (globalProfitHit) {
+    pushIssue({
+      code: 'GUARANTEED_PROFIT_CLAIM',
+      severity: 'critical',
+      message: `Metadane/CTA zawierają niedozwoloną obietnicę gwarantowanego zysku ("${globalProfitHit}").`,
+      evidence: globalProfitHit,
+    });
   }
 
   // Rule 8: CTA cannot promise unsupported outcome
