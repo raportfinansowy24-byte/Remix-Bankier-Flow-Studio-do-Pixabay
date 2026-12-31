@@ -3213,6 +3213,7 @@ ZASADY NAPRAWY:
         ? 'Zakończ neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę”) BEZ linku afiliacyjnego.'
         : 'Użyj konkretnego czasownika payoffu („Policz w kalkulatorze”, „Porównaj oferty”, „Sprawdź ranking”) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).'
     }
+- CTA jest tekstem dla widza, nie metadanymi produkcyjnymi: NIE wpisuj do ostatniej sceny czasu filmu (np. „20 sekund”), numeru sceny, liczby ujęć ani żadnej innej nowej liczby. Liczby w CTA są dozwolone wyłącznie wtedy, gdy są potwierdzone w przypisanych newsFacts, calculation albo structuredOffer i mają jawną jednostkę oraz sensowny kontekst. Samo „20 sekund” opisujące długość Shorta nie jest faktem redakcyjnym i musi zostać usunięte.
 ${newsFactsBlock}
 ${
   activeStructuredOffer
@@ -3264,7 +3265,7 @@ ${JSON.stringify(
           model: 'gemini-3.5-flash-lite',
           contents: repairPrompt,
           config: {
-            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl.`,
+            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl. W ostatniej scenie usuń wszystkie liczby techniczne lub nieprzypisane do źródła, w szczególności czas filmu typu „20 sekund”, numer sceny i liczbę ujęć; pozostaw tylko liczby potwierdzone źródłem lub obliczeniem z jawną jednostką.`,
             responseMimeType: 'application/json',
             responseSchema: repairSchema,
           },
