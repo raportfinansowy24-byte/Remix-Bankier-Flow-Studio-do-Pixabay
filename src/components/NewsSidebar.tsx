@@ -413,13 +413,29 @@ export function NewsSidebar({
                       </p>
                     );
                   })()}
+                  {item.resolvedFromAlternativeSource && (
+                    <p className="text-[11px] text-sky-700 dark:text-sky-400 mt-1 font-medium line-clamp-1">
+                      Źródło zastępcze: {item.resolvedFromAlternativeSource.fallbackPublisher}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 leading-relaxed">
                     {item.summary
                       ? item.summary
+                      : item.contentStatus === 'title-only'
+                      ? 'Tylko nagłówek — po kliknięciu wkleisz 2–3 zdania lub liczby'
                       : 'Kliknij temat, aby automatycznie pobrać lead i liczby z artykułu.'}
                   </p>
                   {item.articleFacts && item.articleFacts.length > 0 && (
                     <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-1 tabular-nums">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {item.articleFacts.length}{' '}
+                        {item.articleFacts.length === 1
+                          ? 'liczba ze źródła'
+                          : item.articleFacts.length < 5
+                          ? 'liczby ze źródła'
+                          : 'liczb ze źródła'}
+                      </span>
+                      {' · '}
                       {item.articleFacts[0]}
                     </p>
                   )}

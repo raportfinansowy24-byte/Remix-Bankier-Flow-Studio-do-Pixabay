@@ -3,13 +3,18 @@ import {
   Award,
   Check,
   ExternalLink,
+  FileDown,
+  Pencil,
+  Pin,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  type HandyOfferEntry,
   type NewsItem,
   type OfferCatalogState,
   type OfferCategory,
@@ -51,6 +56,16 @@ interface OfferCatalogModalProps {
     eventType: 'click' | 'impression',
     targetUrl?: string,
   ) => void;
+  handyOffers?: HandyOfferEntry[];
+  onUpsertHandyOffer?: (payload: Record<string, unknown>) => Promise<void>;
+  onParseHandyOfferText?: (payload: {
+    rawText: string;
+    bank?: string;
+  }) => Promise<Partial<HandyOfferEntry> | null>;
+  onImportPortalToHandy?: () => Promise<number>;
+  onToggleHandyOffer?: (id: string, field: 'enabled' | 'priority') => Promise<void>;
+  onDeleteHandyOffer?: (id: string) => Promise<void>;
+  initialTab?: 'portal' | 'handy';
 }
 
 const OFFER_CATEGORY_OPTIONS: Array<{ value: OfferCategory; label: string }> = [
@@ -81,13 +96,45 @@ export function OfferCatalogModal({
   onAddCustomOffer,
   onDeleteCustomOffer,
   onTrackAffiliateEvent,
+  handyOffers = [],
+  onUpsertHandyOffer,
+  onParseHandyOfferText,
+  onImportPortalToHandy,
+  onToggleHandyOffer,
+  onDeleteHandyOffer,
+  initialTab = 'portal',
 }: OfferCatalogModalProps) {
+  const [activeTab, setActiveTab] = useState<'portal' | 'handy'>(initialTab);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<OfferCategory>('kredyt-gotowkowy');
   const [targetUrl, setTargetUrl] = useState('https://toomasz-money.oferty-kredytowe.pl/');
   const [keyBenefit, setKeyBenefit] = useState('');
   const [saving, setSaving] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
+
+  const [handySearch, setHandySearch] = useState('');
+  const [showHandyForm, setShowHandyForm] = useState(false);
+  const [editingHandyId, setEditingHandyId] = useState<string | null>(null);
+  const [handyRawText, setHandyRawText] = useState('');
+  const [handyParseBankHint, setHandyParseBankHint] = useState('');
+  const [parsingHandy, setParsingHandy] = useState(false);
+  const [savingHandy, setSavingHandy] = useState(false);
+  const [importingHandy, setImportingHandy] = useState(false);
+  const [handyNotice, setHandyNotice] = useState<string | null>(null);
+  const [handyError, setHandyError] = useState<string | null>(null);
+
+  const [hBank, setHBank] = useState('');
+  const [hTitle, setHTitle] = useState('');
+  const [hCategory, setHCategory] = useState<OfferCategory>('lokata-oszczednosci');
+  const [hHeadlineMetric, setHHeadlineMetric] = useState('');
+  const [hRate, setHRate] = useState('');
+  const [hBonus, setHBonus] = useState('');
+  const [hConditions, setHConditions] = useState('');
+  const [hFees, setHFees] = useState('');
+  const [hExclusions, setHExclusions] = useState('');
+  const [hValidUntil, setHValidUntil] = useState('');
+  const [hTargetUrl, setHTargetUrl] = useState('');
+  const [hSourceNote, setHSourceNote] = useState('');
 
   const [newsTypeFilter, setNewsTypeFilter] = useState<CatalogNewsTypeFilter>(() =>
     inferNewsTypeFromContext(activeNews),
@@ -98,8 +145,11 @@ export function OfferCatalogModal({
   useEffect(() => {
     if (open) {
       setNewsTypeFilter(inferNewsTypeFromContext(activeNews));
+      setActiveTab(initialTab);
+      setHandyError(null);
+      setHandyNotice(null);
     }
-  }, [open, activeNews?.id]);
+  }, [open, activeNews?.id, initialTab]);
 
   const allOffers = catalog?.offers ?? [];
 
@@ -163,6 +213,163 @@ export function OfferCatalogModal({
 
   if (!open) return null;
 
+  const resetHandyForm = () => {
+    setEditingHandyId(null);
+    setHBank('');
+    setHTitle('');
+    setHCategory('lokata-oszczednosci');
+    setHHeadlineMetric('');
+    setHRate('');
+    setHBonus('');
+    setHConditions('');
+    setHFees('');
+    setHExclusions('');
+    setHValidUntil('');
+    setHTargetUrl('');
+    setHSourceNote('');
+  };
+
+  const startEditHandyOffer = (entry: HandyOfferEntry) => {
+    setEditingHandyId(entry.id);
+    setHBank(entry.bank);
+    setHTitle(entry.title);
+    setHCategory(entry.category);
+    setHHeadlineMetric(entry.headlineMetric || '');
+    setHRate(entry.rrsoOrRatePercent !== undefined ? String(entry.rrsoOrRatePercent) : '');
+    setHBonus(entry.bonusPln !== undefined ? String(entry.bonusPln) : '');
+    setHConditions((entry.conditions || []).join('\n'));
+    setHFees((entry.fees || []).join('; '));
+    setHExclusions((entry.exclusions || []).join('; '));
+    setHValidUntil(entry.validUntil ? entry.validUntil.slice(0, 10) : '');
+    setHTargetUrl(entry.targetUrl || '');
+    setHSourceNote(entry.verifiedSourceNote || '');
+    setShowHandyForm(true);
+    setHandyError(null);
+  };
+
+  const handleParseHandyText = async () => {
+    if (!onParseHandyOfferText) return;
+    if (handyRawText.trim().length < 8) {
+      setHandyError('Wklej co najmniej krótką informację ze strony banku.');
+      return;
+    }
+    setParsingHandy(true);
+    setHandyError(null);
+    setHandyNotice(null);
+    try {
+      const parsed = await onParseHandyOfferText({
+        rawText: handyRawText.trim(),
+        bank: handyParseBankHint.trim() || undefined,
+      });
+      if (!parsed) {
+        throw new Error('Nie udało się odczytać parametrów oferty.');
+      }
+      setEditingHandyId(null);
+      if (parsed.bank) setHBank(parsed.bank);
+      if (parsed.title) setHTitle(parsed.title);
+      if (parsed.category) setHCategory(parsed.category);
+      if (parsed.headlineMetric) setHHeadlineMetric(parsed.headlineMetric);
+      setHRate(
+        parsed.rrsoOrRatePercent !== undefined ? String(parsed.rrsoOrRatePercent) : '',
+      );
+      setHBonus(parsed.bonusPln !== undefined ? String(parsed.bonusPln) : '');
+      setHConditions((parsed.conditions || []).join('\n'));
+      setHFees((parsed.fees || []).join('; '));
+      setHExclusions((parsed.exclusions || []).join('; '));
+      setHValidUntil(parsed.validUntil ? parsed.validUntil.slice(0, 10) : '');
+      if (parsed.targetUrl) setHTargetUrl(parsed.targetUrl);
+      if (parsed.verifiedSourceNote) setHSourceNote(parsed.verifiedSourceNote);
+      setShowHandyForm(true);
+      setHandyNotice('Wstępnie wypełniono formularz na podstawie tekstu — sprawdź dane i kliknij „Zapisz ofertę podręczną”.');
+    } catch (err) {
+      setHandyError(
+        err instanceof Error ? err.message : 'Błąd automatycznego odczytu oferty.',
+      );
+    } finally {
+      setParsingHandy(false);
+    }
+  };
+
+  const handleSaveHandyOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpsertHandyOffer) return;
+    if (!hBank.trim() || !hTitle.trim()) {
+      setHandyError('Podaj bank oraz nazwę oferty.');
+      return;
+    }
+    setSavingHandy(true);
+    setHandyError(null);
+    setHandyNotice(null);
+    try {
+      const rateNum = hRate.trim() ? Number(hRate.trim().replace(',', '.')) : undefined;
+      const bonusNum = hBonus.trim()
+        ? Number(hBonus.trim().replace(/\s+/g, '').replace(',', '.'))
+        : undefined;
+      await onUpsertHandyOffer({
+        ...(editingHandyId ? { id: editingHandyId } : {}),
+        bank: hBank.trim(),
+        title: hTitle.trim(),
+        category: hCategory,
+        ...(hHeadlineMetric.trim() ? { headlineMetric: hHeadlineMetric.trim() } : {}),
+        ...(rateNum !== undefined && Number.isFinite(rateNum)
+          ? { rrsoOrRatePercent: rateNum }
+          : {}),
+        ...(bonusNum !== undefined && Number.isFinite(bonusNum)
+          ? { bonusPln: bonusNum }
+          : {}),
+        conditions: hConditions
+          .split(/\n|;/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        fees: hFees
+          .split(/\n|;/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        exclusions: hExclusions
+          .split(/\n|;/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        ...(hValidUntil.trim() ? { validUntil: hValidUntil.trim() } : {}),
+        ...(hTargetUrl.trim() ? { targetUrl: hTargetUrl.trim() } : {}),
+        ...(hSourceNote.trim() ? { verifiedSourceNote: hSourceNote.trim() } : {}),
+      });
+      resetHandyForm();
+      setShowHandyForm(false);
+      setHandyRawText('');
+      setHandyNotice('Zapisano ofertę w katalogu podręcznym AI.');
+    } catch (err) {
+      setHandyError(
+        err instanceof Error ? err.message : 'Nie udało się zapisać oferty podręcznej.',
+      );
+    } finally {
+      setSavingHandy(false);
+    }
+  };
+
+  const handleImportPortalClick = async (switchToHandy = false) => {
+    if (!onImportPortalToHandy) return;
+    if (switchToHandy) {
+      setActiveTab('handy');
+    }
+    setImportingHandy(true);
+    setHandyError(null);
+    setHandyNotice(null);
+    try {
+      const count = await onImportPortalToHandy();
+      setHandyNotice(
+        count > 0
+          ? `Zaimportowano ${count} zweryfikowanych ofert z katalogu portalu.`
+          : 'Wszystkie pasujące oferty portalu są już w katalogu podręcznym.',
+      );
+    } catch (err) {
+      setHandyError(
+        err instanceof Error ? err.message : 'Nie udało się zaimportować ofert z portalu.',
+      );
+    } finally {
+      setImportingHandy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
@@ -192,12 +399,41 @@ export function OfferCatalogModal({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
-              Katalog ofert partnerskich (toomasz-money.oferty-kredytowe.pl)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
+                Katalog ofert partnerskich (toomasz-money.oferty-kredytowe.pl)
+              </h2>
+              <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('portal')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    activeTab === 'portal'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Katalog portalu ({allOffers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('handy')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                    activeTab === 'handy'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  Katalog podręczny AI ({handyOffers.length})
+                </button>
+              </div>
+            </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
-              {catalog?.syncMessage || 'Cykliczna synchronizacja co 6h'}
-              {catalog?.lastSyncedAt && (
+              {activeTab === 'handy'
+                ? 'Zweryfikowane aktualne oferty bankowe dostępne dla AI podczas pisania scenariusza (z pominięciem wygasłych)'
+                : catalog?.syncMessage || 'Cykliczna synchronizacja co 6h'}
+              {activeTab === 'portal' && catalog?.lastSyncedAt && (
                 <>
                   <span aria-hidden="true"> · </span>
                   Ostatnia: {new Date(catalog.lastSyncedAt).toLocaleTimeString('pl-PL')}
@@ -206,23 +442,68 @@ export function OfferCatalogModal({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowAddForm((prev) => !prev)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {showAddForm ? 'Ukryj formularz' : 'Dodaj ofertę'}
-            </button>
-            <button
-              type="button"
-              onClick={onSyncNow}
-              disabled={syncing}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-lg hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? 'Synchronizuję...' : 'Synchronizuj teraz'}
-            </button>
+            {activeTab === 'portal' ? (
+              <>
+                {onImportPortalToHandy && (
+                  <button
+                    type="button"
+                    onClick={() => void handleImportPortalClick(true)}
+                    disabled={importingHandy}
+                    title="Zaimportuj aktualne oferty bankowe z portalu do Katalogu podręcznego AI"
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    {importingHandy ? 'Importuję...' : 'Importuj z portalu'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm((prev) => !prev)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {showAddForm ? 'Ukryj formularz' : 'Dodaj ofertę'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onSyncNow}
+                  disabled={syncing}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-lg hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  {syncing ? 'Synchronizuję...' : 'Synchronizuj teraz'}
+                </button>
+              </>
+            ) : (
+              <>
+                {onImportPortalToHandy && (
+                  <button
+                    type="button"
+                    onClick={() => void handleImportPortalClick()}
+                    disabled={importingHandy}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    {importingHandy ? 'Importuję...' : 'Importuj z portalu'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (showHandyForm && !editingHandyId) {
+                      setShowHandyForm(false);
+                    } else {
+                      resetHandyForm();
+                      setShowHandyForm(true);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {showHandyForm && !editingHandyId ? 'Ukryj formularz' : 'Dodaj ofertę podręczną'}
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -234,6 +515,368 @@ export function OfferCatalogModal({
           </div>
         </div>
 
+        {activeTab === 'handy' ? (
+          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            {handyError && (
+              <div className="px-3.5 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                {handyError}
+              </div>
+            )}
+            {handyNotice && (
+              <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
+                {handyNotice}
+              </div>
+            )}
+
+            {/* Quick text parser */}
+            {onParseHandyOfferText && (
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50/70 dark:bg-slate-950/50 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Wklej opis ze strony banku → Auto-wypełnij parametry
+                  </h3>
+                  <input
+                    type="text"
+                    value={handyParseBankHint}
+                    onChange={(e) => setHandyParseBankHint(e.target.value)}
+                    placeholder="Opcjonalna nazwa banku (np. Toyota Bank)"
+                    className="px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <textarea
+                  rows={3}
+                  value={handyRawText}
+                  onChange={(e) => setHandyRawText(e.target.value)}
+                  placeholder="Wklej regulamin w skrócie lub tabelę ze strony banku (np. Toyota Bank Indeksowane Konto Oszczędnościowe 5,8% do 100 000 zł, ważne do 30.06.2026)..."
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 resize-y"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleParseHandyText()}
+                    disabled={parsingHandy}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-40 rounded-lg transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {parsingHandy ? 'Analizuję tekst...' : 'Wyciągnij parametry do formularza'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showHandyForm && onUpsertHandyOffer && (
+              <form
+                onSubmit={handleSaveHandyOffer}
+                className="border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-4 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {editingHandyId ? 'Edytuj ofertę podręczną AI' : 'Nowa oferta podręczna AI'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetHandyForm();
+                      setShowHandyForm(false);
+                    }}
+                    className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                  >
+                    Zamknij
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={hBank}
+                    onChange={(e) => setHBank(e.target.value)}
+                    placeholder="Bank (np. Toyota Bank)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={hTitle}
+                    onChange={(e) => setHTitle(e.target.value)}
+                    placeholder="Nazwa produktu (np. Indeksowane Konto Oszczędnościowe)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <select
+                    value={hCategory}
+                    onChange={(e) => setHCategory(e.target.value as OfferCategory)}
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  >
+                    {OFFER_CATEGORY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={hHeadlineMetric}
+                    onChange={(e) => setHHeadlineMetric(e.target.value)}
+                    placeholder="Główna stawka (np. 5,8% w skali roku)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="text"
+                    value={hRate}
+                    onChange={(e) => setHRate(e.target.value)}
+                    placeholder="Oproc. / RRSO % (np. 5,8)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="text"
+                    value={hBonus}
+                    onChange={(e) => setHBonus(e.target.value)}
+                    placeholder="Premia PLN (opcjonalnie, np. 600)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="date"
+                    value={hValidUntil}
+                    onChange={(e) => setHValidUntil(e.target.value)}
+                    title="Ważność oferty (po tej dacie AI automatycznie ją pominie)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="url"
+                    value={hTargetUrl}
+                    onChange={(e) => setHTargetUrl(e.target.value)}
+                    placeholder="Link partnerski / tmlead / strona oferty (opcjonalnie)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="text"
+                    value={hSourceNote}
+                    onChange={(e) => setHSourceNote(e.target.value)}
+                    placeholder="Notatka źródłowa (np. tabela oprocentowania banku)"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={hConditions}
+                  onChange={(e) => setHConditions(e.target.value)}
+                  placeholder="Kluczowe warunki (po jednym w linii lub rozdzielone średnikiem, np. Do 100 000 zł; Nowe środki; Kapitalizacja miesięczna)"
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={hFees}
+                    onChange={(e) => setHFees(e.target.value)}
+                    placeholder="Opłaty (opcjonalnie, rozdzielone ';')"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                  <input
+                    type="text"
+                    value={hExclusions}
+                    onChange={(e) => setHExclusions(e.target.value)}
+                    placeholder="Wykluczenia / limity (opcjonalnie, rozdzielone ';')"
+                    className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetHandyForm();
+                      setShowHandyForm(false);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Anuluj
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingHandy}
+                    className="px-4 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors"
+                  >
+                    {savingHandy ? 'Zapisuję...' : 'Zapisz ofertę podręczną'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={handySearch}
+                  onChange={(e) => setHandySearch(e.target.value)}
+                  placeholder="Filtruj oferty podręczne po banku lub stawce..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                Aktywne i aktualne: {handyOffers.filter((o) => o.enabled && (!o.validUntil || Date.parse(o.validUntil) > Date.now())).length} / {handyOffers.length}
+              </span>
+            </div>
+
+            {handyOffers.length === 0 ? (
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Katalog podręczny AI jest jeszcze pusty
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+                  Wklej parametry aktualnej oferty banku powyżej lub zaimportuj zweryfikowane oferty z katalogu portalu — AI będzie z nich korzystać inteligentnie bez zmyślania stawek.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {onImportPortalToHandy && (
+                    <button
+                      type="button"
+                      onClick={() => void handleImportPortalClick(false)}
+                      disabled={importingHandy}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-40 transition-colors"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      {importingHandy ? 'Importuję oferty...' : 'Importuj z portalu'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetHandyForm();
+                      setShowHandyForm(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Dodaj ofertę ręcznie
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {handyOffers
+                  .filter((o) => {
+                    const q = handySearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return `${o.bank} ${o.title} ${o.headlineMetric} ${o.conditions.join(' ')}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((offer) => {
+                    const expired = Boolean(offer.validUntil && Date.parse(offer.validUntil) <= Date.now());
+                    const isLocked = lockedOfferId === offer.id;
+                    return (
+                      <div
+                        key={offer.id}
+                        className={`border rounded-xl p-4 space-y-2.5 transition-colors ${
+                          expired
+                            ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 opacity-75'
+                            : isLocked
+                            ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/35'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className="font-bold text-slate-900 dark:text-slate-100">
+                                {offer.bank}
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400">
+                                · {offer.categoryLabel}
+                              </span>
+                              <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                                · {offer.headlineMetric}
+                              </span>
+                              {offer.priority === 'pinned' && (
+                                <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                  · Przypięta
+                                </span>
+                              )}
+                              {expired ? (
+                                <span className="font-semibold text-rose-700 dark:text-rose-400">
+                                  · Wygasła ({new Date(offer.validUntil!).toLocaleDateString('pl-PL')})
+                                </span>
+                              ) : offer.validUntil ? (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  · Ważna do {new Date(offer.validUntil).toLocaleDateString('pl-PL')}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {offer.title}
+                            </div>
+                            {offer.conditions.length > 0 && (
+                              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                                Warunki: {offer.conditions.join(' · ')}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {onToggleHandyOffer && (
+                              <>
+                                <label className="flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={offer.enabled}
+                                    onChange={() => void onToggleHandyOffer(offer.id, 'enabled')}
+                                    className="rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-600"
+                                  />
+                                  <span>Aktywna</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => void onToggleHandyOffer(offer.id, 'priority')}
+                                  title="Przypnij ofertę jako priorytetową dla AI"
+                                  className={`p-1.5 rounded-md border text-xs transition-colors ${
+                                    offer.priority === 'pinned'
+                                      ? 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                                  }`}
+                                >
+                                  <Pin className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => startEditHandyOffer(offer)}
+                              title="Edytuj ofertę"
+                              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            {offer.enabled && !expired && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectOfferForGenerator(offer.id)}
+                                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                                  isLocked
+                                    ? 'bg-emerald-700 text-white'
+                                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                }`}
+                              >
+                                {isLocked ? 'Wybrana' : 'Użyj w skrypcie'}
+                              </button>
+                            )}
+                            {onDeleteHandyOffer && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteHandyOffer(offer.id)}
+                                aria-label={`Usuń ofertę podręczną ${offer.title}`}
+                                className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        ) : (
+        <>
         {/* Filter & News-Type Best Match Toolbar */}
         <div className="px-6 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5">
           <div className="flex flex-wrap items-center gap-3">
@@ -855,6 +1498,8 @@ export function OfferCatalogModal({
             </>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

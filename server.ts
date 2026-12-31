@@ -19,6 +19,7 @@ import {
   extractArticleFacts,
   fetchAiCuratedViralNews,
   isPlaceholderSummaryText,
+  parseManualArticleText,
   rankNewsByOfferFit,
   searchBankierNewsWithGemini,
 } from './server/bankier.ts';
@@ -58,9 +59,19 @@ import {
   toggleOfferEnabled,
 } from './server/offers.ts';
 import {
+  clearUnifiedCatalogCache,
   getUnifiedOfferCatalog,
   resolveOfferDecisionSnapshot,
 } from './server/offerDecision.ts';
+import {
+  deleteHandyOffer,
+  importPortalOffersToHandy,
+  loadHandyOffersCatalog,
+  parseHandyOfferFromText,
+  selectRelevantHandyOffers,
+  toggleHandyOfferField,
+  upsertHandyOffer,
+} from './server/handyOffers.ts';
 import {
   checkStructuredOfferFreshness,
   revalidateOfferBeforeApproval,
@@ -513,6 +524,199 @@ async function bootstrap() {
           : 'Nie udało się automatycznie pobrać treści i liczb ze strony artykułu.';
       res.status(502).json({ error: message });
     }
+  });
+
+  app.post('/api/news/parse-pasted', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        title?: unknown;
+        rawText?: unknown;
+        url?: unknown;
+        publisherName?: unknown;
+      };
+      const rawText = typeof body.rawText === 'string' ? body.rawText.trim() : '';
+      if (!rawText || rawText.length < 15) {
+        res.status(400).json({ error: 'Wklej co najmniej 1–2 zdania lub tabelkę z liczbami ze strony źródłowej.' });
+        return;
+      }
+      const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      if (rawUrl && !isValidHttpSourceUrl(rawUrl)) {
+        res.status(400).json({ error: 'Podany adres URL źródła musi zaczynać się od http:// lub https://.' });
+        return;
+      }
+
+      const title =
+        typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim()
+          : 'Wklejony artykuł źródłowy';
+      const publisherName =
+        typeof body.publisherName === 'string' && body.publisherName.trim()
+          ? body.publisherName.trim().slice(0, 80)
+          : undefined;
+
+      const parsedItem = parseManualArticleText({
+        title,
+        rawText: rawText.slice(0, 12000),
+        url: rawUrl || undefined,
+        publisherName,
+      });
+      const handyMatches = selectRelevantHandyOffers({
+        title: parsedItem.title,
+        summary: parsedItem.summary,
+        category: parsedItem.category,
+        limit: 3,
+      });
+
+      res.json({
+        item: parsedItem,
+        handyMatches,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Nie udało się przeanalizować wklejonego tekstu.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get('/api/handy-offers', (_req, res) => {
+    res.json(loadHandyOffersCatalog());
+  });
+
+  app.post('/api/handy-offers/parse-text', (req, res) => {
+    const body = (req.body ?? {}) as {
+      rawText?: unknown;
+      bank?: unknown;
+      category?: unknown;
+      targetUrl?: unknown;
+      verifiedSourceNote?: unknown;
+    };
+    const rawText = typeof body.rawText === 'string' ? body.rawText.trim() : '';
+    if (!rawText || rawText.length < 8) {
+      res.status(400).json({ error: 'Wklej opis lub parametry oferty bankowej do automatycznego odczytu.' });
+      return;
+    }
+    const parsed = parseHandyOfferFromText(rawText.slice(0, 8000), {
+      bank: typeof body.bank === 'string' ? body.bank : undefined,
+      category: typeof body.category === 'string' ? (body.category as OfferCategory) : undefined,
+      targetUrl: typeof body.targetUrl === 'string' ? body.targetUrl : undefined,
+      verifiedSourceNote: typeof body.verifiedSourceNote === 'string' ? body.verifiedSourceNote : undefined,
+    });
+    res.json({ parsed });
+  });
+
+  app.post('/api/handy-offers/import-portal', async (_req, res) => {
+    try {
+      const portal = await ensureInitialOfferSync().catch(() => getOfferCatalog());
+      const result = importPortalOffersToHandy(portal.offers);
+      clearUnifiedCatalogCache();
+      res.json({
+        ...result.state,
+        importedCount: result.importedCount,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Nie udało się zaimportować ofert z katalogu portalu.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/handy-offers/match', (req, res) => {
+    const body = (req.body ?? {}) as {
+      title?: unknown;
+      summary?: unknown;
+      category?: unknown;
+      limit?: unknown;
+    };
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title) {
+      res.json({ matches: [] });
+      return;
+    }
+    const limitNum = typeof body.limit === 'number' && Number.isFinite(body.limit)
+      ? Math.min(8, Math.max(1, Math.round(body.limit)))
+      : 3;
+    const matches = selectRelevantHandyOffers({
+      title,
+      summary: typeof body.summary === 'string' ? body.summary : '',
+      category: typeof body.category === 'string' ? body.category : undefined,
+      limit: limitNum,
+    });
+    res.json({ matches });
+  });
+
+  app.post('/api/handy-offers', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const bank = typeof body.bank === 'string' ? body.bank.trim() : '';
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const category = (typeof body.category === 'string' ? body.category : 'konto-osobiste') as OfferCategory;
+      if (!bank || !title) {
+        res.status(400).json({ error: 'Wymagane pola oferty podręcznej: bank oraz nazwa oferty.' });
+        return;
+      }
+
+      const rawTargetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+      if (rawTargetUrl && !isValidHttpSourceUrl(rawTargetUrl)) {
+        res.status(400).json({ error: 'Link docelowy oferty musi zaczynać się od http:// lub https://.' });
+        return;
+      }
+
+      const rrsoNum =
+        typeof body.rrsoOrRatePercent === 'number' && Number.isFinite(body.rrsoOrRatePercent)
+          ? body.rrsoOrRatePercent
+          : typeof body.rrsoOrRatePercent === 'string' && body.rrsoOrRatePercent.trim()
+          ? Number(body.rrsoOrRatePercent.replace(',', '.'))
+          : undefined;
+      const bonusNum =
+        typeof body.bonusPln === 'number' && Number.isFinite(body.bonusPln)
+          ? body.bonusPln
+          : typeof body.bonusPln === 'string' && body.bonusPln.trim()
+          ? Number(body.bonusPln.replace(/\s+/g, '').replace(',', '.'))
+          : undefined;
+
+      const splitLines = (val: unknown): string[] | undefined => {
+        if (Array.isArray(val)) return val.map((x) => String(x));
+        if (typeof val === 'string' && val.trim()) {
+          return val.split(/\n|;/).map((s) => s.trim()).filter(Boolean);
+        }
+        return undefined;
+      };
+
+      const state = upsertHandyOffer({
+        ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
+        bank,
+        title,
+        category,
+        ...(typeof body.headlineMetric === 'string' ? { headlineMetric: body.headlineMetric } : {}),
+        ...(rrsoNum !== undefined && Number.isFinite(rrsoNum) ? { rrsoOrRatePercent: rrsoNum } : {}),
+        ...(bonusNum !== undefined && Number.isFinite(bonusNum) ? { bonusPln: bonusNum } : {}),
+        ...(splitLines(body.conditions) ? { conditions: splitLines(body.conditions) } : {}),
+        ...(splitLines(body.fees) ? { fees: splitLines(body.fees) } : {}),
+        ...(splitLines(body.exclusions) ? { exclusions: splitLines(body.exclusions) } : {}),
+        ...(rawTargetUrl ? { targetUrl: rawTargetUrl } : {}),
+        ...(typeof body.verifiedSourceNote === 'string' ? { verifiedSourceNote: body.verifiedSourceNote } : {}),
+        ...(Array.isArray(body.keywords) ? { keywords: body.keywords.map((k) => String(k)) } : {}),
+        ...(typeof body.validUntil === 'string' ? { validUntil: body.validUntil } : {}),
+        ...(body.priority === 'pinned' || body.priority === 'normal' ? { priority: body.priority } : {}),
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      });
+      clearUnifiedCatalogCache();
+      res.json(state);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Nie udało się zapisać oferty podręcznej.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.patch('/api/handy-offers/:id/toggle', (req, res) => {
+    const field = req.body?.field === 'priority' ? 'priority' : 'enabled';
+    const state = toggleHandyOfferField(req.params.id, field);
+    clearUnifiedCatalogCache();
+    res.json(state);
+  });
+
+  app.delete('/api/handy-offers/:id', (req, res) => {
+    const state = deleteHandyOffer(req.params.id);
+    clearUnifiedCatalogCache();
+    res.json(state);
   });
 
   app.get('/api/offers', async (_req, res) => {
@@ -991,6 +1195,7 @@ async function bootstrap() {
         offerRelevance: body.offerRelevance,
         calculation: body.calculation,
         allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
+        ...(Array.isArray(body.handyOffersContext) ? { handyOffersContext: body.handyOffersContext } : {}),
         useSearchGrounding: false, // Source grounding is handled by RSS/article fetch; never call Google Search.
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
         ...(systemPromptDirective ? { systemPromptDirective } : {}),

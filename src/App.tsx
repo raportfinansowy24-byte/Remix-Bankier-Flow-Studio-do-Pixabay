@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Clapperboard, LogOut, Mic, Moon, Newspaper, Smartphone, Sun, Tag } from 'lucide-react';
+import { Bot, Clapperboard, FileDown, LogOut, Mic, Moon, Newspaper, Smartphone, Sparkles, Sun, Tag } from 'lucide-react';
 import {
   type AffiliateOffer,
   type AssembledVideoResult,
@@ -9,6 +9,8 @@ import {
   type FailoverNotice,
   type GeneratedScript,
   type GeneratedTtsResult,
+  type HandyOfferEntry,
+  type HandyOffersCatalogState,
   type HookFormula,
   type MatchedOfferResult,
   type MatchedStockVideoClip,
@@ -371,9 +373,16 @@ function StudioApp({
   } | null>(null);
 
   const [catalog, setCatalog] = useState<OfferCatalogState | null>(null);
+  const [handyOffers, setHandyOffers] = useState<HandyOfferEntry[]>([]);
+  const [matchingHandyOffers, setMatchingHandyOffers] = useState<
+    Array<{ offer: HandyOfferEntry; score: number; reason: string }>
+  >([]);
   const [syncingOffers, setSyncingOffers] = useState(false);
   const [offerSyncError, setOfferSyncError] = useState<string | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalogInitialTab, setCatalogInitialTab] = useState<'portal' | 'handy'>('portal');
+  const [importingPortalToHandy, setImportingPortalToHandy] = useState(false);
+  const [portalToHandyStatus, setPortalToHandyStatus] = useState<string | null>(null);
   const [previewMatch, setPreviewMatch] = useState<{
     offer: AffiliateOffer;
     score: number;
@@ -796,12 +805,25 @@ function StudioApp({
     }
   };
 
+  const loadHandyOffers = async () => {
+    try {
+      const res = await fetchWithTransientRetry('/api/handy-offers', { cache: 'no-store' });
+      if (res.ok) {
+        const data: HandyOffersCatalogState = await parseJsonResponse(res);
+        setHandyOffers(Array.isArray(data?.offers) ? data.offers : []);
+      }
+    } catch {
+      // ignore initial handy catalog load error
+    }
+  };
+
   useEffect(() => {
     void loadNews();
   }, []);
 
   useEffect(() => {
     void loadOffers();
+    void loadHandyOffers();
   }, []);
 
   useEffect(() => {
@@ -846,6 +868,34 @@ function StudioApp({
 
     return () => controller.abort();
   }, [activeNews, catalog]);
+
+  useEffect(() => {
+    if (!activeNews) {
+      setMatchingHandyOffers([]);
+      return;
+    }
+    const controller = new AbortController();
+    apiFetch('/api/handy-offers/match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: activeNews.title,
+        summary: activeNews.summary,
+        category: activeNews.category,
+        limit: 3,
+      }),
+      signal: controller.signal,
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        setMatchingHandyOffers(Array.isArray(data?.matches) ? data.matches : []);
+      })
+      .catch(() => {
+        // ignore abort
+      });
+
+    return () => controller.abort();
+  }, [activeNews, handyOffers]);
 
   const handleSearchBankier = async (query: string) => {
     setSearchingNews(true);
@@ -1007,6 +1057,122 @@ function StudioApp({
     });
     if (res.ok) {
       setCatalog(await parseJsonResponse(res));
+    }
+  };
+
+  const handleApplyPastedSourceText = async (rawText: string, customUrl?: string) => {
+    if (!activeNews) return;
+    const targetId = activeNews.id;
+    const res = await apiFetch('/api/news/parse-pasted', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: activeNews.title,
+        rawText,
+        url: customUrl || activeNews.link,
+        publisherName: activeNews.publisherName,
+      }),
+    });
+    const data = (await parseJsonResponse(res)) as {
+      item?: NewsItem;
+      handyMatches?: Array<{ offer: HandyOfferEntry; score: number; reason: string }>;
+      error?: string;
+    };
+    if (!res.ok || !data?.item) {
+      throw new Error(data?.error || 'Nie udało się wyciągnąć liczb z wklejonego tekstu.');
+    }
+
+    const parsed = data.item;
+    const patchNews = (prevItem: NewsItem): NewsItem => ({
+      ...prevItem,
+      summary: parsed.summary,
+      articleFacts: parsed.articleFacts,
+      contentStatus: parsed.contentStatus ?? 'full',
+      hasVerifiedNumbers: parsed.hasVerifiedNumbers ?? true,
+      ...(customUrl?.trim() ? { link: customUrl.trim() } : {}),
+      ...(parsed.publisherName ? { publisherName: parsed.publisherName } : {}),
+    });
+
+    setNewsItems((prev) => prev.map((n) => (n.id === targetId ? patchNews(n) : n)));
+    setActiveNews((curr) => (curr && curr.id === targetId ? patchNews(curr) : curr));
+    if (Array.isArray(data.handyMatches)) {
+      setMatchingHandyOffers(data.handyMatches);
+    }
+    setGenError(null);
+  };
+
+  const handleUpsertHandyOffer = async (payload: Record<string, unknown>) => {
+    const res = await apiFetch('/api/handy-offers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonResponse(res);
+    if (!res.ok) {
+      throw new Error(data?.error || 'Nie udało się zapisać oferty podręcznej.');
+    }
+    setHandyOffers(Array.isArray(data?.offers) ? data.offers : []);
+  };
+
+  const handleParseHandyOfferText = async (payload: { rawText: string; bank?: string }) => {
+    const res = await apiFetch('/api/handy-offers/parse-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonResponse(res);
+    if (!res.ok) {
+      throw new Error(data?.error || 'Nie udało się odczytać parametrów z tekstu.');
+    }
+    return (data?.parsed ?? null) as Partial<HandyOfferEntry> | null;
+  };
+
+  const handleImportPortalToHandy = async (): Promise<number> => {
+    setImportingPortalToHandy(true);
+    setPortalToHandyStatus(null);
+    try {
+      const res = await apiFetch('/api/handy-offers/import-portal', { method: 'POST' });
+      const data = await parseJsonResponse(res);
+      if (!res.ok) {
+        const message = data?.error || 'Nie udało się zaimportować ofert z portalu.';
+        setPortalToHandyStatus(message);
+        throw new Error(message);
+      }
+      setHandyOffers(Array.isArray(data?.offers) ? data.offers : []);
+      const count = Number(data?.importedCount || 0);
+      setPortalToHandyStatus(
+        count > 0
+          ? `Zaimportowano ${count} zweryfikowanych ofert do katalogu podręcznego AI.`
+          : 'Wszystkie pasujące oferty portalu są już w katalogu podręcznym.',
+      );
+      return count;
+    } finally {
+      setImportingPortalToHandy(false);
+    }
+  };
+
+  const handleToggleHandyOffer = async (id: string, field: 'enabled' | 'priority') => {
+    const res = await apiFetch(`/api/handy-offers/${encodeURIComponent(id)}/toggle`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ field }),
+    });
+    if (res.ok) {
+      const data = await parseJsonResponse(res);
+      setHandyOffers(Array.isArray(data?.offers) ? data.offers : []);
+    }
+  };
+
+  const handleDeleteHandyOffer = async (id: string) => {
+    const res = await apiFetch(`/api/handy-offers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      const data = await parseJsonResponse(res);
+      setHandyOffers(Array.isArray(data?.offers) ? data.offers : []);
+      if (lockedOfferId === id) {
+        setLockedOfferId('');
+      }
     }
   };
 
@@ -1894,6 +2060,9 @@ function StudioApp({
           sceneCountMode,
           offerMode,
           lockedOfferId: lockedOfferId || undefined,
+          ...(handyOffers.some((o) => o.enabled)
+            ? { handyOffersContext: handyOffers.filter((o) => o.enabled) }
+            : {}),
           useSearchGrounding: false,
           selectedAssets: [],
           systemPromptDirective:
@@ -2701,7 +2870,10 @@ function StudioApp({
             </button>
             <button
               type="button"
-              onClick={() => setCatalogOpen(true)}
+              onClick={() => {
+                setCatalogInitialTab('portal');
+                setCatalogOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Tag className="w-3.5 h-3.5 shrink-0" />
@@ -2772,7 +2944,14 @@ function StudioApp({
                   }, 60);
                 }
               }}
+              onApplyPastedSourceText={handleApplyPastedSourceText}
             offers={catalog?.offers ?? []}
+            handyOffers={handyOffers}
+            matchingHandyOffers={matchingHandyOffers}
+            onOpenHandyCatalog={() => {
+              setCatalogInitialTab('handy');
+              setCatalogOpen(true);
+            }}
             previewMatch={previewMatch}
             hookFormula={hookFormula}
             onHookFormulaChange={setHookFormula}
@@ -2902,7 +3081,8 @@ function StudioApp({
                 script?.offerDecisionSnapshot?.displayLabel ??
                 script?.matchedOffer?.title ??
                 (lockedOfferId
-                  ? catalog?.offers.find((o) => o.id === lockedOfferId)?.title
+                  ? catalog?.offers.find((o) => o.id === lockedOfferId)?.title ??
+                    handyOffers.find((o) => o.id === lockedOfferId)?.title
                   : null) ??
                 previewMatch?.offer?.title ??
                 null
@@ -2926,7 +3106,10 @@ function StudioApp({
                   </h3>
                   <button
                     type="button"
-                    onClick={() => setCatalogOpen(true)}
+                    onClick={() => {
+                      setCatalogInitialTab('portal');
+                      setCatalogOpen(true);
+                    }}
                     className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 whitespace-nowrap"
                   >
                     Zarządzaj
@@ -2936,16 +3119,53 @@ function StudioApp({
                   toomasz-money.oferty-kredytowe.pl
                   <span aria-hidden="true"> · </span>
                   Aktywnych: {catalog?.offers.filter((o) => o.enabled).length ?? 0}
+                  <span aria-hidden="true"> · </span>
+                  Podręczne AI: {handyOffers.filter((o) => o.enabled).length}
                 </p>
                 {lockedOfferId && (() => {
-                  const locked = catalog?.offers.find((o) => o.id === lockedOfferId);
-                  if (!locked) return null;
+                  const lockedPortal = catalog?.offers.find((o) => o.id === lockedOfferId);
+                  const lockedHandy = handyOffers.find((o) => o.id === lockedOfferId);
+                  const lockedName = lockedPortal
+                    ? lockedPortal.title
+                    : lockedHandy
+                    ? `${lockedHandy.bank} · ${lockedHandy.title}`
+                    : null;
+                  if (!lockedName) return null;
                   return (
                     <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">
-                      Wybrana: {locked.title}
+                      Wybrana: {lockedName}
                     </p>
                   );
                 })()}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleImportPortalToHandy().catch(() => {});
+                    }}
+                    disabled={importingPortalToHandy}
+                    className="flex-1 min-w-[140px] py-1.5 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <FileDown className="w-3.5 h-3.5 shrink-0" />
+                    {importingPortalToHandy ? 'Importuję...' : 'Importuj z portalu'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatalogInitialTab('handy');
+                      setCatalogOpen(true);
+                    }}
+                    className="py-1.5 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800/80 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    Podręczne AI
+                  </button>
+                </div>
+                {portalToHandyStatus && (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400 leading-snug">
+                    {portalToHandyStatus}
+                  </p>
+                )}
                 {liveAvailable && (
                   <button
                     type="button"
@@ -3016,7 +3236,10 @@ function StudioApp({
           </button>
           <button
             type="button"
-            onClick={() => setCatalogOpen(true)}
+            onClick={() => {
+              setCatalogInitialTab('portal');
+              setCatalogOpen(true);
+            }}
             className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap transition-colors"
           >
             <Tag className="w-4 h-4 shrink-0" />
@@ -3046,6 +3269,13 @@ function StudioApp({
           onTrackAffiliateEvent={(offerId, eventType, targetUrl) =>
             void handleTrackAffiliateEvent(offerId, eventType, targetUrl)
           }
+          handyOffers={handyOffers}
+          onUpsertHandyOffer={handleUpsertHandyOffer}
+          onParseHandyOfferText={handleParseHandyOfferText}
+          onImportPortalToHandy={handleImportPortalToHandy}
+          onToggleHandyOffer={handleToggleHandyOffer}
+          onDeleteHandyOffer={handleDeleteHandyOffer}
+          initialTab={catalogInitialTab}
         />
       </Suspense>
 

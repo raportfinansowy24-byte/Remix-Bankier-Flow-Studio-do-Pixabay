@@ -27,6 +27,7 @@ import {
   toStructuredOfferSnapshot,
 } from './freshnessGuard.ts';
 import { ensureInitialOfferSync, getOfferCatalog } from './offers.ts';
+import { toUnifiedOfferRecordsFromHandyOffers } from './handyOffers.ts';
 
 export const PRODUCT_CARD_THRESHOLD = 80;
 export const CONDITIONAL_PRODUCT_CARD_THRESHOLD = 60;
@@ -1229,22 +1230,63 @@ export function normalizeUnifiedRecords(
   };
 }
 
+function mergeHandyOffersIntoCatalog(
+  baseCatalog: UnifiedOfferCatalog,
+  nowMs: number = Date.now(),
+): UnifiedOfferCatalog {
+  const handyRecords = toUnifiedOfferRecordsFromHandyOffers(nowMs, baseCatalog.sourceVersion);
+  if (handyRecords.length === 0) {
+    return baseCatalog;
+  }
+
+  const handyDigest = crypto
+    .createHash('sha1')
+    .update(
+      JSON.stringify(
+        handyRecords.map((r) => [
+          r.id,
+          r.enabled,
+          r.providerId,
+          r.updatedAt,
+          r.validUntil || '',
+          r.keyBenefit,
+        ]),
+      ),
+    )
+    .digest('hex')
+    .slice(0, 8);
+
+  const mergedVersion = `${baseCatalog.sourceVersion}-h${handyDigest}`;
+  const handyIds = new Set(handyRecords.map((r) => r.id));
+
+  return {
+    ...baseCatalog,
+    sourceVersion: mergedVersion,
+    offers: [
+      ...handyRecords.map((r) => ({ ...r, sourceVersion: mergedVersion })),
+      ...baseCatalog.offers.filter((o) => !handyIds.has(o.id)),
+    ],
+  };
+}
+
 export async function getUnifiedOfferCatalog(
   forceRefresh = false,
   options?: { persistDiskCache?: boolean },
 ): Promise<UnifiedOfferCatalog> {
-  if (!forceRefresh && unifiedCatalogCache && Date.parse(unifiedCatalogCache.expiresAt) > Date.now()) {
-    return unifiedCatalogCache;
+  const nowMs = Date.now();
+  if (!forceRefresh && unifiedCatalogCache && Date.parse(unifiedCatalogCache.expiresAt) > nowMs) {
+    return mergeHandyOffersIntoCatalog(unifiedCatalogCache, nowMs);
   }
   if (!forceRefresh) {
     const disk = readDiskCatalogCache();
     if (disk) {
       unifiedCatalogCache = disk;
-      return disk;
+      return mergeHandyOffersIntoCatalog(disk, nowMs);
     }
   }
   if (!forceRefresh && unifiedInFlight) {
-    return unifiedInFlight;
+    const resolved = await unifiedInFlight;
+    return mergeHandyOffersIntoCatalog(resolved, Date.now());
   }
 
   unifiedInFlight = (async () => {
@@ -1252,9 +1294,9 @@ export async function getUnifiedOfferCatalog(
       getComparatorCatalog(),
       ensureInitialOfferSync().catch(() => getOfferCatalog()),
     ]);
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const expiresIso = new Date(nowMs + UNIFIED_CATALOG_TTL_MS).toISOString();
+    const refreshedMs = Date.now();
+    const nowIso = new Date(refreshedMs).toISOString();
+    const expiresIso = new Date(refreshedMs + UNIFIED_CATALOG_TTL_MS).toISOString();
     const { records, sourceVersion } = normalizeUnifiedRecords(
       comparatorCatalog,
       feedCatalog.offers,
@@ -1284,15 +1326,16 @@ export async function getUnifiedOfferCatalog(
     unifiedInFlight = null;
   });
 
-  return unifiedInFlight;
+  const baseUnified = await unifiedInFlight;
+  return mergeHandyOffersIntoCatalog(baseUnified, Date.now());
 }
 
 export function getSyncCachedUnifiedCatalog(): UnifiedOfferCatalog | null {
-  if (unifiedCatalogCache) return unifiedCatalogCache;
+  if (unifiedCatalogCache) return mergeHandyOffersIntoCatalog(unifiedCatalogCache);
   const disk = readDiskCatalogCache();
   if (disk) {
     unifiedCatalogCache = disk;
-    return disk;
+    return mergeHandyOffersIntoCatalog(disk);
   }
   return null;
 }
@@ -1390,9 +1433,11 @@ function scoreUnifiedOfferForNews(
 ): { score: number; directProductMatch: boolean } {
   const titleLower = title.toLowerCase();
   const summaryLower = summary.toLowerCase();
-  const matchingCatSpec = CATEGORY_OR_CALCULATOR_REGISTRY.find(
-    (s) => s.offerCategory === offer.category,
-  );
+  const matchingCatSpec =
+    CATEGORY_OR_CALCULATOR_REGISTRY.find(
+      (s) => s.offerCategory === offer.category && s.kind === 'category',
+    ) ??
+    CATEGORY_OR_CALCULATOR_REGISTRY.find((s) => s.offerCategory === offer.category);
   const keywords = matchingCatSpec?.keywords ?? offer.newsKeywords;
 
   let topicScore = 0;
@@ -1409,7 +1454,7 @@ function scoreUnifiedOfferForNews(
     else if (summaryLower.includes(kwLower)) productAnchorScore += 6;
   }
 
-  const offerTitleNormalized = normalizeTitleKey(offer.title);
+  const offerTitleNormalized = normalizeTitleKey(`${offer.providerName || ''} ${offer.title}`);
   const newsNormalized = normalizeTitleKey(`${title} ${summary}`);
   const bankNames = ['pko', 'pekao', 'ing', 'santander', 'mbank', 'millennium', 'alior', 'bnp', 'citi', 'velobank', 'velo', 'nest', 'credit agricole', 'toyota bank', 'inbank', 'raiffeisen'];
   let explicitBrandMatch = false;
@@ -1502,9 +1547,11 @@ export function assessOfferRelevance(params: {
 
   const titleLower = title.toLowerCase();
   const summaryLower = summary.toLowerCase();
-  const matchingCatSpec = CATEGORY_OR_CALCULATOR_REGISTRY.find(
-    (s) => s.offerCategory === offer.category,
-  );
+  const matchingCatSpec =
+    CATEGORY_OR_CALCULATOR_REGISTRY.find(
+      (s) => s.offerCategory === offer.category && s.kind === 'category',
+    ) ??
+    CATEGORY_OR_CALCULATOR_REGISTRY.find((s) => s.offerCategory === offer.category);
   const keywords = matchingCatSpec?.keywords ?? offer.newsKeywords;
   let titleHits = 0;
   let summaryHits = 0;

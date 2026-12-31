@@ -61,6 +61,7 @@ import {
   resolveOfferDecisionSyncFromCatalog,
   validateEndCardReadability,
 } from './offerDecision.ts';
+import { selectRelevantHandyOffers } from './handyOffers.ts';
 
 export function isEditorialCommercialV2Enabled(): boolean {
   const raw = String(process.env.EDITORIAL_COMMERCIAL_INTELLIGENCE_V2 ?? 'true')
@@ -1748,6 +1749,34 @@ export async function transformNewsToScript(
       ? `\n=== WYODĘBNIONE TWARDE LICZBY I FAKTY Z ARTYKUŁU ===\n${req.articleFacts.map((f) => `- ${f}`).join('\n')}`
       : '';
 
+  const selectedHandyOffers = req.handyOffersContext?.length
+    ? req.handyOffersContext.slice(0, 3).map((offer) => ({
+        offer,
+        score: offer.priority === 'pinned' ? 75 : 55,
+        reason: 'przekazano w kontekście sesji',
+      }))
+    : selectRelevantHandyOffers({
+        title: req.articleTitle,
+        summary: req.articleText,
+        category: req.articleCategory,
+        limit: 3,
+      });
+
+  const handyOffersContextBlock =
+    selectedHandyOffers.length > 0 && req.offerMode !== 'none'
+      ? `\n=== KATALOG OFERT PODRĘCZNYCH AKTUALNYCH (KONTEKST OPERATORA) ===\n` +
+        selectedHandyOffers
+          .map(
+            ({ offer, reason }, idx) =>
+              `${idx + 1}. [${offer.bank} | ${offer.categoryLabel} | ${reason}${offer.validUntil ? ` | ważna do ${offer.validUntil.slice(0, 10)}` : ''}] ${offer.title} — ${offer.headlineMetric}. Warunki: ${offer.conditions.slice(0, 3).join('; ')}${offer.fees?.length ? ` | Opłaty: ${offer.fees.join('; ')}` : ''}${offer.exclusions?.length ? ` | Wyłączenia: ${offer.exclusions.join('; ')}` : ''}`,
+          )
+          .join('\n') +
+        `\nZASADY UŻYCIA KATALOGU PODRĘCZNEGO:\n` +
+        `- NIE mieszaj liczb z ofert podręcznych do scen newsowych ("dataOrigin": "news") — fakty newsa pochodzą wyłącznie z "newsFacts[]".\n` +
+        `- Jeśli aktywna jest migawka "structuredOffer" powiązana z ofertą z tego katalogu, użyj jej dokładnych parametrów i warunków w scenach "market_example" i "conditions" ("dataOrigin": "offer").\n` +
+        `- Jeśli brak aktywnej karty produktowej ("structuredOffer": null), NIE promuj wprost pojedynczego banku w CTA — wskaż porównanie kategorii lub kalkulator na raport-finansowy24.pl.`
+      : '';
+
   const v2DataSplitBlock = v2Enabled
     ? `
 === IZOLOWANE BLOKI DANYCH V2 (NIE MIESZAJ ŹRÓDEŁ!) ===
@@ -1828,7 +1857,7 @@ ${
 Tytuł: ${req.articleTitle}
 Kategoria: ${req.articleCategory || 'wiadomosci'}
 Treść: ${req.articleText}
-${req.articleUrl ? `URL: ${req.articleUrl}` : ''}${extractedFactsBlock}
+${req.articleUrl ? `URL: ${req.articleUrl}` : ''}${extractedFactsBlock}${handyOffersContextBlock}
 ${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${groundedFactsSummary}` : ''}${v2DataSplitBlock}
 
 === PARAMETRY GENERACJI ===

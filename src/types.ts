@@ -289,6 +289,12 @@ export interface NewsItem {
   finalNewsScore?: number;
   viralScore?: number;
   viralReason?: string;
+  resolvedFromAlternativeSource?: {
+    originalTitle: string;
+    originalLink?: string;
+    fallbackPublisher: string;
+    reason: string;
+  };
   offerFit?: {
     score: number;
     status: 'strong' | 'possible' | 'informational';
@@ -302,6 +308,36 @@ export interface NewsItem {
     sourceVersion?: string;
     reason: string;
   };
+}
+
+export type HandyOfferPriority = 'normal' | 'pinned';
+
+export interface HandyOfferEntry {
+  id: string;
+  bank: string;
+  providerId?: string;
+  title: string;
+  category: OfferCategory;
+  categoryLabel: string;
+  headlineMetric: string;
+  rrsoOrRatePercent?: number;
+  bonusPln?: number;
+  conditions: string[];
+  fees?: string[];
+  exclusions?: string[];
+  targetUrl?: string;
+  verifiedSourceNote?: string;
+  keywords: string[];
+  validUntil?: string;
+  priority: HandyOfferPriority;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HandyOffersCatalogState {
+  offers: HandyOfferEntry[];
+  updatedAt: string;
 }
 
 export interface AffiliateLinkMetrics {
@@ -1004,6 +1040,7 @@ export interface ScriptGenerationRequest {
   offerRelevance?: OfferRelevanceAssessment;
   calculation?: FinancialCalculation | null;
   allowConditionalOffer60To79?: boolean;
+  handyOffersContext?: HandyOfferEntry[];
 }
 
 export type GeminiTtsVoice = 'Charon' | 'Kore' | 'Puck' | 'Fenrir' | 'Zephyr';

@@ -45,6 +45,7 @@ import {
   type CaptionStyle,
   type CtaDecisionMode,
   type GeneratedScript,
+  type HandyOfferEntry,
   type HookFormula,
   type NewsItem,
   type OfferDecisionSnapshot,
@@ -75,7 +76,11 @@ interface ScriptWorkbenchProps {
   activeNews: NewsItem | null;
   enrichingActiveNews?: boolean;
   onRequestManualInput?: () => void;
+  onApplyPastedSourceText?: (rawText: string, customUrl?: string) => Promise<void>;
   offers: AffiliateOffer[];
+  handyOffers?: HandyOfferEntry[];
+  matchingHandyOffers?: Array<{ offer: HandyOfferEntry; score: number; reason: string }>;
+  onOpenHandyCatalog?: () => void;
   previewMatch: { offer: AffiliateOffer; score: number } | null;
   hookFormula: HookFormula;
   onHookFormulaChange: (v: HookFormula) => void;
@@ -201,7 +206,11 @@ export function ScriptWorkbench({
   activeNews,
   enrichingActiveNews = false,
   onRequestManualInput,
+  onApplyPastedSourceText,
   offers,
+  handyOffers = [],
+  matchingHandyOffers = [],
+  onOpenHandyCatalog,
   previewMatch,
   hookFormula,
   onHookFormulaChange,
@@ -271,6 +280,32 @@ export function ScriptWorkbench({
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [showInlinePasteDrawer, setShowInlinePasteDrawer] = useState(false);
+  const [inlinePasteText, setInlinePasteText] = useState('');
+  const [inlinePasteUrl, setInlinePasteUrl] = useState('');
+  const [applyingInlinePaste, setApplyingInlinePaste] = useState(false);
+  const [inlinePasteError, setInlinePasteError] = useState<string | null>(null);
+
+  const handleApplyInlinePaste = async () => {
+    if (!onApplyPastedSourceText) return;
+    if (inlinePasteText.trim().length < 15) {
+      setInlinePasteError('Wklej co najmniej 1–2 zdania lub fragment tabelki ze strony artykułu.');
+      return;
+    }
+    setApplyingInlinePaste(true);
+    setInlinePasteError(null);
+    try {
+      await onApplyPastedSourceText(inlinePasteText.trim(), inlinePasteUrl.trim() || undefined);
+      setShowInlinePasteDrawer(false);
+      setInlinePasteText('');
+    } catch (err) {
+      setInlinePasteError(
+        err instanceof Error ? err.message : 'Nie udało się odczytać wklejonego tekstu.',
+      );
+    } finally {
+      setApplyingInlinePaste(false);
+    }
+  };
 
   const effectiveCtaMode: CtaDecisionMode =
     script?.offerDecisionSnapshot?.ctaMode ??
@@ -579,15 +614,23 @@ export function ScriptWorkbench({
                   </>
                 )}
                 {(() => {
-                  const lockedOffer = lockedOfferId
+                  const lockedPortal = lockedOfferId
                     ? offers.find((o) => o.id === lockedOfferId) ?? null
                     : null;
-                  if (lockedOffer && offerMode !== 'none') {
+                  const lockedHandy = lockedOfferId
+                    ? handyOffers.find((o) => o.id === lockedOfferId) ?? null
+                    : null;
+                  const lockedLabel = lockedPortal
+                    ? lockedPortal.title
+                    : lockedHandy
+                    ? `${lockedHandy.bank} · ${lockedHandy.title}`
+                    : null;
+                  if (lockedLabel && offerMode !== 'none') {
                     return (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="text-emerald-700 dark:text-emerald-400 font-semibold min-w-0 [overflow-wrap:anywhere]">
-                          Oferta: {lockedOffer.title}
+                          Oferta: {lockedLabel}
                         </span>
                       </>
                     );
@@ -634,22 +677,87 @@ export function ScriptWorkbench({
                 <span className="min-w-0 [overflow-wrap:anywhere]">Pobieram lead, treść i twarde liczby ze źródła artykułu...</span>
               </div>
             ) : activeNews.summary ? (
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed min-w-0 [overflow-wrap:anywhere] max-h-36 overflow-y-auto pr-1">
-                {activeNews.summary}
-              </p>
+              <div className="space-y-2">
+                {activeNews.resolvedFromAlternativeSource && (
+                  <p className="text-[11px] font-medium text-sky-800 dark:text-sky-300 bg-sky-50/80 dark:bg-sky-950/35 border border-sky-200/80 dark:border-sky-800/60 rounded-lg px-3 py-1.5">
+                    Odzyskano lead i liczby z alternatywnego kanału RSS:{' '}
+                    <strong>{activeNews.resolvedFromAlternativeSource.fallbackPublisher}</strong> (
+                    {activeNews.resolvedFromAlternativeSource.reason}).
+                  </p>
+                )}
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed min-w-0 [overflow-wrap:anywhere] max-h-36 overflow-y-auto pr-1">
+                  {activeNews.summary}
+                </p>
+              </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-3.5 py-2.5">
-                <span>
-                  Źródło nie udostępniło automatycznie leadu ani liczb (ochrona strony lub limit wyszukiwania).
-                </span>
-                {onRequestManualInput && (
-                  <button
-                    type="button"
-                    onClick={onRequestManualInput}
-                    className="px-2.5 py-1 text-xs font-semibold bg-amber-900 dark:bg-amber-400 text-white dark:text-slate-950 rounded-md hover:opacity-90 transition-opacity whitespace-nowrap"
-                  >
-                    Uzupełnij liczby ręcznie
-                  </button>
+              <div className="space-y-2.5 text-xs text-amber-900 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Źródło nie udostępniło automatycznie leadu ani liczb (ochrona strony lub limit wyszukiwania).
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onApplyPastedSourceText && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowInlinePasteDrawer((prev) => !prev);
+                          setInlinePasteError(null);
+                          if (!inlinePasteUrl && activeNews.link) {
+                            setInlinePasteUrl(activeNews.link);
+                          }
+                        }}
+                        className="px-2.5 py-1 text-xs font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 transition-colors whitespace-nowrap"
+                      >
+                        {showInlinePasteDrawer ? 'Ukryj pole' : 'Wklej fragment ze strony'}
+                      </button>
+                    )}
+                    {onRequestManualInput && (
+                      <button
+                        type="button"
+                        onClick={onRequestManualInput}
+                        className="px-2.5 py-1 text-xs font-semibold bg-amber-900 dark:bg-amber-400 text-white dark:text-slate-950 rounded-md hover:opacity-90 transition-opacity whitespace-nowrap"
+                      >
+                        Uzupełnij liczby ręcznie
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showInlinePasteDrawer && onApplyPastedSourceText && (
+                  <div className="pt-2.5 border-t border-amber-200/70 dark:border-amber-800/60 space-y-2">
+                    <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                      Wklej 2–3 zdania lub tabelkę ze strony banku/artykułu — system automatycznie wyciągnie liczby i odblokuje generowanie:
+                    </p>
+                    <textarea
+                      rows={4}
+                      value={inlinePasteText}
+                      onChange={(e) => setInlinePasteText(e.target.value)}
+                      placeholder="np. Toyota Bank podniósł oprocentowanie Indeksowanego Konta Oszczędnościowego do 5,8% do 100 000 zł..."
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-amber-300/80 dark:border-amber-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 resize-y"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="url"
+                        value={inlinePasteUrl}
+                        onChange={(e) => setInlinePasteUrl(e.target.value)}
+                        placeholder="Opcjonalny URL źródła (https://...)"
+                        className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white dark:bg-[#0F1623] border border-amber-300/80 dark:border-amber-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleApplyInlinePaste()}
+                        disabled={applyingInlinePaste}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        {applyingInlinePaste ? 'Wyciągam liczby...' : 'Wyciągnij liczby i odblokuj'}
+                      </button>
+                    </div>
+                    {inlinePasteError && (
+                      <p className="text-[11px] font-medium text-red-700 dark:text-red-300">
+                        {inlinePasteError}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -770,29 +878,48 @@ export function ScriptWorkbench({
               className="w-full min-w-0 px-3 py-2 text-xs bg-white dark:bg-[#0F1623] border border-slate-200/80 dark:border-slate-700/80 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-50 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
             >
               <option value="">Automatyczne dopasowanie do newsa</option>
-              {offers
-                .filter((o) => o.enabled || o.id === lockedOfferId)
-                .map((offer) => {
-                  const metricHint =
-                    offer.rrsoPercent !== undefined
-                      ? ` · ${offer.category === 'lokata-oszczednosci' ? '' : 'RRSO '}${offer.rrsoPercent}%`
-                      : offer.bonusPln !== undefined
-                      ? ` · Premia ${offer.bonusPln} zł`
-                      : '';
-                  return (
-                    <option key={offer.id} value={offer.id}>
-                      {offer.categoryLabel}: {offer.title}
-                      {metricHint}
-                    </option>
-                  );
-                })}
+              {handyOffers.some((o) => o.enabled || o.id === lockedOfferId) && (
+                <optgroup label="Katalog podręczny AI (aktualne oferty)">
+                  {handyOffers
+                    .filter((o) => o.enabled || o.id === lockedOfferId)
+                    .map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.bank}: {h.title} · {h.headlineMetric}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              <optgroup label="Portal partnerski (tmlead.pl / RF24)">
+                {offers
+                  .filter((o) => o.enabled || o.id === lockedOfferId)
+                  .map((offer) => {
+                    const metricHint =
+                      offer.rrsoPercent !== undefined
+                        ? ` · ${offer.category === 'lokata-oszczednosci' ? '' : 'RRSO '}${offer.rrsoPercent}%`
+                        : offer.bonusPln !== undefined
+                        ? ` · Premia ${offer.bonusPln} zł`
+                        : '';
+                    return (
+                      <option key={offer.id} value={offer.id}>
+                        {offer.categoryLabel}: {offer.title}
+                        {metricHint}
+                      </option>
+                    );
+                  })}
+              </optgroup>
             </select>
             {lockedOfferId && offerMode !== 'none' && (() => {
-              const selected = offers.find((o) => o.id === lockedOfferId);
-              if (!selected) return null;
+              const selectedPortal = offers.find((o) => o.id === lockedOfferId);
+              const selectedHandy = handyOffers.find((o) => o.id === lockedOfferId);
+              const selectedName = selectedPortal
+                ? selectedPortal.title
+                : selectedHandy
+                ? `${selectedHandy.bank} · ${selectedHandy.title}`
+                : null;
+              if (!selectedName) return null;
               return (
                 <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">
-                  Wybrana do skryptu: {selected.title}
+                  Wybrana do skryptu: {selectedName}
                 </p>
               );
             })()}
@@ -804,6 +931,41 @@ export function ScriptWorkbench({
             </p>
           </div>
         </div>
+
+        {matchingHandyOffers.length > 0 && offerMode !== 'none' && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-900/60 text-xs">
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-emerald-900 dark:text-emerald-200 truncate">
+                Katalog podręczny AI: {matchingHandyOffers[0].offer.bank} ·{' '}
+                {matchingHandyOffers[0].offer.title} ({matchingHandyOffers[0].offer.headlineMetric})
+              </div>
+              <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 truncate">
+                {matchingHandyOffers[0].reason}
+                {matchingHandyOffers[0].offer.validUntil
+                  ? ` · Ważna do ${new Date(matchingHandyOffers[0].offer.validUntil).toLocaleDateString('pl-PL')}`
+                  : ''}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onLockedOfferIdChange(matchingHandyOffers[0].offer.id)}
+                className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md transition-colors whitespace-nowrap"
+              >
+                {lockedOfferId === matchingHandyOffers[0].offer.id ? 'Wybrana' : 'Użyj w skrypcie'}
+              </button>
+              {onOpenHandyCatalog && (
+                <button
+                  type="button"
+                  onClick={onOpenHandyCatalog}
+                  className="px-2.5 py-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-300 hover:underline whitespace-nowrap"
+                >
+                  Katalog podręczny
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 min-w-0">
           <p className="text-xs text-slate-500 dark:text-slate-400 flex-1 min-w-0 [overflow-wrap:anywhere]">

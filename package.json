@@ -35,6 +35,7 @@
     "test:source-and-offer-gates": "tsx scripts/test-source-and-offer-gates.ts",
     "test:rss-offer-linker": "tsx scripts/test-rss-offer-linker.ts",
     "test:export-hygiene": "tsx scripts/test-export-hygiene.ts",
+    "test:rss-recovery-handy": "tsx scripts/test-rss-recovery-and-handy-catalog.ts",
     "check:gemini-keys": "tsx scripts/check-gemini-keys.ts"
   },
   "dependencies": {
