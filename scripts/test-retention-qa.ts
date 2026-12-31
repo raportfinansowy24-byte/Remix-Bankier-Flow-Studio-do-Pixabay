@@ -226,4 +226,26 @@ assert.ok(
   'Prawdziwa goła liczba „4” bez jednostki nadal musi być blokowana',
 );
 
-console.log('retention QA tests: 15/15 passed');
+const reportedBareNumbersStillBlocked = findBareNumbersWithoutUnits([
+  { index: 2, voiceoverPl: 'W kolejnym kroku zostaje 31.', onScreenText: '31' },
+  { index: 4, voiceoverPl: 'To tylko 1 przykład.', onScreenText: '1' },
+  { index: 2, voiceoverPl: 'W tekście pojawia się 2 bez źródła.', onScreenText: '2' },
+]);
+assert.deepEqual(
+  new Set(reportedBareNumbersStillBlocked.map((item) => item.token)),
+  new Set(['31', '1', '2']),
+  'Gołe cyfry zgłaszane przez QA (31, 1, 2) muszą pozostać zablokowane',
+);
+
+const genericHookAfterNumberRemoval = evaluateRetentionQa({
+  ...base,
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Sprawdź tę zmianę.', onScreenText: 'Ważna zmiana' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'To informacja bez konkretu.', onScreenText: 'Informacja' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Zobacz pełną analizę na raport-finansowy24.pl.', onScreenText: 'Analiza — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(genericHookAfterNumberRemoval.passed, false, 'Usunięcie niezweryfikowanej liczby nie może zamienić hooka w ogólnik');
+assert.ok(genericHookAfterNumberRemoval.errors.some((error) => error.includes('sprawdzalną stawkę')));
+
+console.log('retention QA tests: 17/17 passed');

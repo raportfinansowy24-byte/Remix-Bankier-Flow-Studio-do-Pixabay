@@ -3227,7 +3227,7 @@ ZASADY NAPRAWY:
 - Scena 1 ("hook"): maksymalnie ${hookMaxWords} słów (twardy walidator dopuszcza ${RETENTION_QA_MAX_HOOK_WORDS}); użyj wyłącznie liczby, której dokładny (wartość + jednostka) odpowiednik istnieje w dozwolonym newsFacts[]. Jeśli liczba z obecnego hooka nie ma takiego odpowiednika, USUŃ ją i zastąp potwierdzonym faktem albo konkretną konsekwencją bez liczby. Nie wolno zachować „7 tys.” ani „7 tys. zł” tylko dlatego, że brzmią wiarygodnie. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem. NIGDY nazwy banku/oferty w Scenie 1.
 - Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
 - ${handyOfferLeakageBlock}
-- Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
+- Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk). Gołe liczby, w tym numery typu „31”, „1” lub „2”, są zakazane także wtedy, gdy wyglądają jak numer kroku albo sceny — usuń je z tekstu widza, nie dodawaj wyjątku parsera.
 - Dla każdej sceny z dataOrigin="news" lub sceneRole="news_fact" zwróć factIds zawierające wyłącznie ID faktów z newsFacts[], które bezpośrednio wspierają tę scenę (na scenach 2..${Math.max(2, finalClips.length - 1)} NIE używaj faktów [TYLKO SCENA 1 / hook]). Jeśli brakuje nie-tytułowego faktu dla sceny środkowej (np. krótki lead RSS), NIE wymyślaj factIds ani liczb — przepisz scenę jako ogólny praktyczny wniosek i ustaw sceneRole="viewer_impact", dataOrigin="editorial", factIds=[].
 - ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji").
 - Jeśli istnieje scena "market_example", MUSI zawierać jawne oznaczenie przykładu rynkowego (np. "Przykładowo w ofercie..."), a scena "conditions" MUSI zachować "protectedConditionSummary".
@@ -3238,7 +3238,7 @@ ZASADY NAPRAWY:
         ? 'Zakończ neutralnym CTA informacyjnym („Sprawdź szczegóły w źródle”, „Zobacz pełną analizę”) BEZ linku afiliacyjnego.'
         : 'Użyj konkretnego czasownika payoffu („Policz w kalkulatorze”, „Porównaj oferty”, „Sprawdź ranking”) i skieruj na „raport finansowy dwadzieścia cztery kropka pl” (w głosie) oraz „raport-finansowy24.pl” (w napisie).'
     }
-- CTA jest tekstem dla widza, nie metadanymi produkcyjnymi: NIE wpisuj do ostatniej sceny czasu filmu (np. „20 sekund”), numeru sceny, liczby ujęć ani żadnej innej nowej liczby. Liczby w CTA są dozwolone wyłącznie wtedy, gdy są potwierdzone w przypisanych newsFacts, calculation albo structuredOffer i mają jawną jednostkę oraz sensowny kontekst. Samo „20 sekund” opisujące długość Shorta nie jest faktem redakcyjnym i musi zostać usunięte.
+- CTA jest tekstem dla widza, nie metadanymi produkcyjnymi: NIE wpisuj do ostatniej sceny czasu filmu (np. „20 sekund”), numeru sceny, liczby ujęć ani żadnej innej nowej liczby. Liczby w CTA są dozwolone wyłącznie wtedy, gdy są potwierdzone w przypisanych newsFacts, calculation albo structuredOffer i mają jawną jednostkę oraz sensowny kontekst. Samo „20 sekund” opisujące długość Shorta nie jest faktem redakcyjnym i musi zostać usunięte. Jeżeli po usunięciu niezweryfikowanej liczby hook traci konkret, napisz krótką, rozpoznawalną konsekwencję finansową, np. „Stracisz część wypłaty przez ten warunek?” — nie zwracaj ogólnika.
 ${newsFactsBlock}
 ${
   activeStructuredOffer
@@ -3389,11 +3389,25 @@ ${JSON.stringify(
         };
       });
       const recomputed = normalizeClipsTimeline(mergedForRecalc);
-      finalClips = recomputed.clips;
-      computedDurationSec = recomputed.totalDurationSec;
-      fullQa = evaluateFullScriptQa(finalClips);
-      retentionQa = fullQa.retentionQa;
-      repairApplied = true;
+      const candidateClips = recomputed.clips;
+      const candidateQa = evaluateFullScriptQa(candidateClips);
+      const currentErrorCount = new Set(fullQa.combinedErrors).size;
+      const candidateErrorCount = new Set(candidateQa.combinedErrors).size;
+      // AI repair is not authoritative: never replace a plan with a candidate
+      // that keeps or introduces the same number of hard errors. In particular,
+      // this prevents removing an unverified hook number only to leave a bare
+      // scene number or an unverified narration token behind.
+      if (candidateQa.passed || candidateErrorCount < currentErrorCount) {
+        finalClips = candidateClips;
+        computedDurationSec = recomputed.totalDurationSec;
+        fullQa = candidateQa;
+        retentionQa = fullQa.retentionQa;
+        repairApplied = true;
+      } else {
+        console.warn(
+          `[Retention QA] Odrzucono kandydata ${passLabel}: QA ${currentErrorCount} -> ${candidateErrorCount} błędów.`,
+        );
+      }
     }
 
     const classifyError = (error: string): string => {
@@ -3442,9 +3456,12 @@ ${JSON.stringify(
   const stillOverHardVoiceoverLimit =
     retentionQa.totalVoiceoverWords > RETENTION_QA_HARD_MAX_WORDS ||
     currentVoiceoverChars > RETENTION_QA_HARD_MAX_CHARS;
+  const stillHasRepairableIntegrityErrors = fullQa.combinedErrors.some((error) =>
+    /hook|gołe liczby|UNVERIFIED_NUMBER_IN_NARRATION|OFFER_PRESENTED_AS_NEWS_FACT/i.test(error),
+  );
   if (
     !fullQa.passed &&
-    stillOverHardVoiceoverLimit &&
+    (stillOverHardVoiceoverLimit || stillHasRepairableIntegrityErrors) &&
     Date.now() - generationStartedAt < 47_000
   ) {
     try {
