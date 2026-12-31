@@ -3179,6 +3179,15 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
             })
             .join('\n')}`
         : `- Fakty źródłowe: ${req.articleTitle} — ${(req.articleFacts ?? []).slice(0, 5).join(' ; ') || req.articleText.slice(0, 300)}`;
+    const forbiddenHandyOfferMetrics = selectedHandyOffers
+      .flatMap(({ offer }) => [offer.headlineMetric, ...(offer.conditions || []), ...(offer.fees || []), ...(offer.exclusions || [])])
+      .map((value) => String(value || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .slice(0, 40);
+    const handyOfferLeakageBlock =
+      forbiddenHandyOfferMetrics.length > 0
+        ? `- ZAKAZ PRZECIEKU KATALOGU OFERT: poniższe parametry pochodzą z katalogu ofert podręcznych i NIE są faktami artykułu. Nie wolno użyć ich w scenach z dataOrigin="news", sceneRole="news_fact" ani w hooku, chyba że identyczna liczba jest bezpośrednio potwierdzona w newsFacts[]: ${forbiddenHandyOfferMetrics.join(' | ')}`
+        : '- ZAKAZ PRZECIEKU KATALOGU OFERT: żadnych liczb z kontekstu ofert podręcznych w scenach newsowych; korzystaj wyłącznie z newsFacts[].';
     const repairBudget = getRetentionRepairWordBudget(finalClips.length);
     const hardLengthFollowUp = passLabel.endsWith('-2');
     const hookMaxWords = hardLengthFollowUp
@@ -3202,6 +3211,7 @@ ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}
 ZASADY NAPRAWY:
 - Scena 1 ("hook"): maksymalnie ${hookMaxWords} słów (twardy walidator dopuszcza ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką albo konkretnej, opartej na faktach konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem. NIGDY nazwy banku/oferty w Scenie 1.
 - Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
+- ${handyOfferLeakageBlock}
 - Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
 - Dla każdej sceny z dataOrigin="news" lub sceneRole="news_fact" zwróć factIds zawierające wyłącznie ID faktów z newsFacts[], które bezpośrednio wspierają tę scenę (na scenach 2..${Math.max(2, finalClips.length - 1)} NIE używaj faktów [TYLKO SCENA 1 / hook]). Jeśli brakuje nie-tytułowego faktu dla sceny środkowej (np. krótki lead RSS), NIE wymyślaj factIds ani liczb — przepisz scenę jako ogólny praktyczny wniosek i ustaw sceneRole="viewer_impact", dataOrigin="editorial", factIds=[].
 - ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji").
@@ -3265,7 +3275,7 @@ ${JSON.stringify(
           model: 'gemini-3.5-flash-lite',
           contents: repairPrompt,
           config: {
-            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl. W ostatniej scenie usuń wszystkie liczby techniczne lub nieprzypisane do źródła, w szczególności czas filmu typu „20 sekund”, numer sceny i liczbę ujęć; pozostaw tylko liczby potwierdzone źródłem lub obliczeniem z jawną jednostką.`,
+            systemInstruction: `Naprawiasz skrypty Shorts 9:16 pod rygorystyczne Retention QA, Pre-Render QA i Claim Validation: skracasz łączny voiceoverPl wszystkich scen do maksymalnie ${targetMaxWords} słów i 340 znaków, zachowujesz chronione liczby i warunki oferty bez wymyślania faktów, usuwasz gołe liczby bez jednostek, eliminujesz duplikację w otwarciu, zapewniasz unikalne napisy onScreenText, zero CTA przed ostatnią sceną i krótkie CTA z payoffem na raport-finansowy24.pl. Liczby z katalogu ofert podręcznych są zakazane w scenach newsowych, nawet jeśli tematycznie pasują; w news/hook wolno zachować wyłącznie liczby z newsFacts[]. W ostatniej scenie usuń wszystkie liczby techniczne lub nieprzypisane do źródła, w szczególności czas filmu typu „20 sekund”, numer sceny i liczbę ujęć; pozostaw tylko liczby potwierdzone źródłem lub obliczeniem z jawną jednostką.`,
             responseMimeType: 'application/json',
             responseSchema: repairSchema,
           },
