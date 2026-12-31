@@ -534,6 +534,15 @@ const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
   ],
 };
 
+// Consumer-debt scenes must show the borrower's problem or loan paperwork,
+// not an abstract market chart or a trading desk.
+export const CONSUMER_DEBT_FALLBACK_QUERIES: string[] = [
+  'person reviewing loan documents with calculator',
+  'borrower comparing loan payments and bills at desk',
+  'couple discussing debt consolidation paperwork',
+  'credit card bills and calculator close up',
+];
+
 // Payroll / social-contribution scenes (ZUS, skladki, koszty pracy) must resolve to
 // business visuals (owner, accountant, payslip, documents), never generic office
 // stock. These aliases are promoted ahead of role fallbacks for such scenes.
@@ -547,6 +556,13 @@ export const SOCIAL_CONTRIBUTION_FALLBACK_QUERIES: string[] = [
 export function isSocialContributionContext(context: string): boolean {
   const lower = (context || '').toLowerCase();
   return /\bzus\b|składk|skladk|social insurance|payroll|ubezpiecze[nń] spo|zakład ubezpiecze|koszt[yó]w pracy|koszty pracy|contribution/.test(
+    lower,
+  );
+}
+
+export function isConsumerDebtContext(context: string): boolean {
+  const lower = (context || '').toLowerCase();
+  return /konsolid|kredyt|kredytów|kredytow|rata|raty|zadłuż|zadluz|dług|dlug|oprocent|rrso|loan|loans|debt|borrowing|interest rate/.test(
     lower,
   );
 }
@@ -587,6 +603,15 @@ export function isCandidateVisuallyBlocked(
   const isUsTaxFormVisual = /\b(1040|irs|w-?2|federal tax|individual income tax return)\b/.test(haystack);
   const isCheesyNoveltyVisual = /pot of gold|gold pot|leprechaun|saint patrick|st patrick|treasure chest|gaming chair|gaming desk|gaming setup|rgb/.test(haystack);
   const mentionsSocialContribution = isSocialContributionContext(contextLower);
+  const mentionsConsumerDebt = isConsumerDebtContext(contextLower);
+  const isTradingVisual =
+    /trading|trader|stock market|stock exchange|candlestick|forex|crypto|cryptocurrency|wig20|nasdaq|dow jones|market index|portfolio|brokerage/.test(
+      haystack,
+    );
+  const explicitlyMarketTopic =
+    /gield|giełd|akcj|indeks|wig20|notowan|inwestor|trading|stock market|forex|crypto/.test(
+      contextLower,
+    );
   const isPetVisual = /\b(cat|kitten|dog|puppy|pet)\b/.test(haystack);
 
   if (mentionsPln && !explicitlyEuroTopic && isEuroVisual) return true;
@@ -595,6 +620,7 @@ export function isCandidateVisuallyBlocked(
   if (mentionsMiningOrRetirement && isRetirementPropertyVisual) return true;
   if (!explicitlyUsTopic && isDollarVisual) return true;
   if (mentionsPolishTax && !explicitlyUsTopic && isUsTaxFormVisual) return true;
+  if (mentionsConsumerDebt && !explicitlyMarketTopic && isTradingVisual) return true;
   if (isCheesyNoveltyVisual) return true;
   if (mentionsSocialContribution && isPetVisual) return true;
   return false;
@@ -904,7 +930,9 @@ async function gatherSceneCandidates(
     const sceneContext = `${scriptTitle} ${scene.voiceoverPl} ${scene.onScreenText} ${scene.visualCriteriaPl} ${scene.stockSearchQueries?.specific || ''}`;
     const safeList = isSocialContributionContext(sceneContext)
       ? SOCIAL_CONTRIBUTION_FALLBACK_QUERIES
-      : (SAFE_FINANCE_FALLBACK_QUERIES[scene.role] ?? SAFE_FINANCE_FALLBACK_QUERIES.fact);
+      : isConsumerDebtContext(sceneContext)
+        ? CONSUMER_DEBT_FALLBACK_QUERIES
+        : (SAFE_FINANCE_FALLBACK_QUERIES[scene.role] ?? SAFE_FINANCE_FALLBACK_QUERIES.fact);
     for (const safeQ of safeList.slice(0, 2)) {
       if (keys.pexelsKey) {
         try {
@@ -958,8 +986,10 @@ async function gatherSafeFinanceFallbackCandidates(params: {
   const sceneContext = `${params.scriptTitle} ${params.scene.voiceoverPl} ${params.scene.onScreenText} ${params.scene.visualCriteriaPl} ${params.scene.stockSearchQueries?.specific || ''}`;
   const roleQueries = isSocialContributionContext(sceneContext)
     ? SOCIAL_CONTRIBUTION_FALLBACK_QUERIES
-    : (SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
-      SAFE_FINANCE_FALLBACK_QUERIES.fact);
+    : isConsumerDebtContext(sceneContext)
+      ? CONSUMER_DEBT_FALLBACK_QUERIES
+      : (SAFE_FINANCE_FALLBACK_QUERIES[params.scene.role] ??
+        SAFE_FINANCE_FALLBACK_QUERIES.fact);
   const fallbackPool =
     params.scene.role === 'hook'
       ? [

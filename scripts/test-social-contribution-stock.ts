@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {
+  CONSUMER_DEBT_FALLBACK_QUERIES,
   SOCIAL_CONTRIBUTION_FALLBACK_QUERIES,
   isCandidateVisuallyBlocked,
+  isConsumerDebtContext,
   isSocialContributionContext,
   scoreCandidateDeterministic,
   type StockCandidate,
@@ -34,6 +36,16 @@ assert.equal(
   false,
   'Detektor nie może łapać scen giełdowych',
 );
+assert.equal(
+  isConsumerDebtContext('Czy konsolidacja kredytów się opłaca?'),
+  true,
+  'Detektor musi rozpoznawać konsolidację kredytów',
+);
+assert.equal(
+  isConsumerDebtContext('Indeks WIG20 rośnie trzeci dzień z rzędu'),
+  false,
+  'Detektor długu nie może łapać scen giełdowych',
+);
 
 assert.ok(
   SOCIAL_CONTRIBUTION_FALLBACK_QUERIES.some((q) => q.includes('payroll')),
@@ -42,6 +54,10 @@ assert.ok(
 assert.ok(
   SOCIAL_CONTRIBUTION_FALLBACK_QUERIES.some((q) => q.includes('social insurance')),
   'Aliasy social insurance muszą istnieć w fallbackach',
+);
+assert.ok(
+  CONSUMER_DEBT_FALLBACK_QUERIES.some((q) => q.includes('loan') || q.includes('debt')),
+  'Aliasy kredytowe muszą istnieć w fallbackach',
 );
 
 const baseCandidate: StockCandidate = {
@@ -91,6 +107,39 @@ assert.equal(
   ),
   false,
   'Wizual biznesowy payroll nie może być blokowany w scenie ZUS',
+);
+
+const tradingCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pixabay-trading-chart',
+  tags: 'stock market trading candlestick chart investor laptop',
+  queryUsed: 'investor analyzing stock market chart monitor',
+};
+
+assert.equal(
+  isCandidateVisuallyBlocked(
+    tradingCandidate,
+    'Czy konsolidacja kredytów się opłaca?',
+    'Jedna niższa rata po połączeniu kilku kredytów i RRSO 8,07 procent',
+  ),
+  true,
+  'Stock tradingowy musi być blokowany w scenie konsolidacji kredytów',
+);
+
+const loanDocumentsCandidate: StockCandidate = {
+  ...baseCandidate,
+  tags: 'borrower loan documents calculator bills desk',
+  queryUsed: 'person reviewing loan documents with calculator',
+};
+
+assert.equal(
+  isCandidateVisuallyBlocked(
+    loanDocumentsCandidate,
+    'Czy konsolidacja kredytów się opłaca?',
+    'Jedna niższa rata po połączeniu kilku kredytów',
+  ),
+  false,
+  'Stock dokumentów kredytowych musi przechodzić dla konsolidacji',
 );
 
 const hookScene = {
