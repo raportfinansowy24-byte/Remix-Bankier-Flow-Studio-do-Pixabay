@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { evaluateRetentionQa, getLiveRetentionQaReport, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
+import { evaluateRetentionQa, findBareNumbersWithoutUnits, getLiveRetentionQaReport, RETENTION_QA_MAX_HOOK_WORDS, RETENTION_QA_HARD_MAX_WORDS } from '../src/utils/scriptQa.ts';
 import type { RetentionQaReport } from '../src/types.ts';
 import {
   getRetentionRepairWordBudget,
@@ -211,4 +211,19 @@ const excessiveScript = evaluateRetentionQa({
 assert.equal(excessiveScript.passed, false);
 assert.ok(excessiveScript.errors.some((error) => error.includes(`twardy limit ${RETENTION_QA_HARD_MAX_WORDS} słów`)));
 
-console.log('retention QA tests: 13/13 passed');
+// Polish inflected time/transfer units ("4 dni / Sylwester") must pass, bare numbers must still fail
+const timeUnitCheckOk = findBareNumbersWithoutUnits([
+  { index: 1, voiceoverPl: 'Przelew utknie na 4 pełne dni.', onScreenText: '4 dni bez przelewu' },
+  { index: 2, voiceoverPl: 'Po 4 dobach lub 2 sesjach pieniądze dojdą.', onScreenText: '4 godziny opóźnienia' },
+]);
+assert.equal(timeUnitCheckOk.length, 0, `Oczekiwano 0 gołych liczb dla jednostek czasu, otrzymano: ${JSON.stringify(timeUnitCheckOk)}`);
+
+const bareNumberStillBlocked = findBareNumbersWithoutUnits([
+  { index: 5, voiceoverPl: 'Uważaj na 4 w Sylwestra.', onScreenText: 'Blokada 4' },
+]);
+assert.ok(
+  bareNumberStillBlocked.some((b) => b.clipIndex === 5 && b.token === '4'),
+  'Prawdziwa goła liczba „4” bez jednostki nadal musi być blokowana',
+);
+
+console.log('retention QA tests: 15/15 passed');

@@ -1810,7 +1810,7 @@ ${
 ZASADY ROZDZIAŁU WARSTWY REDAKCYJNEJ I KOMERCYJNEJ V2 (KRYTYCZNE):
 - Do KAŻDEJ sceny w "clips[]" dopisz jawnie "dataOrigin" ("news" | "offer" | "calculation" | "editorial") oraz "sceneRole" ("hook" | "news_fact" | "viewer_impact" | "market_example" | "conditions" | "payoff" | "cta"), zachowując kompatybilne pole "role" ("hook" | "fact" | "proof" | "context" | "payoff_cta").
 - Scena 1 ("role": "hook", "sceneRole": "hook") ma "dataOrigin": "news" albo "editorial", NIGDY "offer" i NIGDY nazwy oferty handlowej jako otwarcia reklamowego.
-- Sceny faktowe ("dataOrigin": "news" / "sceneRole": "news_fact") MUSZĄ podać tablicę "factIds" wskazującą konkretne ID z "newsFacts[]" bezpośrednio potwierdzające treść danej sceny (na scenach 2–8 nie używaj faktów o scope="headline_hook_only") i mogą używać WYŁĄCZNIE liczb z "newsFacts[]". Jeśli scena ma charakter ogólnego komentarza bez konkretnego faktu z listy, ustaw "dataOrigin": "editorial".
+- Sceny faktowe ("dataOrigin": "news" / "sceneRole": "news_fact") MUSZĄ podać tablicę "factIds" wskazującą konkretne ID z "newsFacts[]" bezpośrednio potwierdzające treść danej sceny (na scenach 2–8 nie używaj faktów o scope="headline_hook_only") i mogą używać WYŁĄCZNIE liczb z "newsFacts[]". Jeśli w "newsFacts[]" nie ma nie-tytułowego faktu potwierdzającego daną scenę środkową, NIE wymyślaj "factIds" — ustaw "sceneRole": "viewer_impact" i "dataOrigin": "editorial" bez niezweryfikowanych liczb.
 ${
   activeStructuredOffer
     ? `- Ponieważ aktywna jest oferta "${activeStructuredOffer.provider}" (ID: ${activeStructuredOffer.offer_id}):
@@ -3095,8 +3095,16 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
               voiceoverPl: { type: Type.STRING },
               onScreenText: { type: Type.STRING },
               factIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+              sceneRole: {
+                type: Type.STRING,
+                enum: ['hook', 'news_fact', 'viewer_impact', 'market_example', 'conditions', 'payoff', 'cta'],
+              },
+              dataOrigin: {
+                type: Type.STRING,
+                enum: ['news', 'offer', 'calculation', 'editorial'],
+              },
             },
-            required: ['index', 'voiceoverPl', 'onScreenText'],
+            required: ['index', 'voiceoverPl', 'onScreenText', 'factIds'],
           },
         },
       },
@@ -3146,7 +3154,7 @@ ZASADY NAPRAWY:
 - Scena 1 ("hook"): maksymalnie ${hookMaxWords} słów (twardy walidator dopuszcza ${RETENTION_QA_MAX_HOOK_WORDS}); użyj liczby z jednostką albo konkretnej, opartej na faktach konsekwencji. Bez ogólników i clickbaitu. ZERO powtórzeń tezy między 1. a 2. zdaniem. NIGDY nazwy banku/oferty w Scenie 1.
 - Zachowaj jedną oś: wszystkie sceny po hooku muszą rozwijać lub dowodzić tej samej obietnicy. NIE dopisuj liczb spoza "newsFacts", "structuredOffer" lub "calculation"!
 - Każda liczba w treści i napisach MUSI mieć dokładną jednostkę (%, zł, PLN, RRSO, p.p., lat itp.) zgodną z danymi oraz zwięzły komentarz wartościujący (zaleta vs koszt/haczyk).
-- Dla każdej sceny z dataOrigin="news" lub sceneRole="news_fact" zwróć factIds zawierające wyłącznie ID faktów z newsFacts[], które bezpośrednio wspierają tę scenę. Nie przypisuj pierwszego faktu domyślnie; jeśli brak wsparcia, przepisz scenę na zweryfikowaną treść albo usuń niepotwierdzone twierdzenie.
+- Dla każdej sceny z dataOrigin="news" lub sceneRole="news_fact" zwróć factIds zawierające wyłącznie ID faktów z newsFacts[], które bezpośrednio wspierają tę scenę (na scenach 2..${Math.max(2, finalClips.length - 1)} NIE używaj faktów [TYLKO SCENA 1 / hook]). Jeśli brakuje nie-tytułowego faktu dla sceny środkowej (np. krótki lead RSS), NIE wymyślaj factIds ani liczb — przepisz scenę jako ogólny praktyczny wniosek i ustaw sceneRole="viewer_impact", dataOrigin="editorial", factIds=[].
 - ZAKAZ obietnic gwarantowanego zysku ("gwarantowany zysk", "pewny zarobek", "zero ryzyka", "100% gwarancji").
 - Jeśli istnieje scena "market_example", MUSI zawierać jawne oznaczenie przykładu rynkowego (np. "Przykładowo w ofercie..."), a scena "conditions" MUSI zachować "protectedConditionSummary".
 - ZERO duplikatów zdań w voiceoverPl między scenami oraz ZERO identycznych napisów onScreenText w różnych scenach!
@@ -3226,18 +3234,74 @@ ${JSON.stringify(
         voiceoverPl?: string;
         onScreenText?: string;
         factIds?: string[];
+        sceneRole?: EditorialSceneRole;
+        dataOrigin?: SceneDataOrigin;
       }>;
     };
 
     if (Array.isArray(repairedJson.clips) && repairedJson.clips.length === finalClips.length) {
+      const factMetaById = new Map(newsFacts.map((f) => [f.fact_id, f]));
       const mergedForRecalc = finalClips.map((orig, idx) => {
         const match =
           repairedJson.clips!.find((c) => c.index === orig.index) ?? repairedJson.clips![idx];
+        const isHook = orig.sceneRole === 'hook' || orig.index === 1;
+        const isMiddle = idx > 0 && idx < finalClips.length - 1;
+        const isProtectedCommercial =
+          orig.dataOrigin === 'offer' ||
+          orig.sceneRole === 'market_example' ||
+          orig.sceneRole === 'conditions';
+
+        const filterValidFactIds = (ids: unknown): string[] => {
+          if (!Array.isArray(ids)) return [];
+          const out: string[] = [];
+          const seen = new Set<string>();
+          for (const rawId of ids) {
+            if (typeof rawId !== 'string') continue;
+            const id = rawId.trim();
+            if (!id || seen.has(id)) continue;
+            const meta = factMetaById.get(id);
+            if (!meta) continue;
+            if (!isHook && meta.scope === 'headline_hook_only') continue;
+            seen.add(id);
+            out.push(id);
+          }
+          return out;
+        };
+
+        const repairedValidFactIds = filterValidFactIds(match?.factIds);
+        const origValidFactIds = filterValidFactIds(orig.factIds);
+        // Never let an empty/malformed repair factIds[] wipe out previously valid attribution.
+        const resolvedFactIds =
+          repairedValidFactIds.length > 0 ? repairedValidFactIds : origValidFactIds;
+
+        let nextSceneRole = orig.sceneRole;
+        let nextDataOrigin = orig.dataOrigin;
+        // Strictly allow only safe news_fact -> viewer_impact/editorial reclassification on middle scenes
+        // when the model explicitly acknowledges no non-hook source fact exists; claimValidator STILL
+        // blocks any unverified numeric claims or headline_hook_only leakage on editorial scenes.
+        if (
+          isMiddle &&
+          !isProtectedCommercial &&
+          (orig.sceneRole === 'news_fact' || orig.dataOrigin === 'news') &&
+          resolvedFactIds.length === 0 &&
+          match?.dataOrigin === 'editorial' &&
+          (match.sceneRole === 'viewer_impact' || match.sceneRole === 'payoff')
+        ) {
+          nextSceneRole = match.sceneRole;
+          nextDataOrigin = 'editorial';
+        }
+
         return {
           ...orig,
           voiceoverPl: String(match?.voiceoverPl || orig.voiceoverPl || '').trim(),
           onScreenText: String(match?.onScreenText || orig.onScreenText || '').trim(),
-          ...(Array.isArray(match?.factIds) ? { factIds: match.factIds } : {}),
+          ...(nextSceneRole ? { sceneRole: nextSceneRole } : {}),
+          ...(nextDataOrigin ? { dataOrigin: nextDataOrigin } : {}),
+          ...(resolvedFactIds.length > 0
+            ? { factIds: resolvedFactIds }
+            : nextDataOrigin === 'editorial'
+            ? { factIds: undefined }
+            : {}),
         };
       });
       const recomputed = normalizeClipsTimeline(mergedForRecalc);
