@@ -614,11 +614,122 @@ function sanitizeStockQueryText(rawQuery: string): string {
   return q.slice(0, 95);
 }
 
-function scoreCandidateDeterministic(
+const HOOK_VISUAL_CUES = [
+  'calculator',
+  'calculating',
+  'payslip',
+  'pay slip',
+  'payroll',
+  'salary',
+  'wage',
+  'tax',
+  'taxes',
+  'tax return',
+  'tax form',
+  'document',
+  'documents',
+  'paperwork',
+  'invoice',
+  'bill',
+  'bills',
+  'receipt',
+  'price',
+  'price tag',
+  'shopping',
+  'grocery',
+  'mortgage',
+  'loan',
+  'bank',
+  'banking',
+  'money',
+  'cash',
+  'wallet',
+  'chart',
+  'stock market',
+  'investment',
+  'phone banking',
+];
+
+const HOOK_ACTION_CUES = [
+  'checking',
+  'reviewing',
+  'calculating',
+  'counting',
+  'comparing',
+  'signing',
+  'writing',
+  'paying',
+  'reading',
+  'opening',
+  'showing',
+];
+
+function normalizeSearchText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function countMatchingCues(text: string, cues: string[]): number {
+  const normalized = normalizeSearchText(text);
+  return cues.reduce(
+    (count, cue) => count + (normalized.includes(normalizeSearchText(cue)) ? 1 : 0),
+    0,
+  );
+}
+
+function scoreHookVisualRelevance(
+  candidate: StockCandidate,
+  scene: StockSceneClip,
+): number {
+  if (scene.role !== 'hook') return 0;
+
+  const specificQuery = normalizeSearchText(scene.stockSearchQueries?.specific || '');
+  const candidateQuery = normalizeSearchText(candidate.queryUsed);
+  const candidateText = normalizeSearchText(
+    [candidate.tags, candidate.queryUsed].join(' '),
+  );
+  const visualCueCount = countMatchingCues(candidateText, HOOK_VISUAL_CUES);
+  const actionCueCount = countMatchingCues(candidateText, HOOK_ACTION_CUES);
+
+  let score = 0;
+
+  // Kandidat z literalnego zapytania sceny ma pierwszeństwo nad metaforą.
+  if (candidateQuery === specificQuery) score += 18;
+
+  // Hook musi mieć konkretny obiekt finansowy, nie tylko ogólne "office".
+  if (visualCueCount >= 1) score += 12;
+  if (visualCueCount >= 2) score += 10;
+
+  // Czynność daje widzowi informację już w pierwszej sekundzie.
+  if (actionCueCount >= 1) score += 8;
+
+  // Krótkie ujęcia lepiej nadają się do otwarcia; unikamy powolnych klipów.
+  if (candidate.durationSec >= 2.5 && candidate.durationSec <= 12) {
+    score += 8;
+  } else if (candidate.durationSec > 20) {
+    score -= 8;
+  }
+
+  return score;
+}
+
+export function scoreCandidateDeterministic(
   candidate: StockCandidate,
   scene: StockSceneClip,
 ): number {
   let score = candidate.queryTierScore * 30;
+
+  // Hook ma być pierwszą, czytelną wizualnie informacją filmu.
+  if (scene.role === 'hook') {
+    score += 20;
+    score += scoreHookVisualRelevance(candidate, scene);
+  }
+
   // Strong boost for exact or >= Full HD 1080x1920 portrait resolution
   if (candidate.width >= 1080 && candidate.height >= 1920) {
     score += 40;
@@ -785,9 +896,13 @@ async function gatherSceneCandidates(
     }
   }
 
-  return [...byKey.values()].sort(
-    (a, b) => scoreCandidateDeterministic(b, scene) - scoreCandidateDeterministic(a, scene),
-  );
+  return [...byKey.values()].sort((a, b) => {
+    const scoreDiff =
+      scoreCandidateDeterministic(b, scene) - scoreCandidateDeterministic(a, scene);
+    if (scoreDiff !== 0) return scoreDiff;
+    if (scene.role === 'hook') return a.durationSec - b.durationSec;
+    return a.candidateKey.localeCompare(b.candidateKey);
+  });
 }
 
 async function gatherSafeFinanceFallbackCandidates(params: {
@@ -855,11 +970,14 @@ async function gatherSafeFinanceFallbackCandidates(params: {
     if (byKey.size >= 8) break;
   }
 
-  return [...byKey.values()].sort(
-    (a, b) =>
+  return [...byKey.values()].sort((a, b) => {
+    const scoreDiff =
       scoreCandidateDeterministic(b, params.scene) -
-      scoreCandidateDeterministic(a, params.scene),
-  );
+      scoreCandidateDeterministic(a, params.scene);
+    if (scoreDiff !== 0) return scoreDiff;
+    if (params.scene.role === 'hook') return a.durationSec - b.durationSec;
+    return a.candidateKey.localeCompare(b.candidateKey);
+  });
 }
 
 async function fetchThumbnailBase64(url: string): Promise<string | null> {
@@ -968,7 +1086,8 @@ ZASADY DOBORU I BEZWZGLĘDNEGO ODRZUCANIA (KRYTYCZNE):
    - 1–5: Nietrafione lub niezgodne z wykluczeniami — system automatycznie odrzuci i dopyta bezpieczne frazy finansowe!
 4. CZYSTOŚĆ KADRU POD NAPISY: Preferuj ujęcia pionowe bez zbędnego bałaganu w dolnej części kadru, ale nie odrzucaj dynamicznego lub odważnego kadru tylko dlatego, że nie jest neutralny — jeśli ma silny punkt skupienia i zostawia czytelne miejsce na napisy.
 5. SPÓJNOŚĆ JĘZYKOWA I WALUTOWA: Czytaj treść sceny dosłownie. Nie uznawaj euro za odpowiednik złotówek i nie uznawaj dowolnego formularza za dokument emerytalny.
-6. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
+6. DLA SCENY O ROLI "hook": pierwsza sekunda musi pokazywać konkretny obiekt lub czynność związane z tezą. Preferuj zbliżenie na kalkulator, pasek wynagrodzenia, dokument, rachunek, etykietę cenową, wykres albo podpisywane dokumenty. Odrzucaj generyczne biurko, samo miasto, abstrakcyjne banknoty i atmosferyczne ujęcia bez czynności. Liczba z hooka może być nałożona przez aplikację — stock nie musi zawierać tej samej liczby.
+7. Wybieraj WYŁĄCZNIE z podanych "candidateKey" dla danej sceny (jeśli "rejectAllInScene": true, możesz wpisać "" lub najbezpieczniejszy z listy, ale koniecznie ustaw "relevanceScore" <= 4 i podaj powód odrzucenia w "rejectedReasonPl").
 
 ${sceneSummaryText}
 

@@ -3,6 +3,7 @@ import {
   SOCIAL_CONTRIBUTION_FALLBACK_QUERIES,
   isCandidateVisuallyBlocked,
   isSocialContributionContext,
+  scoreCandidateDeterministic,
   type StockCandidate,
 } from '../server/stockVideo.ts';
 
@@ -90,6 +91,39 @@ assert.equal(
   ),
   false,
   'Wizual biznesowy payroll nie może być blokowany w scenie ZUS',
+);
+
+const hookScene = {
+  index: 1,
+  startSec: 0,
+  endSec: 2,
+  targetDurationSec: 2,
+  role: 'hook' as const,
+  roleLabel: 'Hook',
+  visualCriteriaPl: 'Pasek wynagrodzenia i kalkulator na biurku',
+  negativeExclusions: ['koty', 'zwierzęta'],
+  stockSearchQueries: {
+    specific: 'employee payslip and calculator close up on desk',
+    metaphor: 'payroll costs calculator desk',
+    broad: 'business finance desk',
+  },
+  onScreenText: 'Składki ZUS wzrosną',
+  voiceoverPl: 'Składki ZUS wzrosną.',
+  estimatedSpeechSec: 1.8,
+};
+
+const genericOfficeCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pixabay-generic-office',
+  tags: 'office desk laptop business',
+  queryUsed: 'business finance desk',
+  durationSec: 18,
+};
+
+assert.ok(
+  scoreCandidateDeterministic(payrollCandidate, hookScene) >
+    scoreCandidateDeterministic(genericOfficeCandidate, hookScene),
+  'Hook payroll z kalkulatorem musi wygrać z generycznym biurkiem',
 );
 
 console.log('Social contribution stock regression test passed: detektor ZUS/payroll + blokada zwierząt.');
