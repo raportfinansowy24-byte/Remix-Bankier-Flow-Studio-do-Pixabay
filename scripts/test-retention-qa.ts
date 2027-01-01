@@ -276,4 +276,20 @@ const numberDietHero = evaluateRetentionQa({
 });
 assert.ok(!numberDietHero.errors.some((e) => e.includes('Dieta liczb')), `Jedna hero-kwota nie może blokować diety liczb: ${numberDietHero.errors.join('; ')}`);
 
-console.log('retention QA tests: 19/19 passed');
+// Cleanup regression: pre-render must forward retention verdicts once.
+// (evaluateRetentionQa is the single owner of hook/CTA/bare-number rules.)
+const { evaluatePreRenderQa } = await import('../src/utils/scriptQa.ts');
+const dedupeReport = evaluatePreRenderQa({
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Zobacz, co musisz wiedzieć.', onScreenText: 'Ważna informacja' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'To ważny szczegół.', onScreenText: 'Szczegół' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz wynik w kalkulatorze PIT na raport-finansowy24.pl.', onScreenText: 'Kalkulator PIT — raport-finansowy24.pl' },
+  ],
+  hookFormula: 'warning',
+  videoFormat: 'ostrzezenie_przed_bledem',
+  triggersUsed: ['interes własny'],
+});
+assert.equal(new Set(dedupeReport.errors).size, dedupeReport.errors.length, `Błędy pre-render zawierają duplikaty: ${dedupeReport.errors.join(' | ')}`);
+assert.equal(new Set(dedupeReport.warnings).size, dedupeReport.warnings.length, 'Ostrzeżenia pre-render zawierają duplikaty');
+
+console.log('retention QA tests: 20/20 passed');
