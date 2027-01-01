@@ -1836,7 +1836,8 @@ ZASADY ROZDZIAŁU WARSTWY REDAKCYJNEJ I KOMERCYJNEJ V2 (KRYTYCZNE):
 ${
   activeStructuredOffer
     ? `- Ponieważ aktywna jest oferta "${activeStructuredOffer.provider}" (ID: ${activeStructuredOffer.offer_id}):
-  * Jedna scena środka powinna mieć "sceneRole": "market_example", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "proof" i zaczynać się jawnie jako przykład rynkowy (np. "Przykładowo w ofercie partnerskiej..."). Zachowaj DOKŁADNĄ jednostkę oferty ("${activeStructuredOffer.unit || '%'}")${typeof activeStructuredOffer.value === 'number' ? ` ORAZ dokładną wartość (${String(activeStructuredOffer.value).replace('.', ',')} ${activeStructuredOffer.unit || '%'}) — ZAKAZ zaokrąglania np. 9,15% do „9 proc.”` : ''}!
+  * Jedna scena środka powinna mieć "sceneRole": "market_example", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "proof" i zaczynać się od JAWNEGO przejścia (np. "Dla porównania, przykładowo w ofercie partnerskiej ${activeStructuredOffer.provider}..."). Zachowaj DOKŁADNĄ jednostkę oferty ("${activeStructuredOffer.unit || '%'}")${typeof activeStructuredOffer.value === 'number' ? ` ORAZ dokładną wartość (${String(activeStructuredOffer.value).replace('.', ',')} ${activeStructuredOffer.unit || '%'}) — ZAKAZ zaokrąglania np. 9,15% do „9 proc.”` : ''}!
+  * ZAKAZ mieszania marek i stawek: w scenach "market_example" / "conditions" ("dataOrigin": "offer") używaj WYŁĄCZNIE marki, produktu i liczb z "${activeStructuredOffer.provider}" (NIGDY banku/produktu/stawki z artykułu newsowego, np. innego banku wspomnianego w newsie).
   * Następna scena (albo ta sama, gdy 4–5 scen) musi mieć "sceneRole": "conditions", "dataOrigin": "offer", "offerId": "${activeStructuredOffer.offer_id}", "role": "context" i zwięźle podać kluczowy warunek/opłatę/wyłączenie ze structuredOffer oraz wpisać go do "protectedConditionSummary"!`
     : '- Brak aktywnej oferty produktowej: żadna scena NIE może mieć dataOrigin="offer", sceneRole="market_example" ani pola "offerId".'
 }
@@ -2794,7 +2795,11 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         if (sceneRole === 'market_example' || sceneRole === 'conditions') {
           if (activeStructuredOffer) {
             dataOrigin = 'offer';
-            offerId = offerId || activeStructuredOffer.offer_id;
+            // Preserve a mismatched offerId from the model so Claim Validation blocks it explicitly
+            // instead of silently rewriting it to the active offer.
+            if (!offerId) {
+              offerId = activeStructuredOffer.offer_id;
+            }
           } else {
             sceneRole = 'viewer_impact';
             dataOrigin = 'editorial';

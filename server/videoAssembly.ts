@@ -3815,6 +3815,7 @@ export function runPreRenderShortGate(params: {
         duration: effectiveDur,
         voiceoverPl: (clip.voiceoverPl || '').trim(),
         onScreenText: (clip.onScreenText || '').trim(),
+        ...(clip.sceneRole ? { sceneRole: clip.sceneRole } : {}),
         ...(clip.dataOrigin ? { dataOrigin: clip.dataOrigin } : {}),
         ...(clip.offerId ? { offerId: clip.offerId } : {}),
         ...(clip.stockSearchQueries ? { stockSearchQueries: clip.stockSearchQueries } : {}),

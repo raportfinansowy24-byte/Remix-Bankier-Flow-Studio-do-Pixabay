@@ -3,8 +3,8 @@ import {
   enrichNewsItem,
   fetchAiCuratedViralNews,
   parseManualArticleText,
-  rankNewsByOfferFit,
   searchBankierNewsWithGemini,
+  warmAndRankNewsByOfferFit,
 } from './bankier.ts';
 import { formatGeminiError } from './gemini.ts';
 import { isValidHttpSourceUrl } from './editorialFacts.ts';
@@ -19,9 +19,10 @@ export function registerNewsRoutes(app: Express): void {
     try {
       const forceRefresh = req.query.refresh === '1';
       const result = await fetchAiCuratedViralNews(forceRefresh);
+      const rankedItems = await warmAndRankNewsByOfferFit(result.items);
       res.json({
         mode: result.mode,
-        items: rankNewsByOfferFit(result.items),
+        items: rankedItems,
         ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
         ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
       });
@@ -43,10 +44,11 @@ export function registerNewsRoutes(app: Express): void {
         return;
       }
       const result = await searchBankierNewsWithGemini(query);
+      const rankedItems = await warmAndRankNewsByOfferFit(result.items);
       res.json({
         query,
         mode: result.mode,
-        items: rankNewsByOfferFit(result.items),
+        items: rankedItems,
         ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
         ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
       });
@@ -84,9 +86,10 @@ export function registerNewsRoutes(app: Express): void {
       };
 
       const enrichedResult = await enrichNewsItem(rawItem);
+      const [rankedEnriched] = await warmAndRankNewsByOfferFit([enrichedResult.item]);
       res.json({
         ...enrichedResult,
-        item: rankNewsByOfferFit([enrichedResult.item])[0],
+        item: rankedEnriched,
       });
     } catch (err) {
       const message =

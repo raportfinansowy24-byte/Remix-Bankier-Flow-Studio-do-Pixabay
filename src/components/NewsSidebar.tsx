@@ -49,6 +49,7 @@ export function NewsSidebar({
   requestedManualSeed,
 }: NewsSidebarProps) {
   const [mode, setMode] = useState<'ai' | 'manual'>('ai');
+  const [readinessFilter, setReadinessFilter] = useState<'actionable' | 'all' | 'neutral'>('actionable');
   const [searchQuery, setSearchQuery] = useState('');
   const [manualTitle, setManualTitle] = useState('');
   const [manualText, setManualText] = useState('');
@@ -61,14 +62,36 @@ export function NewsSidebar({
     setManualUrl(requestedManualSeed.url);
   }, [requestedManualSeed?.seq]);
 
+  const getReadinessStatus = (
+    item: NewsItem,
+  ): NonNullable<NewsItem['shortReadinessStatus']> => {
+    if (item.shortReadinessStatus) return item.shortReadinessStatus;
+    const ctaMode = item.offerFit?.ctaMode;
+    if (ctaMode === 'product_card' || item.offerFit?.status === 'strong') return 'ready_offer';
+    if (ctaMode === 'category_or_calculator_card' || item.offerFit?.status === 'possible') {
+      return 'ready_calculator';
+    }
+    return 'neutral';
+  };
+
+  const actionableCount = items.filter((i) => getReadinessStatus(i) !== 'neutral').length;
+  const neutralCount = items.length - actionableCount;
+
+  const statusFilteredItems = items.filter((item) => {
+    const status = getReadinessStatus(item);
+    if (readinessFilter === 'actionable') return status !== 'neutral';
+    if (readinessFilter === 'neutral') return status === 'neutral';
+    return true;
+  });
+
   const filteredItems = searchQuery.trim()
-    ? items.filter(
+    ? statusFilteredItems.filter(
         (i) =>
           i.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
           i.summary.toLowerCase().includes(searchQuery.toLowerCase()) ||
           (i.viralReason && i.viralReason.toLowerCase().includes(searchQuery.toLowerCase())),
       )
-    : items;
+    : statusFilteredItems;
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,6 +181,29 @@ export function NewsSidebar({
               </button>
             </form>
 
+            <div className="flex items-center gap-1 p-1 bg-[#F7F9FC] dark:bg-[#0B101B] border border-slate-200/70 dark:border-slate-800 rounded-lg">
+              {(
+                [
+                  { id: 'actionable', label: `Oferta i Kalk. (${actionableCount})` },
+                  { id: 'all', label: `Wszystkie (${items.length})` },
+                  { id: 'neutral', label: `Neutralne (${neutralCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setReadinessFilter(tab.id)}
+                  className={`flex-1 px-2 py-1 text-[10px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    readinessFilter === tab.id
+                      ? 'bg-white dark:bg-[#0F1623] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             {isSearchResults ? (
               <button
                 type="button"
@@ -172,7 +218,7 @@ export function NewsSidebar({
               </button>
             ) : (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                Top tematy dobrane automatycznie pod Viral Shorts Strategy
+                Kolejność według spójnego wyniku gotowości pod shorta i dopasowania do RF24
               </p>
             )}
 
@@ -284,15 +330,25 @@ export function NewsSidebar({
           ) : filteredItems.length === 0 ? (
             <div className="p-6 text-center space-y-2">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Brak wiadomości pasujących do filtra.
+                {items.length > 0 && readinessFilter === 'actionable' && !searchQuery.trim()
+                  ? 'Brak newsów gotowych pod ofertę lub kalkulator. Zmień filtr na „Wszystkie” albo odśwież RSS.'
+                  : 'Brak wiadomości pasujących do filtra.'}
               </p>
-              {searchQuery.trim() ? (
+              {items.length > 0 && readinessFilter === 'actionable' && !searchQuery.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => setReadinessFilter('all')}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                >
+                  Pokaż wszystkie ({items.length})
+                </button>
+              ) : searchQuery.trim() ? (
                 <button
                   type="button"
                   onClick={() => onSearchBankier(searchQuery.trim())}
                   className="px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-950 transition-colors"
                 >
-                  Szukaj „{searchQuery.trim()}” w Bankier.pl
+                  Szukaj „{searchQuery.trim()}” w RSS
                 </button>
               ) : (
                 <button
@@ -300,7 +356,7 @@ export function NewsSidebar({
                   onClick={onRefresh}
                   className="px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-950 transition-colors"
                 >
-                  Odśwież wybory AI
+                  Odśwież newsy
                 </button>
               )}
             </div>
@@ -329,34 +385,56 @@ export function NewsSidebar({
                       : 'hover:bg-[#F7F9FC] dark:hover:bg-[#0B101B]/70'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mb-1.5 tabular-nums">
-                    {typeof item.viralScore === 'number' ? (
-                      <span className="truncate flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
-                        <Sparkles className="w-3 h-3 shrink-0" />
-                        Viral {item.viralScore}/100
-                        <span aria-hidden="true">·</span>
-                        <span className="text-slate-500 dark:text-slate-400 font-normal">
-                          {item.publisherName || 'Bankier.pl'} · {formatPublishedAt(item.publishedAt)}
+                  {(() => {
+                    const readiness = getReadinessStatus(item);
+                    const statusLabel =
+                      readiness === 'ready_offer'
+                        ? 'Gotowy pod ofertę'
+                        : readiness === 'ready_calculator'
+                        ? 'Kalkulator'
+                        : 'Neutralny';
+                    const statusTone =
+                      readiness === 'ready_offer'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : readiness === 'ready_calculator'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : 'text-slate-500 dark:text-slate-400';
+                    const unifiedScore =
+                      typeof item.finalNewsScore === 'number'
+                        ? Math.round(item.finalNewsScore)
+                        : typeof item.offerFit?.score === 'number'
+                        ? Math.round(item.offerFit.score)
+                        : null;
+                    return (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mb-1.5 tabular-nums">
+                        <span className={`truncate flex items-center gap-1 font-semibold ${statusTone}`}>
+                          <span>{statusLabel}</span>
+                          {unifiedScore !== null && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{unifiedScore} pkt</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="text-slate-500 dark:text-slate-400 font-normal">
+                            {item.publisherName || 'Bankier.pl'} · {formatPublishedAt(item.publishedAt)}
+                          </span>
                         </span>
-                      </span>
-                    ) : (
-                      <span className="truncate">
-                        {item.publisherName || 'Bankier.pl'} · {formatPublishedAt(item.publishedAt)}
-                      </span>
-                    )}
-                    {item.link && (
-                      <a
-                        href={item.link}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        aria-label="Otwórz artykuł źródłowy"
-                        className="text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 p-0.5"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
+                        {item.link && (
+                          <a
+                            href={item.link}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label="Otwórz artykuł źródłowy"
+                            className="text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 p-0.5"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <h3
                     className={`text-[13px] font-semibold leading-snug line-clamp-2 ${
                       isSelected
@@ -367,24 +445,11 @@ export function NewsSidebar({
                     {item.title}
                   </h3>
                   {item.viralReason && (
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1.5 font-medium line-clamp-2 leading-snug">
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1.5 font-medium line-clamp-2 leading-snug">
                       {item.viralReason}
                     </p>
                   )}
                   {item.offerFit && (() => {
-                    const mode = item.offerFit.ctaMode ?? (
-                      item.offerFit.status === 'strong'
-                        ? 'product_card'
-                        : item.offerFit.status === 'possible'
-                        ? 'category_or_calculator_card'
-                        : 'neutral_cta'
-                    );
-                    const modeLabel =
-                      mode === 'product_card'
-                        ? 'Oferta'
-                        : mode === 'category_or_calculator_card'
-                        ? 'Kalkulator · Kategoria'
-                        : 'Neutralne CTA';
                     const labelText = item.offerFit.displayLabel || item.offerFit.offerTitle;
                     let canonicalPath = '';
                     if (item.offerFit.canonicalUrl) {
@@ -397,19 +462,21 @@ export function NewsSidebar({
                         // ignore invalid URL
                       }
                     }
+                    if (!labelText && !canonicalPath) return null;
+                    const readiness = getReadinessStatus(item);
                     const toneClass =
-                      mode === 'product_card'
+                      readiness === 'ready_offer'
                         ? 'text-emerald-700 dark:text-emerald-400'
-                        : mode === 'category_or_calculator_card'
+                        : readiness === 'ready_calculator'
                         ? 'text-sky-700 dark:text-sky-400'
                         : 'text-slate-500 dark:text-slate-400';
                     return (
                       <p
-                        className={`text-[11px] mt-1.5 font-medium line-clamp-2 leading-snug tabular-nums ${toneClass}`}
+                        className={`text-[11px] mt-1 font-medium line-clamp-1 leading-snug ${toneClass}`}
                       >
-                        {modeLabel} · {item.offerFit.score}/100
-                        {labelText ? ` · ${labelText}` : ''}
-                        {canonicalPath ? ` · ${canonicalPath}` : ''}
+                        {labelText || ''}
+                        {labelText && canonicalPath ? ' · ' : ''}
+                        {canonicalPath}
                       </p>
                     );
                   })()}

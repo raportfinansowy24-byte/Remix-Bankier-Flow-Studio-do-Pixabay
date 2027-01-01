@@ -287,6 +287,7 @@ export interface NewsItem {
   topicRelevanceScore?: number;
   contentDensityScore?: number;
   finalNewsScore?: number;
+  shortReadinessStatus?: 'ready_offer' | 'ready_calculator' | 'neutral';
   viralScore?: number;
   viralReason?: string;
   resolvedFromAlternativeSource?: {

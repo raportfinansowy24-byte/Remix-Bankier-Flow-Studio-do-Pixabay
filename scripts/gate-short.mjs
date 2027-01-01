@@ -348,6 +348,7 @@ function main() {
 
   // 3c. Offer & EndCard consistency check (offer_mismatch)
   const BANK_BRAND_PATTERNS = [
+    { key: 'oki', re: /\boki\b|\bosobiste\s+konto\s+inwestycyjne\b/i },
     { key: 'bnp_paribas', re: /\bbnp\s+paribas\b|\bbnp\b/i },
     { key: 'toyota_bank', re: /\btoyota\s+bank\b|\btoyota\b/i },
     { key: 'pko_bp', re: /\bpko\s+(?:bp|bank\s+polski)\b|\bpko\b/i },
@@ -379,6 +380,11 @@ function main() {
     return [...found];
   };
 
+  const isOfferScene = (scene) =>
+    scene?.dataOrigin === 'offer' ||
+    scene?.sceneRole === 'market_example' ||
+    scene?.sceneRole === 'conditions';
+
   if (plan && !Array.isArray(plan)) {
     const declaredOfferIds = new Set();
     const addOfferId = (val) => {
@@ -389,7 +395,7 @@ function main() {
     addOfferId(plan.offerDecisionSnapshot?.offerId);
     addOfferId(plan.structuredOffer?.offer_id);
     for (const scene of scenes) {
-      if (scene?.dataOrigin === 'offer') {
+      if (isOfferScene(scene)) {
         addOfferId(scene?.offerId);
       }
     }
@@ -429,7 +435,7 @@ function main() {
           getTtsText(lastScene),
         ];
         for (const scene of scenes) {
-          if (scene?.dataOrigin === 'offer') {
+          if (isOfferScene(scene)) {
             ctaCheckSegments.push(scene?.onScreenText, getTtsText(scene));
           }
         }
@@ -444,6 +450,27 @@ function main() {
             code: 'offer_mismatch',
             message: `Marka w CTA/karcie końcowej lub scenie oferty (${[...mismatchedBrands].join(', ')}) nie zgadza się z aktywną ofertą (${[...activeBrands].join(', ')}).`,
           });
+        }
+
+        // Reverse check: active offer brand must not leak into news_fact/news scenes
+        // unless that brand is actually present in the verified article facts.
+        const factsText = Array.isArray(plan.facts)
+          ? plan.facts
+              .map((f) => (typeof f === 'string' ? f : String(f?.claim || '')))
+              .join(' ')
+          : '';
+        const factBrands = new Set(extractBrands(factsText));
+        for (const scene of scenes) {
+          if (scene?.dataOrigin === 'news' || scene?.sceneRole === 'news_fact') {
+            const sceneBrands = extractBrands(`${scene?.onScreenText || ''} ${getTtsText(scene)}`);
+            const leaked = sceneBrands.filter((b) => activeBrands.has(b) && !factBrands.has(b));
+            if (leaked.length > 0) {
+              errors.push({
+                code: 'offer_mismatch',
+                message: `Scena newsowa zawiera markę aktywnej oferty (${leaked.join(', ')}) nieobecną w faktach artykułu.`,
+              });
+            }
+          }
         }
       }
     }

@@ -237,6 +237,36 @@ function findGuaranteedProfitViolation(rawText: string): string | null {
   return null;
 }
 
+const FINANCIAL_BRAND_PATTERNS: ReadonlyArray<{ key: string; re: RegExp }> = [
+  { key: 'oki', re: /\boki\b|\bosobiste\s+konto\s+inwestycyjne\b/i },
+  { key: 'raiffeisen', re: /\braiffeisen\b/i },
+  { key: 'millennium', re: /\b(?:bank\s+)?millennium\b/i },
+  { key: 'bnp_paribas', re: /\bbnp\s+paribas\b|\bbnp\b/i },
+  { key: 'toyota_bank', re: /\btoyota\s+bank\b|\btoyota\b/i },
+  { key: 'pko_bp', re: /\bpko\s+(?:bp|bank\s+polski)\b|\bpko\b/i },
+  { key: 'pekao', re: /\bbank\s+pekao\b|\bpekao\b/i },
+  { key: 'mbank', re: /\bmbank\b/i },
+  { key: 'ing', re: /\bing\s+bank\b|\bing\b/i },
+  { key: 'santander', re: /\bsantander\b/i },
+  { key: 'alior', re: /\balior(?:\s+bank)?\b/i },
+  { key: 'velobank', re: /\bvelo\s*bank\b/i },
+  { key: 'credit_agricole', re: /\bcredit\s+agricole\b/i },
+  { key: 'citi', re: /\bciti\s+handlowy\b|\bcitibank\b/i },
+  { key: 'nest_bank', re: /\bnest\s+bank\b/i },
+];
+
+export function detectFinancialBrands(rawText: string): string[] {
+  const norm = normalizePolish(rawText);
+  if (!norm) return [];
+  const found: string[] = [];
+  for (const entry of FINANCIAL_BRAND_PATTERNS) {
+    if (entry.re.test(norm)) {
+      found.push(entry.key);
+    }
+  }
+  return found;
+}
+
 const MARKET_EXAMPLE_FRAMING_PATTERNS: ReadonlyArray<RegExp> = [
   /\bprzyk[łl]ad(?:owo|em)?\b/i,
   /\bw\s+ofercie\b/i,
@@ -245,6 +275,15 @@ const MARKET_EXAMPLE_FRAMING_PATTERNS: ReadonlyArray<RegExp> = [
   /\bdanych\s+z\s+dnia\b/i,
   /\bwarunk(?:i|ach)\s+ofert/i,
   /\bwsp[oó][łl]prac[ay]\s+partnersk/i,
+];
+
+const EXPLICIT_TRANSITION_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bdla\s+por[oó]wnania\b/i,
+  /\bprzyk[łl]adowo\s+w\s+ofercie\b/i,
+  /\bjako\s+przyk[łl]ad\s+rynkowy\b/i,
+  /\binn[ae]\s+rozwi[ąa]zanie\b/i,
+  /\bniezale[żz]nie\s+od\s+tego\b/i,
+  /\bw\s+ofercie\s+partnerskiej\b/i,
 ];
 
 const CONDITION_KEYWORDS = [
@@ -458,6 +497,18 @@ export function validateEditorialCommercialClaims(
       }
     }
 
+    if (
+      structuredOffer &&
+      script.offerDecisionSnapshot?.offerId &&
+      script.offerDecisionSnapshot.offerId !== structuredOffer.offer_id
+    ) {
+      pushIssue({
+        code: 'CROSS_BANK_IDENTITY_MISMATCH',
+        severity: 'critical',
+        message: `Niespójne offerId między structuredOffer ("${structuredOffer.offer_id}") a offerDecisionSnapshot ("${script.offerDecisionSnapshot.offerId}").`,
+      });
+    }
+
     if (script.offerDecisionSnapshot?.isStale) {
       pushIssue({
         code: 'OFFER_NOT_FRESH_AT_GATE',
@@ -596,8 +647,8 @@ export function validateEditorialCommercialClaims(
       }
     }
 
-    if (role === 'market_example') {
-      if (origin !== 'offer') {
+    if (role === 'market_example' || (origin === 'offer' && structuredOffer)) {
+      if (role === 'market_example' && origin !== 'offer') {
         pushIssue({
           code: 'OFFER_PRESENTED_AS_NEWS_FACT',
           severity: 'critical',
@@ -605,15 +656,68 @@ export function validateEditorialCommercialClaims(
           message: `Scena ${clip.index} o roli "market_example" musi mieć dataOrigin: "offer" (obecnie: "${origin}").`,
         });
       }
-      const hasFraming = MARKET_EXAMPLE_FRAMING_PATTERNS.some((p) => p.test(combinedClipText));
-      if (!hasFraming) {
+      if (
+        structuredOffer &&
+        clip.offerId &&
+        clip.offerId !== structuredOffer.offer_id
+      ) {
         pushIssue({
-          code: 'OFFER_PRESENTED_AS_NEWS_FACT',
+          code: 'CROSS_BANK_IDENTITY_MISMATCH',
           severity: 'critical',
           clipIndex: clip.index,
-          message: `Scena ${clip.index} (market_example) musi być wyraźnie oznaczona jako przykład rynkowy / oferta partnerska (np. "Przykładowo w ofercie...").`,
-          evidence: clip.voiceoverPl,
+          message: `Scena ${clip.index} (${role}) odwołuje się do offerId "${clip.offerId}", podczas gdy aktywna oferta to "${structuredOffer.offer_id}".`,
         });
+      }
+      if (role === 'market_example') {
+        const hasFraming = MARKET_EXAMPLE_FRAMING_PATTERNS.some((p) => p.test(combinedClipText));
+        if (!hasFraming) {
+          pushIssue({
+            code: 'OFFER_PRESENTED_AS_NEWS_FACT',
+            severity: 'critical',
+            clipIndex: clip.index,
+            message: `Scena ${clip.index} (market_example) musi być wyraźnie oznaczona jako przykład rynkowy / oferta partnerska (np. "Przykładowo w ofercie...").`,
+            evidence: clip.voiceoverPl,
+          });
+        }
+      }
+      if (structuredOffer) {
+        const activeOfferBrands = new Set(
+          detectFinancialBrands(
+            `${structuredOffer.provider} ${script.offerDecisionSnapshot?.displayLabel || ''}`,
+          ),
+        );
+        const newsBrands = new Set(
+          detectFinancialBrands(newsFacts.map((f) => f.claim).join(' ')),
+        );
+        const clipBrands = detectFinancialBrands(combinedClipText);
+        if (activeOfferBrands.size > 0) {
+          const foreignBrands = clipBrands.filter((b) => !activeOfferBrands.has(b));
+          if (foreignBrands.length > 0) {
+            pushIssue({
+              code: 'CROSS_BANK_IDENTITY_MISMATCH',
+              severity: 'critical',
+              clipIndex: clip.index,
+              message: `Scena ${clip.index} (${role} / offer) miesza obcą markę/produkt (${foreignBrands.join(', ')}) z aktywną ofertą (${[...activeOfferBrands].join(', ')}).`,
+              evidence: combinedClipText,
+            });
+          }
+          // When the news article references a different bank/product than the active offer,
+          // require an explicit editorial-to-offer transition in market_example.
+          const newsHasDifferentBrand = [...newsBrands].some((b) => !activeOfferBrands.has(b));
+          if (
+            role === 'market_example' &&
+            newsHasDifferentBrand &&
+            !EXPLICIT_TRANSITION_PATTERNS.some((p) => p.test(combinedClipText))
+          ) {
+            pushIssue({
+              code: 'OFFER_PRESENTED_AS_NEWS_FACT',
+              severity: 'critical',
+              clipIndex: clip.index,
+              message: `Scena ${clip.index} (market_example) dotyczy innej marki (${[...activeOfferBrands].join(', ')}) niż news (${[...newsBrands].join(', ')}) — wymagane jawne przejście (np. "Dla porównania, przykładowo w ofercie partnerskiej...").`,
+              evidence: combinedClipText,
+            });
+          }
+        }
       }
     }
 

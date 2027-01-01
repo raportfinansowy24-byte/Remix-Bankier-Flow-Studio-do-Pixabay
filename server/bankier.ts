@@ -13,6 +13,7 @@ import {
 import {
   extractInstitutionIdentity,
   getSyncCachedUnifiedCatalog,
+  getUnifiedOfferCatalog,
   resolveOfferDecisionSyncFromCatalog,
 } from './offerDecision.ts';
 
@@ -186,8 +187,19 @@ const NEWS_FEED_SOURCES: FeedSourceConfig[] = [
 
 let lastServedTitles = new Set<string>();
 
-function annotateOfferFit(items: NewsItem[]): NewsItem[] {
-  const catalog = getSyncCachedUnifiedCatalog();
+function resolveShortReadinessStatus(
+  ctaMode?: NewsItem['offerFit'] extends infer T ? (T extends { ctaMode?: infer M } ? M : never) : never,
+): NonNullable<NewsItem['shortReadinessStatus']> {
+  if (ctaMode === 'product_card') return 'ready_offer';
+  if (ctaMode === 'category_or_calculator_card') return 'ready_calculator';
+  return 'neutral';
+}
+
+function annotateOfferFit(
+  items: NewsItem[],
+  catalogOverride?: Awaited<ReturnType<typeof getUnifiedOfferCatalog>> | null,
+): NewsItem[] {
+  const catalog = catalogOverride !== undefined ? catalogOverride : getSyncCachedUnifiedCatalog();
   return items.map((item) => {
     const { snapshot } = resolveOfferDecisionSyncFromCatalog({
       catalog,
@@ -226,6 +238,7 @@ function annotateOfferFit(items: NewsItem[]): NewsItem[] {
     const updatedItem: NewsItem = {
       ...item,
       offerFit,
+      shortReadinessStatus: resolveShortReadinessStatus(snapshot.ctaMode),
     };
 
     if (item.source !== 'manual') {
@@ -260,6 +273,16 @@ function rankByFinalNewsScore(items: NewsItem[]): NewsItem[] {
 
 export function rankNewsByOfferFit(items: NewsItem[]): NewsItem[] {
   return rankByFinalNewsScore(annotateOfferFit(items));
+}
+
+export async function warmAndRankNewsByOfferFit(items: NewsItem[]): Promise<NewsItem[]> {
+  let catalog: Awaited<ReturnType<typeof getUnifiedOfferCatalog>> | null = null;
+  try {
+    catalog = await getUnifiedOfferCatalog(false);
+  } catch {
+    catalog = getSyncCachedUnifiedCatalog();
+  }
+  return rankByFinalNewsScore(annotateOfferFit(items, catalog));
 }
 
 const xmlParser = new XMLParser({
@@ -642,6 +665,40 @@ function extractQualifiedFinancialAnchors(combinedLower: string): {
   return { anchors, hasStrongDirectAnchor, hasWeakContextualAnchor };
 }
 
+const MACRO_B2B_NOISE_RE =
+  /\b(?:wp[łl]yw[yów]+\s+bud[żz]etow|dochody\s+bud[żz]etu|deficyt\s+bud[żz]etow|d[łl]ug\s+publiczn|emisj[aei]\s+obligacji\s+pa[ńn]stw|przetarg\w*|zam[oó]wieni[ae]\s+publiczn|kontrakt\s+na\s+dostaw|przychody\s+sp[oó][łl]k|przejęcie\s+sp[oó][łl]k|fuzj[aei]\s+sp[oó][łl]ek|wycena\s+gie[łl]dow|wskaźnik\s+pmi|produkcj[aei]\s+przemys[łl]ow)\b/i;
+
+const CLICKBAIT_WITHOUT_NUMBER_RE =
+  /(?:^\s*(?:szok|pilne|alarm|hit|uwaga\s*!)|polacy\s+w[śs]ciekli|nie\s+uwierzysz|zaskakuj[ąa]ca\s+decyzja|wielka\s+zmiana\s+od\s+jutra|totalny\s+zwrot|dramatyczn[ae]\s+wie[śs]ci|koniec\s+z\s+tym)/i;
+
+const CONSUMER_DIRECT_PRODUCT_RE =
+  /\b(?:kont(?:o|a|em|ach)\s+(?:bankow|osobist|oszcz[ęe]dno[śs]ciow|maklersk)|ror\b|lokat\w*|kredyt\w*|hipote\w*|rat(?:a|y|ę)|rrso|kart(?:a|y|ę)\s+(?:kredytow|debetow|p[łl]atnicz)|blik\w*|uokik|ubezpiecz\w*|polis\w*|oc\b|ac\b|bik\b|podatek\s+belki|pit\b|emerytur\w*|sk[łl]adk\w*\s+zus)\b/i;
+
+export function isMacroB2BOrClickbaitNoise(title: string, summary = ''): boolean {
+  const { cleanTitle, combined, combinedLower } = normalizeGateTexts(title, summary);
+  if (!cleanTitle) return true;
+
+  const hasNumber = FACT_NUMBER_WITH_UNIT_RE.test(combined);
+  FACT_NUMBER_WITH_UNIT_RE.lastIndex = 0;
+
+  if (MACRO_B2B_NOISE_RE.test(combinedLower) && !CONSUMER_DIRECT_PRODUCT_RE.test(cleanTitle.toLowerCase())) {
+    return true;
+  }
+
+  if (
+    /\b(?:mld\s+z[łl]|miliard[óo]w\s+z[łl])\b/i.test(combinedLower) &&
+    !CONSUMER_DIRECT_PRODUCT_RE.test(cleanTitle.toLowerCase())
+  ) {
+    return true;
+  }
+
+  if (CLICKBAIT_WITHOUT_NUMBER_RE.test(cleanTitle) && !hasNumber) {
+    return true;
+  }
+
+  return false;
+}
+
 export function isCorporateFilingOrIrrelevantNoise(
   title: string,
   summary = '',
@@ -659,6 +716,10 @@ export function isCorporateFilingOrIrrelevantNoise(
   }
 
   if (isCorporateBankAnnouncementWithoutCustomerImpact(titleLower, combinedLower)) {
+    return true;
+  }
+
+  if (isMacroB2BOrClickbaitNoise(title, summary)) {
     return true;
   }
 
@@ -917,12 +978,12 @@ export function scoreNewsCandidate(params: {
     else if (ageHours < 72) freshnessBonus = 2;
   }
 
-  // calculatorOrCategoryFitBonus (0..6) — brak produktu afiliacyjnego NIE obniża wyniku
+  // calculatorOrCategoryFitBonus (0..24 — ~25-30% łącznego wyniku „Short-Ready + RF24 Fit”)
   let calculatorOrCategoryFitBonus = 0;
-  if (resolvedOfferFit.ctaMode === 'category_or_calculator_card') {
-    calculatorOrCategoryFitBonus = resolvedOfferFit.calculatorId ? 6 : 4;
-  } else if (resolvedOfferFit.ctaMode === 'product_card') {
-    calculatorOrCategoryFitBonus = 5;
+  if (resolvedOfferFit.ctaMode === 'product_card') {
+    calculatorOrCategoryFitBonus = 24;
+  } else if (resolvedOfferFit.ctaMode === 'category_or_calculator_card') {
+    calculatorOrCategoryFitBonus = resolvedOfferFit.calculatorId ? 20 : 14;
   }
 
   const finalNewsScore =
@@ -1633,28 +1694,46 @@ async function fetchFinanceAndBankierFromRssFallback(
   }
 
   let finalItems = merged;
-  if (query && merged.length > 0) {
+  if (query) {
+    if (merged.length === 0) return [];
+    const qNorm = normalizeStem(query);
     const qLower = query.toLowerCase();
-    const directMatches = merged.filter(
-      (item) =>
-        item.title.toLowerCase().includes(qLower) ||
-        item.summary.toLowerCase().includes(qLower),
-    );
-    if (directMatches.length > 0) {
-      finalItems = directMatches;
+    const directMatches = merged.filter((item) => {
+      const hayLower = `${item.title} ${item.summary}`.toLowerCase();
+      if (hayLower.includes(qLower)) return true;
+      if (qNorm.length >= 4) {
+        const stems = extractTopicStems(`${item.title} ${item.summary}`);
+        return stems.has(qNorm);
+      }
+      return false;
+    });
+    // Brak trafień = uczciwa pusta lista zamiast całego nieprzefiltrowanego merged
+    if (directMatches.length === 0) {
+      return [];
     }
+    finalItems = directMatches;
   }
 
-  // Wstępne wzbogacenie bezpośrednich artykułów zanim posortujemy listę końcową
-  const preEnrichedAll = await preEnrichTopDirectItems(finalItems);
+  // Rozgrzej katalog ofert PRZED wstępną oceną i sortowaniem (brak pustego null po cold starcie)
+  const preScored = await warmAndRankNewsByOfferFit(
+    finalItems.filter((item) => evaluateNewsGate(item.title, item.summary, item.articleFacts, item.publishedAt).accepted),
+  );
 
-  // Jedna spójna punktacja: topicRelevanceScore * 6 + contentDensityScore * 4 + freshnessBonus + fitBonus
-  finalItems = rankNewsByOfferFit(
-    preEnrichedAll.filter((item) => evaluateNewsGate(item.title, item.summary, item.articleFacts, item.publishedAt).accepted),
+  // Deduplikacja tematyczna po rdzeniach słów PRZED pre-enrich i AI (1 najlepsza wersja na wydarzenie)
+  const dedupedBeforeEnrich = dedupeNewsByTopicStems(preScored);
+
+  // Wstępne wzbogacenie bezpośrednich artykułów po wstępnym rankingu (zamiast losowych 6 z round-robin)
+  const preEnrichedAll = await preEnrichTopDirectItems(dedupedBeforeEnrich);
+
+  // Ponowna pełna ocena na rozgrzanym katalogu + twarde odcięcie title-only bez liczb i szumu B2B/clickbait
+  const rankedAll = await warmAndRankNewsByOfferFit(
+    preEnrichedAll.filter((item) =>
+      evaluateNewsGate(item.title, item.summary, item.articleFacts, item.publishedAt).accepted,
+    ),
   );
 
   // Zasil pulę wiarygodnych, otwartych artykułów do Cross-Feed Fallback (Warstwa 2)
-  const verifiedPoolCandidates = finalItems.filter(
+  const verifiedPoolCandidates = rankedAll.filter(
     (item) =>
       item.contentStatus !== 'title-only' &&
       Boolean(item.summary?.trim()) &&
@@ -1668,6 +1747,9 @@ async function fetchFinanceAndBankierFromRssFallback(
     };
   }
 
+  // Twarde odrzucenie title-only bez liczb oraz szumu B2B/clickbait (bez fallbacku, lepiej mniej niż szum)
+  finalItems = dedupeNewsByTopicStems(rankedAll).filter((item) => passesPreAiHardFilter(item));
+
   if (rotateUnseen && finalItems.length > 6 && lastServedTitles.size > 0) {
     const unseen = finalItems.filter(
       (item) => !lastServedTitles.has(item.title.trim().toLowerCase()),
@@ -1680,7 +1762,7 @@ async function fetchFinanceAndBankierFromRssFallback(
     }
   }
 
-  const top = finalItems.slice(0, 20);
+  const top = finalItems.slice(0, 12);
 
   if (!query && top.length > 0) {
     rssFallbackCache = { items: top, fetchedAt: Date.now() };
@@ -1693,23 +1775,22 @@ async function curateFreshRssWithStandardGemini(
   candidates: NewsItem[],
   preferNewTitles: boolean,
 ): Promise<{ items: NewsItem[]; failoverNotice?: FailoverNotice } | null> {
-  const cleanPool = rankNewsByOfferFit(
-    candidates.filter(
-      (c) => evaluateNewsGate(c.title, c.summary, c.articleFacts, c.publishedAt).accepted,
-    ),
+  const rankedClean = await warmAndRankNewsByOfferFit(
+    candidates.filter((c) => passesPreAiHardFilter(c)),
   );
+  const cleanPool = dedupeNewsByTopicStems(rankedClean);
   if (cleanPool.length === 0) return null;
 
   // Preferuj w pierwszej kolejności artykuły z pełnym leadem i twardymi liczbami (Warstwa 3)
   const verifiedRich = cleanPool.filter(
     (c) => c.contentStatus !== 'title-only' && Boolean(c.summary?.trim()) && c.hasVerifiedNumbers,
   );
-  const basePool = verifiedRich.length >= 8 ? verifiedRich : cleanPool;
+  const basePool = verifiedRich.length >= 4 ? verifiedRich : cleanPool;
 
   const unseenCandidates = preferNewTitles
     ? basePool.filter((c) => !lastServedTitles.has(c.title.trim().toLowerCase()))
     : basePool;
-  const pool = (unseenCandidates.length >= 6 ? unseenCandidates : basePool).slice(0, 18);
+  const pool = (unseenCandidates.length >= 4 ? unseenCandidates : basePool).slice(0, 18);
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const candidateLines = pool
@@ -1823,7 +1904,7 @@ Zwróć wyłącznie poprawny JSON — tablicę 6 obiektów:
     }
 
     if (curated.length === 0) return null;
-    return { items: rankNewsByOfferFit(curated), failoverNotice };
+    return { items: await warmAndRankNewsByOfferFit(dedupeNewsByTopicStems(curated)), failoverNotice };
   } catch {
     return null;
   }
@@ -1861,6 +1942,64 @@ function extractTopicStems(text: string): Set<string> {
     stems.add(normalizeStem(tok));
   }
   return stems;
+}
+
+export function passesPreAiHardFilter(item: Pick<NewsItem, 'title' | 'summary' | 'articleFacts' | 'publishedAt' | 'contentStatus' | 'hasVerifiedNumbers'>): boolean {
+  const gate = evaluateNewsGate(item.title, item.summary, item.articleFacts, item.publishedAt);
+  if (!gate.accepted) return false;
+  if (isMacroB2BOrClickbaitNoise(item.title, item.summary)) return false;
+  const isTitleOnly =
+    item.contentStatus === 'title-only' ||
+    !item.summary?.trim() ||
+    isPlaceholderSummaryText(item.summary);
+  const hasNumbers = Boolean(item.hasVerifiedNumbers) || gate.hasVerifiedNumbers;
+  // Twarda zasada: artykuły title-only bez zweryfikowanych liczb zawsze odpadają (brak fallbacku).
+  if (isTitleOnly && !hasNumbers) return false;
+  return true;
+}
+
+function itemQualityRank(item: NewsItem): number {
+  let rank = (item.finalNewsScore ?? 0) * 10;
+  if (item.contentStatus !== 'title-only' && item.summary?.trim()) rank += 500;
+  if (item.hasVerifiedNumbers) rank += 300;
+  if ((item.articleFacts?.length ?? 0) > 0) rank += Math.min(200, (item.articleFacts?.length ?? 0) * 50);
+  if (item.link && !isGoogleNewsUrl(item.link)) rank += 120;
+  return rank;
+}
+
+export function dedupeNewsByTopicStems(items: NewsItem[]): NewsItem[] {
+  const ordered = [...items].sort((a, b) => itemQualityRank(b) - itemQualityRank(a));
+  const kept: Array<{
+    item: NewsItem;
+    stems: Set<string>;
+    institutionId: string | null;
+  }> = [];
+
+  for (const candidate of ordered) {
+    const candStems = extractTopicStems(candidate.title);
+    const candInst = extractInstitutionIdentity(candidate.title)?.providerId ?? null;
+    const isDuplicate = kept.some((existing) => {
+      if (existing.item.title.trim().toLowerCase() === candidate.title.trim().toLowerCase()) {
+        return true;
+      }
+      if (candStems.size === 0 || existing.stems.size === 0) return false;
+      let shared = 0;
+      for (const s of candStems) {
+        if (existing.stems.has(s)) shared += 1;
+      }
+      const minSize = Math.min(candStems.size, existing.stems.size);
+      const overlap = shared / Math.max(1, minSize);
+      if (candInst && existing.institutionId === candInst && shared >= 2 && overlap >= 0.4) {
+        return true;
+      }
+      return shared >= 3 && overlap >= 0.5;
+    });
+    if (!isDuplicate) {
+      kept.push({ item: candidate, stems: candStems, institutionId: candInst });
+    }
+  }
+
+  return kept.map((k) => k.item);
 }
 
 export function findCrossFeedAlternativeForItem(
@@ -2097,7 +2236,11 @@ export async function fetchAiCuratedViralNews(
     };
   }
   const rssCurated = await curateFreshRssWithStandardGemini(rssItems, forceRefresh);
-  const rssSelected = rssCurated?.items?.length ? rssCurated.items : rssItems.slice(0, 8);
+  const rssSelected = rssCurated?.items?.length
+    ? rssCurated.items
+    : await warmAndRankNewsByOfferFit(
+        dedupeNewsByTopicStems(rssItems.filter((item) => passesPreAiHardFilter(item))).slice(0, 6),
+      );
   aiCuratedCache = { items: rssSelected, fetchedAt: Date.now() };
   lastServedTitles = new Set(rssSelected.map((item) => item.title.trim().toLowerCase()));
   return {
@@ -2126,9 +2269,14 @@ export async function searchBankierNewsWithGemini(
     };
   }
   const curated = await curateFreshRssWithStandardGemini(rssResults, false);
+  const finalResults = curated?.items?.length
+    ? curated.items
+    : await warmAndRankNewsByOfferFit(
+        dedupeNewsByTopicStems(rssResults.filter((item) => passesPreAiHardFilter(item))),
+      );
   return {
     mode: curated?.items?.length ? 'ai-viral-curated' : 'rss-fallback',
-    items: curated?.items?.length ? curated.items : rssResults,
+    items: finalResults,
     ...(curated?.failoverNotice ? { failoverNotice: curated.failoverNotice } : {}),
     fallbackNotice: curated?.items?.length
       ? 'Wyniki wybrane z pobranych i zwalidowanych artykułów RSS.'
