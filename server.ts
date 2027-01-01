@@ -17,11 +17,7 @@ import {
 import {
   enrichNewsItem,
   extractArticleFacts,
-  fetchAiCuratedViralNews,
   isPlaceholderSummaryText,
-  parseManualArticleText,
-  rankNewsByOfferFit,
-  searchBankierNewsWithGemini,
 } from './server/bankier.ts';
 import {
   acquireSlotThrottle,
@@ -30,7 +26,6 @@ import {
   getGeminiKeyPool,
   getGeminiQuotaGroupSlotIndices,
   iterateUntriedGeminiSlots,
-  getGeminiQuotaStatus,
   getReadyGeminiKeyPool,
   isEditorialCommercialV2Enabled,
   isQuotaOrAuthError,
@@ -41,21 +36,17 @@ import {
   type GeminiKeySlot,
 } from './server/gemini.ts';
 import {
-  GeminiDiagnosticConflictError,
-  GeminiDiagnosticValidationError,
-  getGeminiDiagnosticsHistory,
-  getGeminiDiagnosticsSnapshot,
-  runGeminiDiagnosticsProbe,
-} from './server/geminiDiagnostics.ts';
-import {
   recordAffiliateLinkEvent,
   startPeriodicOfferSync,
 } from './server/offers.ts';
 import { getUnifiedOfferCatalog } from './server/offerDecision.ts';
 import { selectRelevantHandyOffers } from './server/handyOffers.ts';
-import { discoverMediaAssets, proxyMediaAsset } from './server/media.ts';
+import { registerMediaRoutes } from './server/mediaRoutes.ts';
+import { registerQuotaRoutes } from './server/quotaRoutes.ts';
+import { registerComparatorRoutes } from './server/comparatorRoutes.ts';
+import { registerNewsRoutes } from './server/newsRoutes.ts';
 import { registerOffersRoutes } from './server/offersRoutes.ts';
-import { getComparatorContext, getComparatorStatus } from './server/comparator.ts';
+import { getComparatorContext } from './server/comparator.ts';
 import { isValidHttpSourceUrl } from './server/editorialFacts.ts';
 import {
   assignTopicTagFromEditorialFacts,
@@ -295,326 +286,15 @@ async function bootstrap() {
     }
   });
 
-  app.get('/api/quota-status', (_req, res) => {
-    const status = getGeminiQuotaStatus();
-    // Browser widget receives anonymized health only; never expose environment
-    // variable names, key suffixes, or provider error messages.
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ...status,
-      keys: status.keys.map((key, index) => ({
-        ...key,
-        envName: `Klucz Gemini ${index + 1}`,
-        label: `Klucz Gemini ${index + 1}`,
-        keySuffix: undefined,
-        lastError: undefined,
-        searchLastError: undefined,
-        modelCooldowns: key.modelCooldowns?.map(({ scope, quotaKind, cooldownRemainingSec }) => ({
-          model: 'model', scope, quotaKind, cooldownRemainingSec,
-        })),
-      })),
-    });
-  });
+  registerQuotaRoutes(app);
 
-  app.get('/api/quota-status/diagnostics', async (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    try {
-      const snapshot = await getGeminiDiagnosticsSnapshot();
-      res.json(snapshot);
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się pobrać diagnostyki limitów Gemini.';
-      res.status(500).json({ error: message });
-    }
-  });
+  registerComparatorRoutes(app);
 
-  app.get('/api/quota-status/history', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    const rawLimit = Number(req.query.limit ?? 10);
-    const rawOffset = Number(req.query.offset ?? 0);
-    const limit = Number.isFinite(rawLimit)
-      ? Math.max(1, Math.min(50, Math.floor(rawLimit)))
-      : 10;
-    const offset = Number.isFinite(rawOffset)
-      ? Math.max(0, Math.floor(rawOffset))
-      : 0;
-    try {
-      const history = await getGeminiDiagnosticsHistory({ limit, offset });
-      res.json(history);
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się pobrać historii diagnostyki Gemini.';
-      res.status(500).json({ error: message });
-    }
-  });
-
-  app.post('/api/quota-status/probe', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    try {
-      const body =
-        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-          ? (req.body as { models?: string[]; scopes?: Array<'standard' | 'search'> })
-          : {};
-      const operatorSession = res.locals.operatorSession as
-        | { username?: string }
-        | undefined;
-      const triggeredBy = operatorSession?.username || 'operator';
-      const outcome = await runGeminiDiagnosticsProbe({
-        models: body.models,
-        scopes: body.scopes,
-        triggeredBy,
-      });
-      const snapshot = await getGeminiDiagnosticsSnapshot();
-      res.json({
-        ok: true,
-        run: outcome.run,
-        results: outcome.results,
-        persistenceError: outcome.persistenceError,
-        lockMode: outcome.lockMode,
-        snapshot,
-      });
-    } catch (err) {
-      if (err instanceof GeminiDiagnosticValidationError) {
-        res.status(400).json({ error: err.message });
-        return;
-      }
-      if (err instanceof GeminiDiagnosticConflictError) {
-        res.status(409).json({
-          error: err.message,
-          lock: err.lock,
-        });
-        return;
-      }
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się uruchomić diagnostyki limitów Gemini.';
-      res.status(500).json({ error: message });
-    }
-  });
-
-  app.get('/api/comparator/status', async (_req, res) => {
-    res.json(await getComparatorStatus());
-  });
-
-  app.get('/api/comparator/context', async (req, res) => {
-    const title = String(req.query.title || '').trim();
-    if (!title) {
-      res.status(400).json({ error: 'Brak parametru title.' });
-      return;
-    }
-    res.json(await getComparatorContext(
-      title,
-      String(req.query.summary || '').trim(),
-      String(req.query.category || '').trim(),
-    ));
-  });
-
-  app.get('/api/news', async (req, res) => {
-    try {
-      const forceRefresh = req.query.refresh === '1';
-      const result = await fetchAiCuratedViralNews(forceRefresh);
-      res.json({
-        mode: result.mode,
-        items: rankNewsByOfferFit(result.items),
-        ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
-        ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
-      });
-    } catch (err) {
-      const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({
-        error: formatted.message,
-        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
-        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
-      });
-    }
-  });
-
-  app.post('/api/news/search', async (req, res) => {
-    try {
-      const query = String(req.body?.query || '').trim();
-      if (!query) {
-        res.status(400).json({ error: 'Podaj frazę do wyszukania w Bankier.pl.' });
-        return;
-      }
-      const result = await searchBankierNewsWithGemini(query);
-      res.json({
-        query,
-        mode: result.mode,
-        items: rankNewsByOfferFit(result.items),
-        ...(result.failoverNotice ? { failoverNotice: result.failoverNotice } : {}),
-        ...(result.fallbackNotice ? { fallbackNotice: result.fallbackNotice } : {}),
-      });
-    } catch (err) {
-      const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({
-        error: formatted.message,
-        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
-        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
-      });
-    }
-  });
-
-  app.post('/api/news/enrich', async (req, res) => {
-    try {
-      const candidate = (req.body?.item ?? req.body ?? {}) as Partial<NewsItem>;
-      if (!candidate.title?.trim()) {
-        res.status(400).json({ error: 'Wymagany jest tytuł artykułu do pobrania faktów.' });
-        return;
-      }
-
-      const rawItem: NewsItem = {
-        id: String(candidate.id || `enrich-${Date.now()}`),
-        title: candidate.title.trim(),
-        link: String(candidate.link || '').trim(),
-        summary: String(candidate.summary || '').trim(),
-        category: (candidate.category as NewsItem['category']) || 'finanse',
-        publishedAt: String(candidate.publishedAt || new Date().toISOString()),
-        source: (candidate.source as NewsItem['source']) || 'bankier-rss',
-        ...(candidate.publisherName ? { publisherName: String(candidate.publisherName) } : {}),
-        ...(Array.isArray(candidate.articleFacts) ? { articleFacts: candidate.articleFacts } : {}),
-        ...(candidate.contentStatus ? { contentStatus: candidate.contentStatus } : {}),
-        ...(typeof candidate.viralScore === 'number' ? { viralScore: candidate.viralScore } : {}),
-        ...(candidate.viralReason ? { viralReason: candidate.viralReason } : {}),
-      };
-
-      const enrichedResult = await enrichNewsItem(rawItem);
-      res.json({
-        ...enrichedResult,
-        item: rankNewsByOfferFit([enrichedResult.item])[0],
-      });
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się automatycznie pobrać treści i liczb ze strony artykułu.';
-      res.status(502).json({ error: message });
-    }
-  });
-
-  app.post('/api/news/parse-pasted', (req, res) => {
-    try {
-      const body = (req.body ?? {}) as {
-        title?: unknown;
-        rawText?: unknown;
-        url?: unknown;
-        publisherName?: unknown;
-      };
-      const rawText = typeof body.rawText === 'string' ? body.rawText.trim() : '';
-      if (!rawText || rawText.length < 15) {
-        res.status(400).json({ error: 'Wklej co najmniej 1–2 zdania lub tabelkę z liczbami ze strony źródłowej.' });
-        return;
-      }
-      const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-      if (rawUrl && !isValidHttpSourceUrl(rawUrl)) {
-        res.status(400).json({ error: 'Podany adres URL źródła musi zaczynać się od http:// lub https://.' });
-        return;
-      }
-
-      const title =
-        typeof body.title === 'string' && body.title.trim()
-          ? body.title.trim()
-          : 'Wklejony artykuł źródłowy';
-      const publisherName =
-        typeof body.publisherName === 'string' && body.publisherName.trim()
-          ? body.publisherName.trim().slice(0, 80)
-          : undefined;
-
-      const parsedItem = parseManualArticleText({
-        title,
-        rawText: rawText.slice(0, 12000),
-        url: rawUrl || undefined,
-        publisherName,
-      });
-      const handyMatches = selectRelevantHandyOffers({
-        title: parsedItem.title,
-        summary: parsedItem.summary,
-        category: parsedItem.category,
-        limit: 3,
-      });
-
-      res.json({
-        item: parsedItem,
-        handyMatches,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Nie udało się przeanalizować wklejonego tekstu.';
-      res.status(400).json({ error: message });
-    }
-  });
+  registerNewsRoutes(app);
 
   registerOffersRoutes(app);
 
-  app.post('/api/media/discover', async (req, res) => {
-    try {
-      const {
-        articleUrl,
-        articleTitle,
-        offerUrl,
-        offerTitle,
-        offerLogoUrl,
-        useSearchFallback,
-        forceSearch,
-      } = req.body ?? {};
-      const result = await discoverMediaAssets({
-        articleUrl: articleUrl ? String(articleUrl) : undefined,
-        articleTitle: String(articleTitle || 'Artykuł finansowy'),
-        offerUrl: offerUrl ? String(offerUrl) : undefined,
-        offerTitle: offerTitle ? String(offerTitle) : undefined,
-        offerLogoUrl: offerLogoUrl ? String(offerLogoUrl) : undefined,
-        useSearchFallback: Boolean(useSearchFallback),
-        forceSearch: Boolean(forceSearch),
-      });
-      res.json(result);
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Nie udało się pobrać grafik ze stron źródłowych.';
-      res.status(502).json({ error: message });
-    }
-  });
-
-  app.get('/api/media/proxy', async (req, res) => {
-    try {
-      const targetUrl = String(req.query.url || '');
-      if (!targetUrl) {
-        res.status(400).json({ error: 'Brak parametru url.' });
-        return;
-      }
-      const format916 = req.query.format === '916';
-      const rawKind = String(req.query.kind || '');
-      const kind: 'logo' | 'banner' | 'photo' =
-        rawKind === 'logo' || rawKind === 'banner' ? rawKind : 'photo';
-
-      const { buffer, contentType, filename, aspectRatio } = await proxyMediaAsset(
-        targetUrl,
-        { format916, kind },
-      );
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=1800');
-      if (aspectRatio === '9:16') {
-        res.setHeader('X-Aspect-Ratio', '9:16');
-        res.setHeader('X-Dimensions', '1080x1920');
-      }
-      if (req.query.download === '1') {
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      }
-      res.send(buffer);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Błąd pobierania zasobu multimedialnego.';
-      res.status(400).json({ error: message });
-    }
-  });
-
+  registerMediaRoutes(app);
   app.post('/api/generate-script', async (req, res) => {
     try {
       const body = req.body as Partial<ScriptGenerationRequest>;
