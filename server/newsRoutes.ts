@@ -9,6 +9,7 @@ import {
 import { formatGeminiError } from './gemini.ts';
 import { isValidHttpSourceUrl } from './editorialFacts.ts';
 import { selectRelevantHandyOffers } from './handyOffers.ts';
+import type { NewsItem } from '../src/types.ts';
 
 /**
  * News routes extracted from server.ts bootstrap (behaviour-preserving).
