@@ -1,10 +1,5 @@
 import sharp from 'sharp';
 import { type VisualAsset } from '../src/types.ts';
-import {
-  formatReadableGeminiError,
-  runWithGeminiFailover,
-  shouldFallbackToLiteModel,
-} from './gemini.ts';
 
 export const STRICT_916_WIDTH = 1080;
 export const STRICT_916_HEIGHT = 1920;

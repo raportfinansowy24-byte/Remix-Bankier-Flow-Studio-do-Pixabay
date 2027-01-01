@@ -7,7 +7,6 @@ import {
 } from '../src/types.ts';
 import {
   formatReadableGeminiError,
-  isQuotaOrAuthError,
   runWithGeminiFailover,
   shouldFallbackToLiteModel,
 } from './gemini.ts';

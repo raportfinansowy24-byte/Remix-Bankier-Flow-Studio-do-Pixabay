@@ -3,7 +3,6 @@ import { type FinancialCalculation } from '../src/types.ts';
 import {
   computeDeterministicCalculationMath,
   type DeterministicCalculationInput,
-  reproduceCalculation,
 } from '../src/utils/financialCalculatorMath.ts';
 
 export {

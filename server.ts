@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import express from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -9,15 +8,6 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Modality, type LiveServerMessage } from '@google/genai';
 import {
-  type NewsItem,
-  type OfferCategory,
-  type RssOfferLinkRecord,
-  type ScriptGenerationRequest,
-} from './src/types.ts';
-import {
-  enrichNewsItem,
-} from './server/bankier.ts';
-import {
   acquireSlotThrottle,
   createClientForSlot,
   formatGeminiError,
@@ -25,7 +15,6 @@ import {
   getGeminiQuotaGroupSlotIndices,
   iterateUntriedGeminiSlots,
   getReadyGeminiKeyPool,
-  isEditorialCommercialV2Enabled,
   isQuotaOrAuthError,
   logGeminiKeyPoolStartupSummary,
   markKeyCooldown,
@@ -33,11 +22,8 @@ import {
   type GeminiKeySlot,
 } from './server/gemini.ts';
 import {
-  recordAffiliateLinkEvent,
   startPeriodicOfferSync,
 } from './server/offers.ts';
-import { getUnifiedOfferCatalog } from './server/offerDecision.ts';
-import { selectRelevantHandyOffers } from './server/handyOffers.ts';
 import { registerMediaRoutes } from './server/mediaRoutes.ts';
 import { registerIntegrationRoutes } from './server/integrationRoutes.ts';
 import { registerStockRoutes } from './server/stockRoutes.ts';
@@ -50,38 +36,15 @@ import { registerQuotaRoutes } from './server/quotaRoutes.ts';
 import { registerComparatorRoutes } from './server/comparatorRoutes.ts';
 import { registerNewsRoutes } from './server/newsRoutes.ts';
 import { registerOffersRoutes } from './server/offersRoutes.ts';
-import { isValidHttpSourceUrl } from './server/editorialFacts.ts';
 import {
-  isValidOfferLinkRecord,
-  readOfferLinkForJob,
-  saveOfferLinkForJob,
-} from './server/rssOfferLinker.ts';
-import {
-  buildChannelComplianceMeta,
-  resolveM2mOfferLink,
-  sanitizePinnedCommentUrls,
-} from './server/exportHygiene.ts';
-import { extractCanonicalNumericTokens } from './src/utils/numericClaims.ts';
-import {
-} from './server/stockVideo.ts';
-import {
-  listDiskShortsForPublisher,
-  readRenderJobStatus,
   reconcileOrphanedRenderStatuses,
-  resolveExistingJobDir,
-  resolveJobExportFilePath,
-  resolveJobFilePath,
   startPeriodicAssemblyCleanup,
   writeRenderJobStatus,
-  type PublisherContextMeta,
-  type RenderClipSpec,
 } from './server/videoAssembly.ts';
 import { createRenderDrainTracker } from './server/renderDrain.ts';
 import {
   fetchTrustedPipelineRunForLive,
-  listCompletedShortsFromSupabase,
   persistShortJob,
-  updateShortMetadataInSupabase,
 } from './server/supabase.ts';
 import {
   authorizeLiveWsUpgrade,
@@ -92,30 +55,8 @@ import {
 } from './server/liveSecurity.ts';
 import {
   createApiAuthGate,
-  createAssemblyFileHandler,
-  createAssemblySocialMetaHandler,
   createOperatorAuthRouter,
-  requireAssemblyExportKey,
-  requireAssemblyExportOrOperator,
 } from './server/operatorAuth.ts';
-import type {
-  CanonicalHookFormula,
-  CanonicalVideoFormat,
-  CtaDecisionMode,
-  EditorialSceneRole,
-  FinancialCalculation,
-  GeminiTtsVoice,
-  GeneratedScript,
-  HookFormula,
-  MatchedOfferResult,
-  NewsFactItem,
-  OfferDecisionSnapshot,
-  OfferRelevanceAssessment,
-  SceneDataOrigin,
-  StockSceneRole,
-  StructuredOfferSnapshot,
-  VideoFormat,
-} from './src/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function resolveServerPort(): number {
