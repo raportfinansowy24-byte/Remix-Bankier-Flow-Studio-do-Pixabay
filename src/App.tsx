@@ -1816,6 +1816,8 @@ function StudioApp({
           ...(clip.protectedConditionSummary
             ? { protectedConditionSummary: clip.protectedConditionSummary }
             : {}),
+          ...(clip.stockSearchQueries ? { stockSearchQueries: clip.stockSearchQueries } : {}),
+          ...(clip.visualCriteriaPl ? { visualCriteriaPl: clip.visualCriteriaPl } : {}),
           ttsFilename: ttsSeg?.filename,
           keepOriginalAudio: false,
         };

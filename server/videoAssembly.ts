@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3746,8 +3746,84 @@ export interface RenderClipSpec {
   onScreenText: string;
   voiceoverPl?: string;
   sourceLabel?: string;
+  stockSearchQueries?: {
+    specific?: string;
+    metaphor?: string;
+    broad?: string;
+    polishQuery?: string;
+  };
+  visualCriteriaPl?: string;
   ttsFilename?: string;
   keepOriginalAudio: boolean;
+}
+
+export function runPreRenderShortGate(params: {
+  jobDir: string;
+  clips: RenderClipSpec[];
+  clipDurationsSec: number[];
+  hasEndCard: boolean;
+  ctaMode: CtaDecisionMode;
+  ctaDomainText: string;
+  offerDecisionSnapshot?: OfferDecisionSnapshot;
+  newsFacts?: NewsFactItem[];
+}): { planPath: string; output: string } {
+  const gateScriptPath = path.resolve(process.cwd(), 'scripts', 'gate-short.mjs');
+  const planPath = path.join(params.jobDir, 'gate-short-plan.json');
+  const ordered = params.clips;
+  const totalBodySec = params.clipDurationsSec.reduce((sum, d) => sum + Math.max(0, d), 0);
+  const endCardReserveSec = params.hasEndCard
+    ? Math.max(0, Math.min(2.2, MAX_SHORT_DURATION_SEC - 0.25 - totalBodySec))
+    : 0;
+
+  const firstClip = ordered[0];
+  const lastClip = ordered[ordered.length - 1];
+  const planPayload = {
+    hook: (firstClip?.voiceoverPl || firstClip?.onScreenText || '').trim(),
+    ctaMode: params.ctaMode,
+    cta:
+      params.ctaMode === 'neutral_cta'
+        ? lastClip?.sourceLabel || params.ctaDomainText || 'Źródło: Bankier.pl'
+        : params.offerDecisionSnapshot?.canonicalUrl ||
+          params.ctaDomainText ||
+          'raport-finansowy24.pl',
+    ...(params.offerDecisionSnapshot ? { offerDecisionSnapshot: params.offerDecisionSnapshot } : {}),
+    facts: Array.isArray(params.newsFacts) ? params.newsFacts : [],
+    scenes: ordered.map((clip, idx) => {
+      const baseDur = Math.max(0, Number(params.clipDurationsSec[idx] ?? clip.targetDurationSec ?? 0));
+      const isLast = idx === ordered.length - 1;
+      const effectiveDur = Number((baseDur + (isLast ? endCardReserveSec : 0)).toFixed(2));
+      return {
+        index: clip.index,
+        role: clip.role || (idx === 0 ? 'hook' : isLast ? 'payoff_cta' : 'fact'),
+        duration: effectiveDur,
+        voiceoverPl: (clip.voiceoverPl || '').trim(),
+        onScreenText: (clip.onScreenText || '').trim(),
+        ...(clip.stockSearchQueries ? { stockSearchQueries: clip.stockSearchQueries } : {}),
+        ...(clip.visualCriteriaPl ? { visualCriteriaPl: clip.visualCriteriaPl } : {}),
+      };
+    }),
+  };
+
+  fs.mkdirSync(params.jobDir, { recursive: true });
+  fs.writeFileSync(planPath, JSON.stringify(planPayload, null, 2), 'utf-8');
+
+  if (!fs.existsSync(gateScriptPath)) {
+    throw new Error('QA_BLOCKED: Brak skryptu bramki scripts/gate-short.mjs przed renderowaniem FFmpeg.');
+  }
+
+  try {
+    const stdout = execFileSync(process.execPath, [gateScriptPath, planPath], {
+      encoding: 'utf-8',
+      timeout: 15_000,
+    });
+    return { planPath, output: String(stdout || '').trim() };
+  } catch (err) {
+    const execErr = err as { stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+    const stdout = execErr.stdout ? String(execErr.stdout).trim() : '';
+    const stderr = execErr.stderr ? String(execErr.stderr).trim() : '';
+    const details = [stdout, stderr].filter(Boolean).join(' | ') || execErr.message || 'FAIL';
+    throw new Error(`QA_BLOCKED: Bramka gate-short.mjs zablokowała render FFmpeg: ${details}`);
+  }
 }
 
 export function splitTextForVisualBeats(rawText: string, beatCount: number): string[] {
@@ -4133,6 +4209,22 @@ export async function renderFinalShortVideo(params: {
       );
     }
   }
+
+  // Hard pre-FFmpeg gate (throws QA_BLOCKED instead of process.exit(1) so the Express server stays alive).
+  runPreRenderShortGate({
+    jobDir,
+    clips: orderedClips,
+    clipDurationsSec: clipPreps.map((prep) =>
+      audioTempo > 1.01
+        ? Math.max(1.35, prep.preRollMs / 1000 + prep.trimmedTtsDur / audioTempo + prep.tailPadSec)
+        : prep.baseSegDur,
+    ),
+    hasEndCard,
+    ctaMode,
+    ctaDomainText,
+    offerDecisionSnapshot: snapshot,
+    newsFacts: params.newsFacts,
+  });
 
   try {
     for (let idx = 0; idx < orderedClips.length; idx++) {
