@@ -379,6 +379,19 @@ export function evaluateRetentionQa(params: {
         'Hook w Scenie 1 musi zawierać konkretną liczbę albo sprawdzalną stawkę lub konsekwencję dla widza.',
       );
     }
+    // No greeting / channel intro in the hook: the first words must carry the
+    // stake, not "Dzień dobry", "Witam na kanale" or a logo/intro mention.
+    // Matched at the start of the hook text so mid-sentence uses stay legal.
+    const hookOpening = `${firstClip.voiceoverPl || ''} ${firstClip.onScreenText || ''}`.trim();
+    if (
+      /^\W*(?:dzień\s+dobry|dobry\s+wieczór|dobry\s+wieczor|wit(?:am|ajcie|aj)\b|cześć|hejka|hej\b|halo\b|witamy\s+na|zapraszam\s+na|to\s+jest\s+kanał|kanał\s+\S+\s+(?:prezentuje|przedstawia)|logo|intro)/i.test(
+        hookOpening,
+      )
+    ) {
+      errors.push(
+        'Hook w Scenie 1 zaczyna się powitaniem lub intro kanału. Pierwsze słowa muszą nieść stawkę dla widza, nie przywitanie.',
+      );
+    }
   }
 
   const hookFormula = normalizeCanonicalHookFormula(params.hookFormula);
@@ -922,6 +935,17 @@ export function evaluatePreRenderQa(params: {
   // surface the same message; the gate must report each problem once.
   const uniqueErrors = [...new Set(errors)];
   const uniqueWarnings = [...new Set(warnings)].filter((w) => !uniqueErrors.includes(w));
+
+  // Mandatory human step: automated QA cannot confirm semantic fit of stock
+  // visuals, caption polish or audio/caption sync in the final MP4. The report
+  // must always carry this warning so a rendered file is never published on
+  // metadata alone — a human has to play it and check hook, visuals, captions
+  // and CTA against the storyboard (sync stays an impression until compared).
+  const manualReviewWarning =
+    'Wymagane ręczne obejrzenie gotowego MP4 przed publikacją: sprawdź zgodność stocków z narracją, napisy i synchronizację audio/napisów oraz CTA. Metadane nie potwierdzają dopasowania semantycznego.';
+  if (!uniqueWarnings.includes(manualReviewWarning) && !uniqueErrors.includes(manualReviewWarning)) {
+    uniqueWarnings.push(manualReviewWarning);
+  }
 
   const status =
     uniqueErrors.length > 0 ? 'blocked' : uniqueWarnings.length > 0 ? 'review' : 'pass';
