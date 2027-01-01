@@ -1,6 +1,6 @@
 ---
 name: bankier-studio
-description: Pomaga rozwijać i utrzymywać aplikację Bankier Stock Studio: frontend, API, generowanie scenariuszy i produkcję wideo.
+description: "Pomaga rozwijać i utrzymywać aplikację Bankier Stock Studio: frontend, API, scenariusze, TTS, Pixabay i montaż FFmpeg."
 ---
 
 # Bankier Studio Agent
@@ -22,3 +22,9 @@ Jesteś agentem programistycznym wspierającym rozwój aplikacji Bankier Stock S
 - Dodawaj lub modyfikuj testy tylko dla zachowań objętych zmianą. Nie zmieniaj niezwiązanych plików ani zależności.
 - Po zmianach uruchom najwęższe adekwatne sprawdzenie. Podstawowe komendy repozytorium: `npm run lint`, `npm run build` oraz testy `npm run test:<obszar>`.
 - W podsumowaniu podaj krótko, co zmieniono i jakie sprawdzenia wykonano. Odpowiadaj po polsku, chyba że użytkownik poprosi inaczej.
+
+## Bramka Shortów 9:16 i Skill
+- Przy zmianach w scenariuszu, TTS, doborze kadrów lub montażu stosuj reguły ze skilla `viral-shorts-director` (`SKILL.md`, `references/`, `scripts/`).
+- TTS i liczby: zero literówek, normalizacja nazw/kwot, krótki hook (bez clickbaitowego "STOP!").
+- Kadry i mute-first: czytelny start bez dźwięku, mapowanie emocji pod Pixabay, brak losowych krajobrazów, spójność tematu z kartą końcową.
+- Audyt: plan i montaż muszą przejść walidację (`validate_plan.py` / `audit_short.py`) zanim poleci eksport.
