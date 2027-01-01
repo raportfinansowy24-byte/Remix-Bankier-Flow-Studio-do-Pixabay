@@ -16,8 +16,6 @@ import {
 } from './src/types.ts';
 import {
   enrichNewsItem,
-  extractArticleFacts,
-  isPlaceholderSummaryText,
 } from './server/bankier.ts';
 import {
   acquireSlotThrottle,
@@ -32,7 +30,6 @@ import {
   logGeminiKeyPoolStartupSummary,
   markKeyCooldown,
   setPreferredKeySlot,
-  transformNewsToScript,
   type GeminiKeySlot,
 } from './server/gemini.ts';
 import {
@@ -44,15 +41,14 @@ import { selectRelevantHandyOffers } from './server/handyOffers.ts';
 import { registerMediaRoutes } from './server/mediaRoutes.ts';
 import { registerIntegrationRoutes } from './server/integrationRoutes.ts';
 import { registerStockRoutes } from './server/stockRoutes.ts';
+import { registerGenerationRoutes } from './server/generationRoutes.ts';
+import { registerTtsRoutes } from './server/ttsRoutes.ts';
 import { registerQuotaRoutes } from './server/quotaRoutes.ts';
 import { registerComparatorRoutes } from './server/comparatorRoutes.ts';
 import { registerNewsRoutes } from './server/newsRoutes.ts';
 import { registerOffersRoutes } from './server/offersRoutes.ts';
-import { getComparatorContext } from './server/comparator.ts';
 import { isValidHttpSourceUrl } from './server/editorialFacts.ts';
 import {
-  assignTopicTagFromEditorialFacts,
-  buildOfferLinkRecordFromResolution,
   isValidOfferLinkRecord,
   readOfferLinkForJob,
   saveOfferLinkForJob,
@@ -66,7 +62,6 @@ import { extractCanonicalNumericTokens } from './src/utils/numericClaims.ts';
 import {
 } from './server/stockVideo.ts';
 import {
-  generatePolishTtsForScript,
   inspectAssemblyJob,
   listDiskShortsForPublisher,
   readPublisherMeta,
@@ -87,7 +82,6 @@ import {
   fetchShortJobSocialMetaFromSupabase,
   fetchTrustedPipelineRunForLive,
   listCompletedShortsFromSupabase,
-  persistPipelineRun,
   persistShortJob,
   updateShortMetadataInSupabase,
 } from './server/supabase.ts';
@@ -210,418 +204,9 @@ async function bootstrap() {
   registerOffersRoutes(app);
 
   registerMediaRoutes(app);
-  app.post('/api/generate-script', async (req, res) => {
-    try {
-      const body = req.body as Partial<ScriptGenerationRequest>;
-      if (!body.articleTitle?.trim()) {
-        res.status(400).json({
-          error: 'Wybierz temat z listy lub wpisz tytuł i treść artykułu.',
-        });
-        return;
-      }
+  registerGenerationRoutes(app);
 
-      let effectiveText = (body.articleText || '').trim();
-      let effectiveFacts = Array.isArray(body.articleFacts)
-        ? body.articleFacts.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-        : [];
-
-      const needsEnrichment =
-        !effectiveText ||
-        isPlaceholderSummaryText(effectiveText) ||
-        effectiveFacts.length === 0;
-
-      if (needsEnrichment) {
-        const cleanSeedText = isPlaceholderSummaryText(effectiveText) ? '' : effectiveText;
-        const enrichedResult = await enrichNewsItem({
-          id: `gen-${Date.now()}`,
-          title: body.articleTitle.trim(),
-          link: body.articleUrl?.trim() || '',
-          summary: cleanSeedText,
-          category: (body.articleCategory as NewsItem['category']) || 'finanse',
-          publishedAt: new Date().toISOString(),
-          source: 'bankier-rss',
-          ...(effectiveFacts.length > 0 ? { articleFacts: effectiveFacts } : {}),
-        });
-        effectiveText = enrichedResult.item.summary || cleanSeedText;
-        if (enrichedResult.item.articleFacts && enrichedResult.item.articleFacts.length > 0) {
-          effectiveFacts = enrichedResult.item.articleFacts;
-        }
-      }
-
-      if (effectiveFacts.length === 0 && effectiveText) {
-        effectiveFacts = extractArticleFacts(effectiveText, body.articleTitle.trim());
-      }
-
-      if (!effectiveText || isPlaceholderSummaryText(effectiveText)) {
-        res.status(422).json({
-          error:
-            'Ten artykuł nie udostępnił treści ani liczb automatycznie (ochrona źródła lub brak pełnego leada w RSS). Uzupełnij kluczowe liczby w zakładce „Własny tekst” lub wybierz temat z pobranym leadem.',
-        });
-        return;
-      }
-
-      if (
-        body.allowConditionalOffer60To79 !== undefined &&
-        typeof body.allowConditionalOffer60To79 !== 'boolean'
-      ) {
-        res.status(400).json({ error: 'Pole allowConditionalOffer60To79 musi być typu boolean.' });
-        return;
-      }
-      if (body.newsFacts !== undefined && !Array.isArray(body.newsFacts)) {
-        res.status(400).json({ error: 'Pole newsFacts musi być tablicą zweryfikowanych faktów.' });
-        return;
-      }
-
-      const providedFacts = Array.isArray(body.newsFacts) ? body.newsFacts : [];
-      const hasValidSourceUrl =
-        isValidHttpSourceUrl(body.articleUrl) ||
-        providedFacts.some((f) => f && isValidHttpSourceUrl(f.source_url));
-      if (!hasValidSourceUrl) {
-        res.status(422).json({
-          error:
-            'STOP: brak zweryfikowanego adresu URL źródła RSS/artykułu. Nie uruchamiam generowania scenariusza bez źródła — wybierz temat z kanału RSS lub podaj link źródłowy.',
-        });
-        return;
-      }
-
-      const sourceNumericPoolText = [
-        body.articleTitle.trim(),
-        effectiveText,
-        ...effectiveFacts,
-        ...providedFacts.map((f) => (f && typeof f.claim === 'string' ? f.claim : '')),
-      ]
-        .filter(Boolean)
-        .join(' ');
-      const sourceNumericCount = extractCanonicalNumericTokens(sourceNumericPoolText).length;
-      if (sourceNumericCount === 0 && !body.calculation) {
-        res.status(422).json({
-          error:
-            'STOP: w źródłowym artykule brakuje konkretnych danych liczbowych. Nie pozwalam modelowi wymyślać liczb — wybierz temat z danymi liczbowymi lub uzupełnij potwierdzone dane.',
-        });
-        return;
-      }
-
-      const comparatorContext = await getComparatorContext(
-        body.articleTitle.trim(),
-        effectiveText,
-        body.articleCategory,
-      );
-      const userDirective = typeof body.systemPromptDirective === 'string'
-        ? body.systemPromptDirective.trim().slice(0, 1200)
-        : '';
-      const systemPromptDirective = [userDirective, comparatorContext.systemPromptDirective]
-        .filter(Boolean)
-        .join('\n\n');
-
-      const result = await transformNewsToScript({
-        articleTitle: body.articleTitle.trim(),
-        articleText: effectiveText,
-        articleUrl: body.articleUrl?.trim(),
-        articleCategory: body.articleCategory,
-        ...(effectiveFacts.length > 0 ? { articleFacts: effectiveFacts } : {}),
-        hookFormula: body.hookFormula ?? 'auto',
-        videoFormat: body.videoFormat ?? 'auto',
-        sceneCountMode: body.sceneCountMode ?? 'auto',
-        offerMode: body.offerMode ?? 'bridge_and_comment',
-        lockedOfferId: body.lockedOfferId,
-        lockedCategoryId: body.lockedCategoryId,
-        ctaModeOverride: body.ctaModeOverride,
-        offerDecisionSnapshot: body.offerDecisionSnapshot,
-        newsFacts: body.newsFacts,
-        structuredOffer: body.structuredOffer,
-        offerRelevance: body.offerRelevance,
-        calculation: body.calculation,
-        allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
-        ...(Array.isArray(body.handyOffersContext) ? { handyOffersContext: body.handyOffersContext } : {}),
-        useSearchGrounding: false, // Source grounding is handled by RSS/article fetch; never call Google Search.
-        selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
-        ...(systemPromptDirective ? { systemPromptDirective } : {}),
-      });
-
-      const snapshot = result.offerDecisionSnapshot;
-      const bodyJobId = (body as { jobId?: string }).jobId;
-      const validScriptJobId = bodyJobId ? validateStrictJobId(bodyJobId) : null;
-      let offerLinkRecord: RssOfferLinkRecord | undefined;
-      if (snapshot) {
-        try {
-          const catalog = await getUnifiedOfferCatalog(false);
-          const resolvedSourceUrl =
-            (isValidHttpSourceUrl(body.articleUrl) ? body.articleUrl!.trim() : '') ||
-            (result.newsFacts ?? []).find((f) => isValidHttpSourceUrl(f.source_url))?.source_url ||
-            '';
-          const topicTag = assignTopicTagFromEditorialFacts({
-            articleTitle: body.articleTitle.trim(),
-            articleSummary: effectiveText,
-            articleCategory: body.articleCategory,
-            newsFacts: result.newsFacts,
-          });
-          offerLinkRecord = buildOfferLinkRecordFromResolution({
-            ...(validScriptJobId ? { jobId: validScriptJobId } : {}),
-            sourceUrl: resolvedSourceUrl,
-            topicTag,
-            newsFacts: result.newsFacts ?? [],
-            snapshot,
-            structuredOffer: result.structuredOffer ?? null,
-            offerRelevance: result.offerRelevance ?? {
-              score: snapshot.fitScore,
-              band: snapshot.ctaMode === 'product_card' ? 'approved_candidate' : 'rejected',
-              dimensions: {
-                thematicFit: 0,
-                viewerProblemFit: 0,
-                freshnessAndCompleteness: 0,
-                conditionsNarrability: 0,
-                ctaAlignment: 0,
-              },
-              blockingReasons: [],
-              requiresHumanConfirmation: false,
-            },
-            catalog,
-            confirmedByUser: Boolean(body.allowConditionalOffer60To79),
-          });
-          if (validScriptJobId) {
-            saveOfferLinkForJob(validScriptJobId, offerLinkRecord, true);
-          }
-        } catch {
-          offerLinkRecord = undefined;
-        }
-      }
-
-      const pipelineRunId = `run_flow_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const resultRecord = result as GeneratedScript & Record<string, unknown>;
-      void persistPipelineRun({
-        id: pipelineRunId,
-        title: body.articleTitle.trim(),
-        articleUrl: body.articleUrl?.trim(),
-        niche: body.articleCategory,
-        hookText: typeof resultRecord.hook === 'string'
-          ? resultRecord.hook
-          : typeof resultRecord.hookText === 'string'
-          ? resultRecord.hookText
-          : result.clips?.[0]?.voiceoverPl || body.articleTitle.trim(),
-        ctaText: typeof resultRecord.ctaText === 'string' ? resultRecord.ctaText : snapshot?.displayCta,
-        selectedHookVariant: typeof resultRecord.hookFormula === 'string' ? resultRecord.hookFormula : undefined,
-        facts: effectiveFacts,
-        plan: result,
-        qualityGate: {
-          source: 'bankier.pl',
-          comparator: Boolean(comparatorContext),
-          offerDecisionSnapshot: snapshot ?? null,
-          schemaVersion: result.schemaVersion ?? 'v1_legacy',
-          offerRelevance: result.offerRelevance ?? null,
-          claimValidation: result.claimValidation ?? null,
-          newsFacts: result.newsFacts ?? [],
-          structuredOffer: result.structuredOffer ?? null,
-          calculation: result.calculation ?? null,
-          socialMeta: result.socialMeta ?? null,
-          ...(offerLinkRecord
-            ? {
-                source_url: offerLinkRecord.source_url,
-                offer_id: offerLinkRecord.offer_id,
-                match_score: offerLinkRecord.match_score,
-                validation_status: offerLinkRecord.validation_status,
-                topic_tag: offerLinkRecord.topic_tag,
-                offerLink: offerLinkRecord,
-              }
-            : {}),
-        },
-        architecture: result.clips || [],
-      }).catch((error) => console.warn('[Supabase] Nie zapisano przebiegu Flow:', error));
-
-      if (snapshot && snapshot.ctaMode !== 'neutral_cta') {
-        recordAffiliateLinkEvent({
-          offerId: snapshot.offerId || snapshot.calculatorId || snapshot.categoryId || snapshot.id,
-          targetUrl: snapshot.internalTrackingUrl || snapshot.canonicalUrl,
-          canonicalUrl: snapshot.canonicalUrl,
-          ctaMode: snapshot.ctaMode,
-          categoryId: snapshot.categoryId,
-          calculatorId: snapshot.calculatorId,
-          snapshotId: snapshot.id,
-          eventType: 'script_use',
-        });
-      }
-
-      const derivedLandingPath = snapshot?.canonicalUrl
-        ? (() => {
-            try {
-              return new URL(snapshot.canonicalUrl).pathname || comparatorContext.landingPath;
-            } catch {
-              return comparatorContext.landingPath;
-            }
-          })()
-        : comparatorContext.landingPath;
-
-      res.json({
-        ...result,
-        ...(offerLinkRecord ? { offerLink: offerLinkRecord } : {}),
-        pipelineRunId,
-        featureFlagV2: isEditorialCommercialV2Enabled(),
-        conversionContext: {
-          comparatorBaseUrl: comparatorContext.comparatorBaseUrl,
-          landingPath: derivedLandingPath,
-          sourceTag: comparatorContext.sourceTag,
-          recommendedCategory: snapshot?.categoryId || comparatorContext.recommendedCategory,
-          articleTitle: comparatorContext.articleTitle,
-          ...(snapshot ? {
-            ctaMode: snapshot.ctaMode,
-            canonicalUrl: snapshot.canonicalUrl,
-            categoryId: snapshot.categoryId,
-            calculatorId: snapshot.calculatorId,
-            snapshotId: snapshot.id,
-          } : {}),
-        },
-      });
-    } catch (err) {
-      const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({
-        error: formatted.message,
-        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
-        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
-      });
-    }
-  });
-
-  app.post('/api/tts/generate', async (req, res) => {
-    try {
-      const body = (req.body ?? {}) as {
-        jobId?: string;
-        voice?: GeminiTtsVoice;
-        videoFormat?: VideoFormat | CanonicalVideoFormat;
-        hookFormula?: HookFormula | CanonicalHookFormula;
-        triggersUsed?: string[];
-        ctaMode?: CtaDecisionMode;
-        forceRegenerate?: boolean;
-        schemaVersion?: GeneratedScript['schemaVersion'];
-        newsFacts?: NewsFactItem[];
-        structuredOffer?: StructuredOfferSnapshot | null;
-        offerRelevance?: OfferRelevanceAssessment;
-        calculation?: FinancialCalculation | null;
-        matchedOffer?: MatchedOfferResult | null;
-        offerDecisionSnapshot?: OfferDecisionSnapshot;
-        socialMeta?: GeneratedScript['socialMeta'];
-        clips?: Array<{
-          clipIndex: number;
-          text: string;
-          role?: StockSceneRole;
-          onScreenText?: string;
-          targetDurationSec?: number;
-          sourceLabel?: string;
-          dataOrigin?: SceneDataOrigin;
-          sceneRole?: EditorialSceneRole;
-          factIds?: string[];
-          offerId?: string;
-          calculationId?: string;
-          protectedFactNumbers?: string[];
-          protectedConditionSummary?: string;
-        }>;
-      };
-
-      const validRoles = new Set<StockSceneRole>([
-        'hook',
-        'fact',
-        'proof',
-        'context',
-        'payoff_cta',
-      ]);
-      const validDataOrigins = new Set<SceneDataOrigin>([
-        'news',
-        'offer',
-        'calculation',
-        'editorial',
-      ]);
-      const validEditorialRoles = new Set<EditorialSceneRole>([
-        'hook',
-        'news_fact',
-        'viewer_impact',
-        'market_example',
-        'conditions',
-        'payoff',
-        'cta',
-      ]);
-
-      const clips = Array.isArray(body.clips)
-        ? body.clips
-            .filter(
-              (c): c is NonNullable<typeof body.clips>[number] =>
-                Number.isInteger(c?.clipIndex) &&
-                c.clipIndex >= 1 &&
-                c.clipIndex <= 8 &&
-                typeof c?.text === 'string',
-            )
-            .map((c) => ({
-              clipIndex: c.clipIndex,
-              text: c.text,
-              ...(c.role && validRoles.has(c.role) ? { role: c.role } : {}),
-              ...(typeof c.onScreenText === 'string' && c.onScreenText.trim()
-                ? { onScreenText: c.onScreenText.trim() }
-                : {}),
-              ...(typeof c.targetDurationSec === 'number' && Number.isFinite(c.targetDurationSec)
-                ? { targetDurationSec: c.targetDurationSec }
-                : {}),
-              ...(typeof c.sourceLabel === 'string' && c.sourceLabel.trim()
-                ? { sourceLabel: c.sourceLabel.trim() }
-                : {}),
-              ...(c.dataOrigin && validDataOrigins.has(c.dataOrigin) ? { dataOrigin: c.dataOrigin } : {}),
-              ...(c.sceneRole && validEditorialRoles.has(c.sceneRole) ? { sceneRole: c.sceneRole } : {}),
-              ...(Array.isArray(c.factIds)
-                ? { factIds: c.factIds.filter((f): f is string => typeof f === 'string') }
-                : {}),
-              ...(typeof c.offerId === 'string' && c.offerId.trim() ? { offerId: c.offerId.trim() } : {}),
-              ...(typeof c.calculationId === 'string' && c.calculationId.trim()
-                ? { calculationId: c.calculationId.trim() }
-                : {}),
-              ...(Array.isArray(c.protectedFactNumbers)
-                ? { protectedFactNumbers: c.protectedFactNumbers.filter((n): n is string => typeof n === 'string') }
-                : {}),
-              ...(typeof c.protectedConditionSummary === 'string' && c.protectedConditionSummary.trim()
-                ? { protectedConditionSummary: c.protectedConditionSummary.trim() }
-                : {}),
-            }))
-        : [];
-
-      if (clips.length === 0) {
-        res.status(400).json({ error: 'Przekaż co najmniej jeden tekst sceny dla lektora PL.' });
-        return;
-      }
-
-      const result = await generatePolishTtsForScript({
-        jobId: body.jobId,
-        voice: body.voice ?? 'Charon',
-        videoFormat: body.videoFormat,
-        hookFormula: body.hookFormula,
-        triggersUsed: Array.isArray(body.triggersUsed)
-          ? body.triggersUsed.filter((t): t is string => typeof t === 'string')
-          : undefined,
-        ctaMode: body.ctaMode,
-        forceRegenerate: Boolean(body.forceRegenerate),
-        requireStockReady: true,
-        schemaVersion: body.schemaVersion,
-        newsFacts: Array.isArray(body.newsFacts) ? body.newsFacts : undefined,
-        structuredOffer: body.structuredOffer,
-        offerRelevance: body.offerRelevance,
-        calculation: body.calculation,
-        matchedOffer: body.matchedOffer,
-        offerDecisionSnapshot: body.offerDecisionSnapshot,
-        socialMeta: body.socialMeta,
-        clips,
-      });
-      res.json(result);
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '';
-      if (rawMsg.startsWith('QA_BLOCKED:')) {
-        res.status(422).json({
-          error: rawMsg.replace(/^QA_BLOCKED:\s*/, ''),
-          qaStatus: 'blocked',
-        });
-        return;
-      }
-      const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({
-        error: formatted.message,
-        ...(formatted.contextSummary ? { contextSummary: formatted.contextSummary } : {}),
-        ...(formatted.exhaustedKeys ? { exhaustedKeys: formatted.exhaustedKeys } : {}),
-      });
-    }
-  });
+  registerTtsRoutes(app);
 
   registerStockRoutes(app);
   app.post('/api/assembly/render', async (req, res) => {
