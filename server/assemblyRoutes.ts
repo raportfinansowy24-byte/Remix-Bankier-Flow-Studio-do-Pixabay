@@ -18,6 +18,7 @@ import {
   sanitizePinnedCommentUrls,
 } from './exportHygiene.ts';
 import {
+  asyncHandler,
   createAssemblyFileHandler,
   createAssemblyJobHandler,
   createAssemblySocialMetaHandler,
@@ -478,7 +479,7 @@ app.get(
   createAssemblyFileHandler({ resolveJobExportFilePath }),
 );
 
-app.post('/api/assembly/job/:jobId/drive-link', async (req, res) => {
+app.post('/api/assembly/job/:jobId/drive-link', asyncHandler(async (req, res) => {
   const jobId = String(req.params.jobId || '').trim();
   if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) {
     res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji montażu (jobId).' });
@@ -535,5 +536,5 @@ app.post('/api/assembly/job/:jobId/drive-link', async (req, res) => {
   }
   await updateShortMetadataInSupabase(jobId, { drive: patch });
   res.json({ ok: true, jobId });
-});
+}));
 }

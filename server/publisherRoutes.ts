@@ -15,6 +15,7 @@ import {
   listCompletedShortsFromSupabase,
   updateShortMetadataInSupabase,
 } from './supabase.ts';
+import { asyncHandler } from './operatorAuth.ts';
 import {
   inspectAssemblyJob,
   listDiskShortsForPublisher,
@@ -72,7 +73,7 @@ const resolvePublicBaseUrl = (req: Request): string => {
   return `${proto}://${host}`;
 };
 
-app.get('/api/publisher/status', async (_req, res) => {
+app.get('/api/publisher/status', asyncHandler(async (_req, res) => {
   const diskShorts = listDiskShortsForPublisher();
   const supaShorts = await listCompletedShortsFromSupabase(50);
   const mergedIds = new Set<string>([
@@ -90,9 +91,9 @@ app.get('/api/publisher/status', async (_req, res) => {
       ack: '/api/publisher/shorts/:jobId/ack',
     },
   });
-});
+}));
 
-app.get('/api/publisher/shorts', requirePublisherApiKey, async (req, res) => {
+app.get('/api/publisher/shorts', requirePublisherApiKey, asyncHandler(async (req, res) => {
   const includePublished =
     req.query.includePublished === '1' || req.query.includePublished === 'true';
   const baseUrl = resolvePublicBaseUrl(req);
@@ -304,12 +305,12 @@ app.get('/api/publisher/shorts', requirePublisherApiKey, async (req, res) => {
     includePublished,
     shorts: filtered,
   });
-});
+}));
 
 app.get(
   '/api/publisher/shorts/:jobId/download',
   requirePublisherApiKey,
-  async (req, res) => {
+  asyncHandler(async (req, res) => {
     const jobId = String(req.params.jobId || '').trim();
     if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) {
       res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji (jobId).' });
@@ -331,13 +332,13 @@ app.get(
     }
 
     res.download(filePath, path.basename(filename));
-  },
+  }),
 );
 
 app.post(
   '/api/publisher/shorts/:jobId/ack',
   requirePublisherApiKey,
-  async (req, res) => {
+  asyncHandler(async (req, res) => {
     const jobId = String(req.params.jobId || '').trim();
     if (!/^[a-zA-Z0-9_-]{6,64}$/.test(jobId)) {
       res.status(400).json({ error: 'Nieprawidłowy identyfikator sesji (jobId).' });
@@ -376,6 +377,6 @@ app.post(
     }
     await updateShortMetadataInSupabase(jobId, { published });
     res.json({ ok: true, jobId, published });
-  },
+  }),
 );
 }

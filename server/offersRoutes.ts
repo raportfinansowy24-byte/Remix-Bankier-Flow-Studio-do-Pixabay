@@ -42,7 +42,7 @@ import {
   PARTNER_CATALOG_DOMAIN,
 } from './rssOfferLinker.ts';
 import { isEditorialCommercialV2Enabled } from './gemini.ts';
-import { validateStrictJobId } from './operatorAuth.ts';
+import { asyncHandler, validateStrictJobId } from './operatorAuth.ts';
 
 /**
  * Offer routes extracted from server.ts bootstrap (behaviour-preserving).
@@ -191,10 +191,10 @@ export function registerOffersRoutes(app: Express): void {
     res.json(state);
   });
 
-  app.get('/api/offers', async (_req, res) => {
+  app.get('/api/offers', asyncHandler(async (_req, res) => {
     const catalog = await ensureInitialOfferSync();
     res.json(catalog);
-  });
+  }));
 
   app.post('/api/offers/sync', async (_req, res) => {
     try {
@@ -208,7 +208,7 @@ export function registerOffersRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/offers/match-preview', async (req, res) => {
+  app.post('/api/offers/match-preview', asyncHandler(async (req, res) => {
     const title = String(req.body?.title || '');
     const summary = String(req.body?.summary || '');
     const category = req.body?.category ? String(req.body.category) : undefined;
@@ -235,7 +235,7 @@ export function registerOffersRoutes(app: Express): void {
           score: c.fitScore,
         })),
     });
-  });
+  }));
 
   app.post('/api/offers/freshness-check', async (req, res) => {
     try {
@@ -337,10 +337,10 @@ export function registerOffersRoutes(app: Express): void {
     }
   });
 
-  app.get('/api/offers/unified-catalog', async (req, res) => {
+  app.get('/api/offers/unified-catalog', asyncHandler(async (req, res) => {
     const force = req.query.refresh === '1';
     res.json(await getUnifiedOfferCatalog(force, { persistDiskCache: force }));
-  });
+  }));
 
   app.get('/api/offers/structured-catalog', async (req, res) => {
     try {

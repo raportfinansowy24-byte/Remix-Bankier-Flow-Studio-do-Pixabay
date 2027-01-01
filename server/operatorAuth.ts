@@ -930,6 +930,20 @@ export function createAssemblySocialMetaHandler(deps: {
 }
 
 /**
+ * Wraps an async Express 4 handler so a rejected promise is forwarded to the
+ * central API error handler via next(err) instead of becoming an unhandled
+ * rejection that leaves the request hanging. Express 4 does not catch async
+ * rejections itself; handlers without try/catch must use this wrapper.
+ */
+export function asyncHandler(
+  fn: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<void>,
+): express.RequestHandler {
+  return (req, res, next) => {
+    void fn(req, res, next).catch(next);
+  };
+}
+
+/**
  * API error handler extracted from server.ts bootstrap (behaviour-preserving).
  * Sanitizes API errors (no path leaks, friendly 413/400 messages); non-API
  * errors are passed through with next(err).

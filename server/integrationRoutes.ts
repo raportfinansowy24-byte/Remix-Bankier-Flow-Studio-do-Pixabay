@@ -1,6 +1,7 @@
 import type { Express } from 'express';
 import { getSupabaseStatus } from './supabase.ts';
 import { getLiveWsAvailability } from './liveSecurity.ts';
+import { asyncHandler } from './operatorAuth.ts';
 import {
   createManusTask,
   getManusTask,
@@ -12,9 +13,9 @@ import {
  * Integration-status routes extracted from server.ts bootstrap (behaviour-preserving).
  */
 export function registerIntegrationRoutes(app: Express): void {
-  app.get('/api/supabase/status', async (_req, res) => {
+  app.get('/api/supabase/status', asyncHandler(async (_req, res) => {
     res.json(await getSupabaseStatus());
-  });
+  }));
 
   app.get('/api/live/status', (_req, res) => {
     const availability = getLiveWsAvailability();
