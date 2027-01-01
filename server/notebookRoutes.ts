@@ -1,4 +1,9 @@
 import type { Express } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * NotebookLM export route extracted from server.ts bootstrap (behaviour-preserving).
