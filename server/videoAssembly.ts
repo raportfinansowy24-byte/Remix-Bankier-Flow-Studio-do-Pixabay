@@ -3765,6 +3765,7 @@ export function runPreRenderShortGate(params: {
   ctaMode: CtaDecisionMode;
   ctaDomainText: string;
   offerDecisionSnapshot?: OfferDecisionSnapshot;
+  structuredOffer?: StructuredOfferSnapshot | null;
   newsFacts?: NewsFactItem[];
 }): { planPath: string; output: string } {
   const gateScriptPath = path.resolve(process.cwd(), 'scripts', 'gate-short.mjs');
@@ -3777,6 +3778,19 @@ export function runPreRenderShortGate(params: {
 
   const firstClip = ordered[0];
   const lastClip = ordered[ordered.length - 1];
+  const activeOfferId =
+    params.offerDecisionSnapshot?.offerId ?? params.structuredOffer?.offer_id ?? null;
+  const activeOfferSummary =
+    activeOfferId || params.structuredOffer
+      ? {
+          id: activeOfferId,
+          provider: params.structuredOffer?.provider ?? undefined,
+          title:
+            params.offerDecisionSnapshot?.displayLabel ??
+            params.structuredOffer?.provider ??
+            undefined,
+        }
+      : null;
   const planPayload = {
     hook: (firstClip?.voiceoverPl || firstClip?.onScreenText || '').trim(),
     ctaMode: params.ctaMode,
@@ -3786,7 +3800,10 @@ export function runPreRenderShortGate(params: {
         : params.offerDecisionSnapshot?.canonicalUrl ||
           params.ctaDomainText ||
           'raport-finansowy24.pl',
+    ...(activeOfferId ? { offerId: activeOfferId } : {}),
+    ...(activeOfferSummary ? { activeOffer: activeOfferSummary } : {}),
     ...(params.offerDecisionSnapshot ? { offerDecisionSnapshot: params.offerDecisionSnapshot } : {}),
+    ...(params.structuredOffer ? { structuredOffer: params.structuredOffer } : {}),
     facts: Array.isArray(params.newsFacts) ? params.newsFacts : [],
     scenes: ordered.map((clip, idx) => {
       const baseDur = Math.max(0, Number(params.clipDurationsSec[idx] ?? clip.targetDurationSec ?? 0));
@@ -3798,6 +3815,8 @@ export function runPreRenderShortGate(params: {
         duration: effectiveDur,
         voiceoverPl: (clip.voiceoverPl || '').trim(),
         onScreenText: (clip.onScreenText || '').trim(),
+        ...(clip.dataOrigin ? { dataOrigin: clip.dataOrigin } : {}),
+        ...(clip.offerId ? { offerId: clip.offerId } : {}),
         ...(clip.stockSearchQueries ? { stockSearchQueries: clip.stockSearchQueries } : {}),
         ...(clip.visualCriteriaPl ? { visualCriteriaPl: clip.visualCriteriaPl } : {}),
       };
@@ -4268,6 +4287,7 @@ export async function renderFinalShortVideo(params: {
     ctaMode,
     ctaDomainText,
     offerDecisionSnapshot: snapshot,
+    structuredOffer: params.structuredOffer,
     newsFacts: params.newsFacts,
   });
 

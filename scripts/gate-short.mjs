@@ -346,6 +346,109 @@ function main() {
     }
   }
 
+  // 3c. Offer & EndCard consistency check (offer_mismatch)
+  const BANK_BRAND_PATTERNS = [
+    { key: 'bnp_paribas', re: /\bbnp\s+paribas\b|\bbnp\b/i },
+    { key: 'toyota_bank', re: /\btoyota\s+bank\b|\btoyota\b/i },
+    { key: 'pko_bp', re: /\bpko\s+(?:bp|bank\s+polski)\b|\bpko\b/i },
+    { key: 'pekao', re: /\bbank\s+pekao\b|\bpekao\b/i },
+    { key: 'mbank', re: /\bmbank\b/i },
+    { key: 'ing', re: /\bing\s+bank\b|\bing\b/i },
+    { key: 'santander', re: /\bsantander\b/i },
+    { key: 'alior', re: /\balior(?:\s+bank)?\b/i },
+    { key: 'millennium', re: /\b(?:bank\s+)?millennium\b/i },
+    { key: 'velobank', re: /\bvelo\s*bank\b/i },
+    { key: 'credit_agricole', re: /\bcredit\s+agricole\b/i },
+    { key: 'citi', re: /\bciti\s+handlowy\b|\bcitibank\b/i },
+    { key: 'nest_bank', re: /\bnest\s+bank\b/i },
+    { key: 'raiffeisen', re: /\braiffeisen\b/i },
+  ];
+
+  const extractBrands = (rawText) => {
+    const normalized = String(rawText || '')
+      .toLowerCase()
+      .replace(/ł/g, 'l')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const found = new Set();
+    for (const entry of BANK_BRAND_PATTERNS) {
+      if (entry.re.test(normalized)) {
+        found.add(entry.key);
+      }
+    }
+    return [...found];
+  };
+
+  if (plan && !Array.isArray(plan)) {
+    const declaredOfferIds = new Set();
+    const addOfferId = (val) => {
+      if (typeof val === 'string' && val.trim()) declaredOfferIds.add(val.trim());
+    };
+    addOfferId(plan.offerId);
+    addOfferId(plan.activeOffer?.id);
+    addOfferId(plan.offerDecisionSnapshot?.offerId);
+    addOfferId(plan.structuredOffer?.offer_id);
+    for (const scene of scenes) {
+      if (scene?.dataOrigin === 'offer') {
+        addOfferId(scene?.offerId);
+      }
+    }
+
+    if (declaredOfferIds.size > 1) {
+      errors.push({
+        code: 'offer_mismatch',
+        message: `Niespójne identyfikatory oferty w planie/scenach/CTA (${[...declaredOfferIds].join(' vs ')}).`,
+      });
+    } else {
+      const primaryAuthoritative = [
+        plan.activeOffer?.provider,
+        plan.activeOffer?.title,
+        plan.structuredOffer?.provider,
+      ]
+        .filter((v) => typeof v === 'string' && v.trim().length > 0)
+        .join(' ');
+      const authoritativeSourceText =
+        primaryAuthoritative ||
+        (plan.offerDecisionSnapshot?.ctaMode === 'product_card'
+          ? String(plan.offerDecisionSnapshot?.displayLabel || '')
+          : '');
+      const activeBrands = new Set(extractBrands(authoritativeSourceText));
+
+      if (activeBrands.size > 0) {
+        const lastScene = scenes[scenes.length - 1];
+        const ctaCheckSegments = [
+          plan.cta,
+          plan.ctaText,
+          plan.ctaOnScreenText,
+          plan.endCard?.label,
+          plan.endCard?.headline,
+          plan.offerDecisionSnapshot?.displayLabel,
+          plan.offerDecisionSnapshot?.displayCta,
+          lastScene?.onScreenText,
+          lastScene?.ctaText,
+          getTtsText(lastScene),
+        ];
+        for (const scene of scenes) {
+          if (scene?.dataOrigin === 'offer') {
+            ctaCheckSegments.push(scene?.onScreenText, getTtsText(scene));
+          }
+        }
+        const mismatchedBrands = new Set();
+        for (const seg of ctaCheckSegments) {
+          for (const brand of extractBrands(seg)) {
+            if (!activeBrands.has(brand)) mismatchedBrands.add(brand);
+          }
+        }
+        if (mismatchedBrands.size > 0) {
+          errors.push({
+            code: 'offer_mismatch',
+            message: `Marka w CTA/karcie końcowej lub scenie oferty (${[...mismatchedBrands].join(', ')}) nie zgadza się z aktywną ofertą (${[...activeBrands].join(', ')}).`,
+          });
+        }
+      }
+    }
+  }
+
   if (errors.length > 0) {
     fail(errors);
   }

@@ -19,6 +19,7 @@ import {
   type OfferCategory,
   type OfferDecisionSnapshot,
   type OfferIntegrationMode,
+  type OfferSelectionSource,
   type OfferSnapshotCandidate,
   type SavedScriptEntry,
   type SceneCountMode,
@@ -393,6 +394,9 @@ function StudioApp({
   const [sceneCountMode, setSceneCountMode] = useState<SceneCountMode>('auto');
   const [offerMode, setOfferMode] = useState<OfferIntegrationMode>('bridge_and_comment');
   const [lockedOfferId, setLockedOfferId] = useState('');
+  const [offerSelectionSource, setOfferSelectionSource] =
+    useState<OfferSelectionSource>('auto_top_match');
+  const manualOfferNewsIdRef = useRef<string | null>(null);
   const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('karaoke_voiceover');
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(DEFAULT_CAPTION_STYLE);
 
@@ -897,6 +901,31 @@ function StudioApp({
     return () => controller.abort();
   }, [activeNews, handyOffers]);
 
+  useEffect(() => {
+    if (!activeNews) {
+      setLockedOfferId('');
+      setOfferSelectionSource('auto_top_match');
+      manualOfferNewsIdRef.current = null;
+      return;
+    }
+    if (manualOfferNewsIdRef.current === activeNews.id) {
+      return;
+    }
+    const activeHandyTop = matchingHandyOffers.find((m) => m.offer?.enabled !== false);
+    if (activeHandyTop) {
+      setLockedOfferId(activeHandyTop.offer.id);
+      setOfferSelectionSource('auto_top_match');
+      return;
+    }
+    if (previewMatch?.offer && previewMatch.offer.enabled !== false && previewMatch.score > 0) {
+      setLockedOfferId(previewMatch.offer.id);
+      setOfferSelectionSource('auto_top_match');
+      return;
+    }
+    setLockedOfferId('');
+    setOfferSelectionSource('auto_top_match');
+  }, [activeNews, matchingHandyOffers, previewMatch]);
+
   const handleSearchBankier = async (query: string) => {
     setSearchingNews(true);
     setNewsError(null);
@@ -967,6 +996,9 @@ function StudioApp({
   };
 
   const handleSelectNews = (item: NewsItem) => {
+    manualOfferNewsIdRef.current = null;
+    setLockedOfferId('');
+    setOfferSelectionSource('auto_top_match');
     setActiveNews(item);
     setGenError(null);
     setGenErrorContext(null);
@@ -1026,9 +1058,21 @@ function StudioApp({
   };
 
   const handleSelectOfferForGenerator = (offerId: string) => {
-    setLockedOfferId(offerId);
-    if (!offerId) return;
+    if (!offerId) {
+      manualOfferNewsIdRef.current = null;
+      const topHandy = matchingHandyOffers.find((m) => m.offer?.enabled !== false);
+      const topPortal =
+        previewMatch?.offer && previewMatch.offer.enabled !== false && previewMatch.score > 0
+          ? previewMatch.offer.id
+          : '';
+      setLockedOfferId(topHandy?.offer.id || topPortal || '');
+      setOfferSelectionSource('auto_top_match');
+      return;
+    }
 
+    manualOfferNewsIdRef.current = activeNews?.id ?? null;
+    setLockedOfferId(offerId);
+    setOfferSelectionSource('manual');
     setOfferMode((prev) => (prev === 'none' ? 'bridge_and_comment' : prev));
     if (activeEntry) {
       void handleUpdateOfferSnapshot({ ctaMode: 'product_card', offerId });
@@ -1171,7 +1215,9 @@ function StudioApp({
       const data = await parseJsonResponse(res);
       setHandyOffers(Array.isArray(data?.offers) ? data.offers : []);
       if (lockedOfferId === id) {
+        manualOfferNewsIdRef.current = null;
         setLockedOfferId('');
+        setOfferSelectionSource('auto_top_match');
       }
     }
   };
@@ -2060,6 +2106,31 @@ function StudioApp({
     };
 
     try {
+      const effectiveOfferId =
+        offerMode === 'none'
+          ? ''
+          : lockedOfferId ||
+            matchingHandyOffers.find((m) => m.offer?.enabled !== false)?.offer.id ||
+            (previewMatch?.offer &&
+            previewMatch.offer.enabled !== false &&
+            previewMatch.score > 0
+              ? previewMatch.offer.id
+              : '');
+      const effectiveOfferSource: OfferSelectionSource =
+        manualOfferNewsIdRef.current === activeNews.id && lockedOfferId
+          ? offerSelectionSource
+          : 'auto_top_match';
+
+      if (offerMode !== 'none' && !effectiveOfferId) {
+        setGenErrorContext(
+          `Brak aktywnej pasującej oferty (no_matching_offer) dla artykułu: „${activeNews.title}”.`,
+        );
+        throw new Error(
+          'Brak aktywnej pasującej oferty w katalogu dla tego tematu (no_matching_offer). Nie podmieniam na obcy bank — wybierz ofertę ręcznie, dodaj ją w katalogu podręcznym albo ustaw „Bez oferty partnerskiej”.',
+        );
+      }
+
+      const activeHandyList = handyOffers.filter((o) => o.enabled !== false);
       const res = await apiFetch('/api/generate-script', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2075,9 +2146,15 @@ function StudioApp({
           videoFormat,
           sceneCountMode,
           offerMode,
-          lockedOfferId: lockedOfferId || undefined,
-          ...(handyOffers.some((o) => o.enabled)
-            ? { handyOffersContext: handyOffers.filter((o) => o.enabled) }
+          ...(offerMode !== 'none'
+            ? {
+                offerId: effectiveOfferId,
+                lockedOfferId: effectiveOfferId,
+                offerSelectionSource: effectiveOfferSource,
+              }
+            : {}),
+          ...(activeHandyList.length > 0
+            ? { handyOffersContext: activeHandyList }
             : {}),
           selectedAssets: [],
           systemPromptDirective:

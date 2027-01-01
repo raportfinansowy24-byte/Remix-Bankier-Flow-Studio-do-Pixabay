@@ -916,6 +916,8 @@ export interface GeneratedScript {
     }>;
   };
   matchedOffer: MatchedOfferResult | null;
+  offerId?: string | null;
+  offerSelectionSource?: OfferSelectionSource;
   offerDecisionSnapshot?: OfferDecisionSnapshot;
   offerCandidates?: OfferSnapshotCandidate[];
   sceneContinuity?: {
@@ -1021,6 +1023,8 @@ export interface ScriptGenerationRequest {
   videoFormat: VideoFormat;
   sceneCountMode: SceneCountMode;
   offerMode: OfferIntegrationMode;
+  offerId?: string;
+  offerSelectionSource?: OfferSelectionSource;
   lockedOfferId?: string;
   lockedCategoryId?: string;
   ctaModeOverride?: CtaDecisionMode;
@@ -1034,6 +1038,8 @@ export interface ScriptGenerationRequest {
   allowConditionalOffer60To79?: boolean;
   handyOffersContext?: HandyOfferEntry[];
 }
+
+export type OfferSelectionSource = 'manual' | 'auto_top_match';
 
 export type GeminiTtsVoice = 'Charon' | 'Kore' | 'Puck' | 'Fenrir' | 'Zephyr';
 

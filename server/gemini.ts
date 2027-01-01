@@ -1612,13 +1612,20 @@ export async function transformNewsToScript(
   // sources before this function is called.
   const v2Enabled = isEditorialCommercialV2Enabled();
 
+  const requestedOfferId = (req.offerId || req.lockedOfferId || '').trim() || undefined;
+  const resolvedOfferSource: 'manual' | 'auto_top_match' | undefined = requestedOfferId
+    ? req.offerSelectionSource === 'manual'
+      ? 'manual'
+      : 'auto_top_match'
+    : undefined;
+
   const resolvedDecision = await resolveOfferDecisionSnapshot({
     articleTitle: req.articleTitle,
     articleSummary: req.articleText,
     articleCategory: req.articleCategory,
     offerMode: req.offerMode,
     ctaModeOverride: req.ctaModeOverride,
-    lockedOfferId: req.lockedOfferId,
+    lockedOfferId: requestedOfferId,
     lockedCategoryId: req.lockedCategoryId,
     allowConditionalOffer60To79: req.allowConditionalOffer60To79,
   });
@@ -1726,18 +1733,27 @@ export async function transformNewsToScript(
       ? `\n=== WYODĘBNIONE TWARDE LICZBY I FAKTY Z ARTYKUŁU ===\n${req.articleFacts.map((f) => `- ${f}`).join('\n')}`
       : '';
 
-  const selectedHandyOffers = req.handyOffersContext?.length
-    ? req.handyOffersContext.slice(0, 3).map((offer) => ({
-        offer,
-        score: offer.priority === 'pinned' ? 75 : 55,
-        reason: 'przekazano w kontekście sesji',
-      }))
-    : selectRelevantHandyOffers({
-        title: req.articleTitle,
-        summary: req.articleText,
-        category: req.articleCategory,
-        limit: 3,
-      });
+  const selectedHandyOffers = (() => {
+    const activePassed = (req.handyOffersContext || []).filter((o) => o && o.enabled !== false);
+    if (requestedOfferId && activePassed.length > 0) {
+      const exact = activePassed.filter((o) => o.id === requestedOfferId);
+      if (exact.length > 0) {
+        return exact.map((offer) => ({
+          offer,
+          score: 100,
+          reason: resolvedOfferSource === 'manual' ? 'wybrano ręcznie' : 'auto_top_match',
+        }));
+      }
+    }
+    return selectRelevantHandyOffers({
+      title: req.articleTitle,
+      summary: req.articleText,
+      category: req.articleCategory,
+      limit: 3,
+    }).filter(({ offer }) =>
+      requestedOfferId ? offer.id === requestedOfferId : true,
+    );
+  })();
 
   const handyOffersContextBlock =
     selectedHandyOffers.length > 0 && req.offerMode !== 'none'
@@ -3604,6 +3620,10 @@ ${JSON.stringify(
       triggersUsed: normalizedTriggers,
     },
     matchedOffer,
+    offerId: snapshot.offerId ?? requestedOfferId ?? null,
+    ...(snapshot.offerId || requestedOfferId
+      ? { offerSelectionSource: resolvedOfferSource ?? 'auto_top_match' }
+      : {}),
     offerDecisionSnapshot: snapshot,
     offerCandidates,
     ctaAlternatives: Array.isArray(parsed.ctaAlternatives) ? parsed.ctaAlternatives : [],

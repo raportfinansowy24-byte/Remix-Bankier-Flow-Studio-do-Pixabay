@@ -2103,19 +2103,23 @@ export function resolveOfferDecisionSyncFromCatalog(params: {
   }
 
   // Step 2: Check concrete product_card eligibility under F.3 band gating (80-100 auto, 60-79 only when explicitly confirmed)
-  const bestConfirmedProduct = scoredOffers.find((entry) => {
-    if (excludedIds.has(entry.offer.id)) return false;
-    if (entry.assessment.blockingReasons.length > 0) return false;
-    if (!entry.directProductMatch) return false;
-    if (entry.assessment.band === 'approved_candidate') return true;
-    if (
-      entry.assessment.band === 'requires_confirmation' &&
-      params.allowConditionalOffer60To79 === true
-    ) {
-      return true;
-    }
-    return false;
-  });
+  // Never silently substitute a foreign bank when an explicit lockedOfferId was passed and rejected.
+  const bestConfirmedProduct = params.lockedOfferId
+    ? undefined
+    : scoredOffers.find((entry) => {
+        if (excludedIds.has(entry.offer.id)) return false;
+        if (!entry.offer.enabled) return false;
+        if (entry.assessment.blockingReasons.length > 0) return false;
+        if (!entry.directProductMatch) return false;
+        if (entry.assessment.band === 'approved_candidate') return true;
+        if (
+          entry.assessment.band === 'requires_confirmation' &&
+          params.allowConditionalOffer60To79 === true
+        ) {
+          return true;
+        }
+        return false;
+      });
 
   if (bestConfirmedProduct && bestConfirmedProduct.structuredSnapshot && !catalogIsStale) {
     const { offer, assessment, structuredSnapshot } = bestConfirmedProduct;
@@ -2354,3 +2358,186 @@ export function computeVariant3Timings(
     targetTotalSec,
   };
 }
+
+export interface OfferSelectionResolution {
+  ok: boolean;
+  code?: 'no_matching_offer';
+  message?: string;
+  offerId: string | null;
+  source: 'manual' | 'auto_top_match' | null;
+  matchedCategory?: string;
+  activeOffer?: {
+    id: string;
+    title: string;
+    provider?: string;
+    category?: string;
+  } | null;
+}
+
+/**
+ * Resolves the authoritative offerId & selection source before script generation.
+ * Never falls back silently to a random bank from another category; returns `no_matching_offer`
+ * when offerMode !== 'none' and no active matching offer exists for the article topic.
+ */
+export function resolveOfferSelectionForGeneration(params: {
+  articleTitle: string;
+  articleSummary: string;
+  articleCategory?: string;
+  offerMode: OfferIntegrationMode;
+  ctaModeOverride?: CtaDecisionMode;
+  requestedOfferId?: string;
+  requestedSource?: 'manual' | 'auto_top_match';
+  catalog: UnifiedOfferCatalog;
+  handyOffers?: Array<{
+    id: string;
+    bank: string;
+    title: string;
+    category: OfferCategory;
+    enabled: boolean;
+    validUntil?: string;
+    keywords?: string[];
+  }>;
+}): OfferSelectionResolution {
+  if (params.offerMode === 'none' || params.ctaModeOverride === 'neutral_cta') {
+    return {
+      ok: true,
+      offerId: null,
+      source: null,
+      activeOffer: null,
+    };
+  }
+
+  const nowMs = Date.now();
+  const isUnexpired = (validUntil?: string) => {
+    if (!validUntil) return true;
+    const ms = Date.parse(validUntil);
+    return !Number.isFinite(ms) || ms > nowMs;
+  };
+
+  const activeCatalogOffers = (params.catalog.offers || []).filter(
+    (o) => o.enabled !== false && isUnexpired(o.expiresAt),
+  );
+  const activeHandyOffers = (params.handyOffers || []).filter(
+    (h) => h.enabled !== false && isUnexpired(h.validUntil),
+  );
+
+  const requestedId = String(params.requestedOfferId || '').trim();
+  const requestedSource: 'manual' | 'auto_top_match' =
+    params.requestedSource === 'manual' ? 'manual' : 'auto_top_match';
+
+  // Explicit offerId requested (either manually chosen or auto-selected candidates[0].id)
+  if (requestedId) {
+    const portalMatch = activeCatalogOffers.find((o) => o.id === requestedId);
+    if (portalMatch) {
+      return {
+        ok: true,
+        offerId: portalMatch.id,
+        source: requestedSource,
+        matchedCategory: portalMatch.category,
+        activeOffer: {
+          id: portalMatch.id,
+          title: portalMatch.title,
+          provider: portalMatch.providerName,
+          category: portalMatch.category,
+        },
+      };
+    }
+    const handyMatch = activeHandyOffers.find((h) => h.id === requestedId);
+    if (handyMatch) {
+      return {
+        ok: true,
+        offerId: handyMatch.id,
+        source: requestedSource,
+        matchedCategory: handyMatch.category,
+        activeOffer: {
+          id: handyMatch.id,
+          title: handyMatch.title,
+          provider: handyMatch.bank,
+          category: handyMatch.category,
+        },
+      };
+    }
+    return {
+      ok: false,
+      code: 'no_matching_offer',
+      message: `Wybrana oferta (${requestedId}) jest nieaktywna, wygasła lub nie istnieje w katalogu.`,
+      offerId: null,
+      source: null,
+      activeOffer: null,
+    };
+  }
+
+  // No explicit offerId: auto-match ONLY active offers matching article keywords/category
+  const decision = resolveOfferDecisionSyncFromCatalog({
+    catalog: params.catalog,
+    articleTitle: params.articleTitle,
+    articleSummary: params.articleSummary,
+    articleCategory: params.articleCategory,
+    offerMode: params.offerMode,
+    ctaModeOverride: params.ctaModeOverride,
+  });
+
+  if (decision.snapshot.ctaMode === 'product_card' && decision.snapshot.offerId) {
+    const matched = activeCatalogOffers.find((o) => o.id === decision.snapshot.offerId);
+    if (matched) {
+      return {
+        ok: true,
+        offerId: matched.id,
+        source: 'auto_top_match',
+        matchedCategory: matched.category,
+        activeOffer: {
+          id: matched.id,
+          title: matched.title,
+          provider: matched.providerName,
+          category: matched.category,
+        },
+      };
+    }
+  }
+
+  // Match active handy offers by keyword overlap with title/summary/category (strict: score > 0)
+  const hay = normalizeTitleKey(`${params.articleTitle} ${params.articleSummary}`);
+  const scoredHandy = activeHandyOffers
+    .map((h) => {
+      let score = 0;
+      const bankNorm = normalizeTitleKey(h.bank);
+      if (bankNorm && bankNorm.length >= 3 && hay.includes(bankNorm)) score += 30;
+      for (const kw of h.keywords || []) {
+        const k = normalizeTitleKey(kw);
+        if (k.length >= 4 && hay.includes(k)) score += 10;
+      }
+      if (score > 0 && params.articleCategory && h.category === params.articleCategory) {
+        score += 15;
+      }
+      return { offer: h, score };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (scoredHandy.length > 0) {
+    const top = scoredHandy[0].offer;
+    return {
+      ok: true,
+      offerId: top.id,
+      source: 'auto_top_match',
+      matchedCategory: top.category,
+      activeOffer: {
+        id: top.id,
+        title: top.title,
+        provider: top.bank,
+        category: top.category,
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    code: 'no_matching_offer',
+    message:
+      'Brak aktywnej pasującej oferty w katalogu dla tego tematu (no_matching_offer). Nie podmieniam na obcy bank — wybierz ofertę ręcznie, uzupełnij katalog podręczny albo wyłącz oferty.',
+    offerId: null,
+    source: null,
+    activeOffer: null,
+  };
+}
+

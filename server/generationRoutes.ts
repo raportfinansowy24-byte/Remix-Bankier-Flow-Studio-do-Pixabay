@@ -12,7 +12,11 @@ import {
 } from './bankier.ts';
 import { formatGeminiError, isEditorialCommercialV2Enabled, transformNewsToScript } from './gemini.ts';
 import { getComparatorContext } from './comparator.ts';
-import { getUnifiedOfferCatalog } from './offerDecision.ts';
+import {
+  getUnifiedOfferCatalog,
+  resolveOfferSelectionForGeneration,
+} from './offerDecision.ts';
+import { loadHandyOffersCatalog } from './handyOffers.ts';
 import { isValidHttpSourceUrl } from './editorialFacts.ts';
 import { extractCanonicalNumericTokens } from '../src/utils/numericClaims.ts';
 import {
@@ -119,6 +123,58 @@ export function registerGenerationRoutes(app: Express): void {
         return;
       }
 
+      const effectiveOfferMode = body.offerMode ?? 'bridge_and_comment';
+      const rawRequestedOfferId = body.offerId ?? body.lockedOfferId;
+      const requestedOfferId =
+        typeof rawRequestedOfferId === 'string' ? rawRequestedOfferId.trim() : '';
+      const requestedSource =
+        body.offerSelectionSource === 'manual' ? 'manual' : 'auto_top_match';
+
+      const catalog = await getUnifiedOfferCatalog(false);
+      const rawHandyList = Array.isArray(body.handyOffersContext)
+        ? body.handyOffersContext
+        : loadHandyOffersCatalog().offers;
+      const activeHandyOffers = rawHandyList.filter((o) => o && o.enabled !== false);
+
+      const offerSelection = resolveOfferSelectionForGeneration({
+        articleTitle: body.articleTitle.trim(),
+        articleSummary: effectiveText,
+        articleCategory: body.articleCategory,
+        offerMode: effectiveOfferMode,
+        ctaModeOverride: body.ctaModeOverride,
+        requestedOfferId: requestedOfferId || undefined,
+        requestedSource,
+        catalog,
+        handyOffers: activeHandyOffers,
+      });
+
+      if (!offerSelection.ok) {
+        console.warn('[Offer Selection] Zablokowano generowanie — no_matching_offer:', {
+          articleTitle: body.articleTitle.trim(),
+          requestedOfferId: requestedOfferId || null,
+          reason: offerSelection.message,
+        });
+        res.status(422).json({
+          error:
+            offerSelection.message ||
+            'Brak aktywnej pasującej oferty dla tego tematu (no_matching_offer).',
+          code: 'no_matching_offer',
+          offerId: null,
+          source: null,
+        });
+        return;
+      }
+
+      console.info('[Offer Selection]', {
+        offerId: offerSelection.offerId,
+        source: offerSelection.source,
+        articleTitle: body.articleTitle.trim(),
+      });
+
+      const scopedHandyOffers = offerSelection.offerId
+        ? activeHandyOffers.filter((o) => o.id === offerSelection.offerId)
+        : [];
+
       const comparatorContext = await getComparatorContext(
         body.articleTitle.trim(),
         effectiveText,
@@ -140,8 +196,10 @@ export function registerGenerationRoutes(app: Express): void {
         hookFormula: body.hookFormula ?? 'auto',
         videoFormat: body.videoFormat ?? 'auto',
         sceneCountMode: body.sceneCountMode ?? 'auto',
-        offerMode: body.offerMode ?? 'bridge_and_comment',
-        lockedOfferId: body.lockedOfferId,
+        offerMode: effectiveOfferMode,
+        offerId: offerSelection.offerId ?? undefined,
+        lockedOfferId: offerSelection.offerId ?? undefined,
+        offerSelectionSource: offerSelection.source ?? undefined,
         lockedCategoryId: body.lockedCategoryId,
         ctaModeOverride: body.ctaModeOverride,
         offerDecisionSnapshot: body.offerDecisionSnapshot,
@@ -150,7 +208,7 @@ export function registerGenerationRoutes(app: Express): void {
         offerRelevance: body.offerRelevance,
         calculation: body.calculation,
         allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
-        ...(Array.isArray(body.handyOffersContext) ? { handyOffersContext: body.handyOffersContext } : {}),
+        ...(scopedHandyOffers.length > 0 ? { handyOffersContext: scopedHandyOffers } : {}),
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
         ...(systemPromptDirective ? { systemPromptDirective } : {}),
       });
@@ -161,7 +219,6 @@ export function registerGenerationRoutes(app: Express): void {
       let offerLinkRecord: RssOfferLinkRecord | undefined;
       if (snapshot) {
         try {
-          const catalog = await getUnifiedOfferCatalog(false);
           const resolvedSourceUrl =
             (isValidHttpSourceUrl(body.articleUrl) ? body.articleUrl!.trim() : '') ||
             (result.newsFacts ?? []).find((f) => isValidHttpSourceUrl(f.source_url))?.source_url ||
@@ -269,6 +326,8 @@ export function registerGenerationRoutes(app: Express): void {
 
       res.json({
         ...result,
+        offerId: result.offerId ?? offerSelection.offerId ?? null,
+        source: result.offerSelectionSource ?? offerSelection.source ?? null,
         ...(offerLinkRecord ? { offerLink: offerLinkRecord } : {}),
         pipelineRunId,
         featureFlagV2: isEditorialCommercialV2Enabled(),
