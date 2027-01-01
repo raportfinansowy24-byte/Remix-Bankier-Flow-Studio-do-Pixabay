@@ -928,3 +928,44 @@ export function createAssemblySocialMetaHandler(deps: {
     });
   };
 }
+
+/**
+ * API error handler extracted from server.ts bootstrap (behaviour-preserving).
+ * Sanitizes API errors (no path leaks, friendly 413/400 messages); non-API
+ * errors are passed through with next(err).
+ */
+export function createApiErrorHandler(): express.ErrorRequestHandler {
+  return (
+    err: unknown,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.path.startsWith('/api/') || req.path === '/api') {
+      const errObj = err as { status?: unknown; statusCode?: unknown; type?: unknown };
+      const status =
+        typeof errObj?.status === 'number'
+          ? errObj.status
+          : typeof errObj?.statusCode === 'number'
+          ? errObj.statusCode
+          : 500;
+      const rawMessage = err instanceof Error ? err.message : '';
+      const leaksPath = /(?:^|[\s:'"])(?:\/[a-zA-Z0-9._-]+){2,}|[A-Za-z]:\\/.test(rawMessage);
+      const message =
+        errObj?.type === 'entity.too.large'
+          ? 'Przesłane dane przekraczają dopuszczalny rozmiar żądania (5 MB).'
+          : errObj?.type === 'entity.parse.failed'
+          ? 'Przesłano nieprawidłowy format JSON w żądaniu API.'
+          : status >= 500 || leaksPath
+          ? 'Wewnętrzny błąd serwera API.'
+          : rawMessage || 'Nie udało się obsłużyć żądania API.';
+      res.status(status).json({ error: message });
+      return;
+    }
+    next(err);
+  };
+}

@@ -1,10 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
-import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import {
   logGeminiKeyPoolStartupSummary,
 } from './server/gemini.ts';
@@ -30,44 +28,15 @@ import {
 import { createRenderDrainTracker } from './server/renderDrain.ts';
 import { attachLiveBridge } from './server/liveWs.ts';
 import { installGracefulShutdown } from './server/shutdown.ts';
+import { resolveServerPort } from './server/serverPort.ts';
+import { registerStaticServing } from './server/staticServing.ts';
 import {
   createApiAuthGate,
+  createApiErrorHandler,
   createOperatorAuthRouter,
 } from './server/operatorAuth.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-function resolveServerPort(): number {
-  const args = process.argv.slice(2);
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === '--port' && args[i + 1]) {
-      const parsed = Number(args[i + 1]);
-      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
-        return parsed;
-      }
-    } else if (arg.startsWith('--port=')) {
-      const parsed = Number(arg.slice('--port='.length));
-      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
-        return parsed;
-      }
-    }
-  }
-
-  const envPort = process.env.PORT?.trim();
-  const nginxPort = process.env.NGINX_PORT?.trim();
-  if (envPort && (!nginxPort || envPort !== nginxPort)) {
-    const parsed = Number(envPort);
-    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
-      return parsed;
-    }
-  }
-
-  const defaultPort = Number(process.env.DEFAULT_APP_PORT || 3000);
-  return Number.isInteger(defaultPort) && defaultPort > 0 && defaultPort <= 65535
-    ? defaultPort
-    : 3000;
-}
-
 const PORT = resolveServerPort();
 
 async function bootstrap() {
@@ -137,90 +106,11 @@ async function bootstrap() {
     });
   });
 
-  app.use(
-    (
-      err: unknown,
-      req: express.Request,
-      res: express.Response,
-      next: express.NextFunction,
-    ) => {
-      if (res.headersSent) {
-        next(err);
-        return;
-      }
-      if (req.path.startsWith('/api/') || req.path === '/api') {
-        const errObj = err as { status?: unknown; statusCode?: unknown; type?: unknown };
-        const status =
-          typeof errObj?.status === 'number'
-            ? errObj.status
-            : typeof errObj?.statusCode === 'number'
-            ? errObj.statusCode
-            : 500;
-        const rawMessage = err instanceof Error ? err.message : '';
-        const leaksPath = /(?:^|[\s:'"])(?:\/[a-zA-Z0-9._-]+){2,}|[A-Za-z]:\\/.test(rawMessage);
-        const message =
-          errObj?.type === 'entity.too.large'
-            ? 'Przesłane dane przekraczają dopuszczalny rozmiar żądania (5 MB).'
-            : errObj?.type === 'entity.parse.failed'
-            ? 'Przesłano nieprawidłowy format JSON w żądaniu API.'
-            : status >= 500 || leaksPath
-            ? 'Wewnętrzny błąd serwera API.'
-            : rawMessage || 'Nie udało się obsłużyć żądania API.';
-        res.status(status).json({ error: message });
-        return;
-      }
-      next(err);
-    },
-  );
+  app.use(createApiErrorHandler());
 
   const server = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
-    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      res.send(
-        `self.addEventListener('install', () => self.skipWaiting());\n` +
-          `self.addEventListener('activate', (event) => {\n` +
-          `  event.waitUntil(self.registration.unregister().then(() => self.clients.matchAll()).then((clients) => {\n` +
-          `    clients.forEach((client) => client.navigate(client.url));\n` +
-          `  }).catch(() => {}));\n` +
-          `});\n`,
-      );
-    });
-
-    app.get(/^\/workbox-[a-zA-Z0-9_-]+\.js$/, (req, res, next) => {
-      const filename = path.basename(req.path);
-      const candidate = path.join(__dirname, 'dev-dist', filename);
-      if (fs.existsSync(candidate)) {
-        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(candidate);
-        return;
-      }
-      next();
-    });
-
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        allowedHosts: true,
-        ws: {
-          server,
-          path: '/__vite_hmr',
-        },
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
+  await registerStaticServing(app, server, __dirname);
 
   const wss = attachLiveBridge(server);
 
