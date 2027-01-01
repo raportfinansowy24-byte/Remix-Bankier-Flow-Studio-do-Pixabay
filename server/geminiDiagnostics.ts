@@ -295,7 +295,7 @@ export interface ClassifiedProbeError {
 
 export function classifyDiagnosticError(
   err: unknown,
-  scope: GeminiDiagnosticScope,
+  _scope: GeminiDiagnosticScope,
   knownSecrets: string[] = [],
 ): ClassifiedProbeError {
   const raw = serializeErrorText(err, knownSecrets);

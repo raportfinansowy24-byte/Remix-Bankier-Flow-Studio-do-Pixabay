@@ -211,7 +211,7 @@ async function runAll(): Promise<void> {
       },
       {
         getKeyPool: () => pool,
-        executeProbe: async ({ model, scope }) => {
+        executeProbe: async ({ model }) => {
           if (model === 'gemini-4-hydrogen') {
             throw Object.assign(new Error('HTTP 404 NOT_FOUND model not found'), { status: 404 });
           }

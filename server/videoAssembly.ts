@@ -1967,8 +1967,6 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   sceneArcEntries: Awaited<ReturnType<typeof enforcePreTtsEditorialAndFreshnessGates>>;
 }): Promise<GeneratedTtsResult> {
   const { jobId, jobDir, voice, signature, nonEmptyClips, sceneArcEntries } = params;
-  const combinedScriptText = nonEmptyClips.map((c) => c.text).join('\n');
-
   if (params.requireStockReady !== false && !hasVerifiedStockClipsForTts(jobDir, nonEmptyClips)) {
     throw new Error(
       'QA_BLOCKED: Pominięto płatne generowanie lektora (ElevenLabs), ponieważ nie wszystkie klipy wideo 9:16 dla tego Shorta zostały pobrane i zweryfikowane.',
@@ -4130,12 +4128,6 @@ export async function renderFinalShortVideo(params: {
           : normProbe.durationSec > 0
           ? normProbe.durationSec
           : 6;
-
-      const speechOffsetStart = preRollSec + 0.02;
-      const speechOffsetEnd =
-        effectiveTtsDur > 0.35
-          ? Math.min(segDur - 0.06, preRollSec + effectiveTtsDur)
-          : Math.max(0.5, segDur - 0.12);
 
       const resolvedKaraokeText =
         captionMode === 'on_screen_only'

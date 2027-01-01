@@ -1105,7 +1105,7 @@ function formatQuotaKindLabelPl(kind: GeminiQuotaKind): string {
 function parseQuotaCooldownDurationMs(
   isAuthError: boolean,
   reasonMessage: string | undefined,
-  scope: GeminiCallScope,
+  _scope: GeminiCallScope,
 ): { durationMs: number; diag: QuotaDiagnostics } {
   const diag = extractQuotaDiagnostics(reasonMessage || '', isAuthError);
   if (isAuthError) {
