@@ -313,7 +313,14 @@ async function main() {
       instagramReels: { caption: AFFILIATE_CAPTION_DISCLOSURE_NOTICE, hashtags: ['finanse'] },
     },
   });
-  assert.equal(validPreRenderQa.status, 'pass', `Expected pass, got errors: ${validPreRenderQa.errors.join(' | ')}`);
+  // Every pre-render report carries the mandatory manual-MP4-review warning,
+  // so a clean script lands on 'review' (not 'pass') with zero errors.
+  assert.equal(validPreRenderQa.errors.length, 0, `Expected no errors: ${validPreRenderQa.errors.join(' | ')}`);
+  assert.equal(validPreRenderQa.status, 'review');
+  assert.ok(
+    validPreRenderQa.warnings.some((w) => w.includes('ręczne obejrzenie gotowego MP4')),
+    'Expected mandatory manual MP4 review warning',
+  );
   assert.ok(validPreRenderQa.claimValidation?.passed);
 
   // Tampered calculation blocks evaluatePreRenderQa
