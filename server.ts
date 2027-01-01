@@ -55,11 +55,7 @@ async function bootstrap() {
   startPeriodicOfferSync();
   startPeriodicAssemblyCleanup();
 
-  app.get('/health', (_req, res) => {
-    res.json({ ok: true, service: 'bankier-flow-studio' });
-  });
-
-  app.get('/api/health', (_req, res) => {
+  app.get(['/health', '/api/health'], (_req, res) => {
     res.json({ ok: true, service: 'bankier-flow-studio' });
   });
 
@@ -79,26 +75,18 @@ async function bootstrap() {
 
   registerIntegrationRoutes(app);
   registerQuotaRoutes(app);
-
   registerComparatorRoutes(app);
-
   registerNewsRoutes(app);
-
   registerOffersRoutes(app);
-
   registerMediaRoutes(app);
   registerGenerationRoutes(app);
-
   registerTtsRoutes(app);
-
   registerStockRoutes(app);
   registerAssemblyRoutes(app, {
     renderDrainTracker,
     onRenderSettled: () => finishShutdownIfIdle(),
   });
-
   registerPublisherRoutes(app);
-
   registerNotebookRoutes(app);
   app.all('/api/*', (req, res) => {
     res.status(404).json({
@@ -120,10 +108,18 @@ async function bootstrap() {
     renderDrainTracker,
   });
 
+  server.on('error', (err) => {
+    console.error('[Server] Błąd serwera HTTP:', err);
+    process.exit(1);
+  });
+
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Bankier Flow Studio listening on http://0.0.0.0:${PORT}`);
     logGeminiKeyPoolStartupSummary();
   });
 }
 
-bootstrap();
+bootstrap().catch((err) => {
+  console.error('[Bootstrap] Nie udało się uruchomić serwera:', err);
+  process.exit(1);
+});

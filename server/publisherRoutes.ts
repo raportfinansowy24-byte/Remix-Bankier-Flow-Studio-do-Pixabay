@@ -24,11 +24,12 @@ import {
   savePublisherMeta,
   type PublisherContextMeta,
 } from './videoAssembly.ts';
+import { resolveServerPort } from './serverPort.ts';
 
 /**
  * Publisher API routes extracted from server.ts bootstrap (behaviour-preserving).
- * Port fallback for resolvePublicBaseUrl mirrors server.ts PORT default (3000)
- * when no Host header is present.
+ * Port fallback for resolvePublicBaseUrl uses resolveServerPort() when no
+ * Host header is present (same resolution as the HTTP listener).
  */
 export function registerPublisherRoutes(app: Express): void {
 const requirePublisherApiKey: RequestHandler = (req, res, next) => {
@@ -67,7 +68,7 @@ const resolvePublicBaseUrl = (req: Request): string => {
   }
   const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
   const proto = forwardedProto === 'https' ? 'https' : req.protocol || 'http';
-  const host = req.get('host') || `localhost:3000`;
+  const host = req.get('host') || `localhost:${resolveServerPort()}`;
   return `${proto}://${host}`;
 };
 
