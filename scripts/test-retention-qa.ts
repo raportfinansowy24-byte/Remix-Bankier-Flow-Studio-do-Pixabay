@@ -250,4 +250,30 @@ assert.ok(genericHookAfterNumberRemoval.errors.some((error) => error.includes('s
 
 assert.equal(removeBareNumericTokens('31 oraz 1 — ale 2,5% i 31 dni zostają.'), 'oraz — ale 2,5% i 31 dni zostają.');
 
-console.log('retention QA tests: 17/17 passed');
+// Number diet regression (short 916): three ceilings on screen must block;
+// one qualified hero amount must pass the diet rule.
+const numberDietBlocked = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Stracisz do 3600 zł podatku?', onScreenText: 'DO 3600 ZŁ ZWROTU?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Limit pracownika to 11304 zł.', onScreenText: 'LIMIT 11304 ZŁ' },
+    { index: 3, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Limit firmy to 16956 zł.', onScreenText: 'FIRMA 16956 ZŁ' },
+    { index: 4, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Policz limit na raport-finansowy24.pl.', onScreenText: 'Kalkulator — raport-finansowy24.pl' },
+  ],
+});
+assert.equal(numberDietBlocked.passed, false, 'Trzy różne kwoty na ekranie muszą zablokować render (dieta liczb)');
+assert.ok(numberDietBlocked.errors.some((e) => e.includes('Dieta liczb')), `Brak błędu diety liczb: ${numberDietBlocked.errors.join('; ')}`);
+
+const numberDietHero = evaluateRetentionQa({
+  ...base,
+  triggersUsed: ['interes własny'],
+  clips: [
+    { index: 1, role: 'hook', targetDurationSec: 2, voiceoverPl: 'Stracisz ulgę podatkową?', onScreenText: 'DO 3600 ZŁ ZWROTU?' },
+    { index: 2, role: 'fact', targetDurationSec: 3, voiceoverPl: 'Wpłatę na IKZE odliczysz od dochodu w PIT.', onScreenText: 'IKZE ODLICZYSZ W PIT' },
+    { index: 3, role: 'payoff_cta', targetDurationSec: 3, voiceoverPl: 'Sprawdź swój limit na raport-finansowy24.pl.', onScreenText: 'Sprawdź limit — raport-finansowy24.pl' },
+  ],
+});
+assert.ok(!numberDietHero.errors.some((e) => e.includes('Dieta liczb')), `Jedna hero-kwota nie może blokować diety liczb: ${numberDietHero.errors.join('; ')}`);
+
+console.log('retention QA tests: 19/19 passed');

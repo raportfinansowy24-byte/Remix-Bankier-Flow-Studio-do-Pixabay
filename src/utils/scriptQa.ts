@@ -437,6 +437,32 @@ export function evaluateRetentionQa(params: {
     );
   }
 
+  // Number diet (raport-finansowy24.pl v3): fewer digits, more logic.
+  // The video carries at most one hero amount (+ deadline); exact limits and
+  // variants live on the site. Three or more distinct on-screen amounts block
+  // the render; two amounts warn. Maximums (do/nawet/maks.) stay qualified.
+  const onScreenAmountTokens = new Set<string>();
+  for (const clip of ordered) {
+    const masked = maskSafeNonMetricTokens(String(clip.onScreenText || ''));
+    for (const m of masked.matchAll(/\d{3,}/g)) onScreenAmountTokens.add(m[0]);
+  }
+  if (onScreenAmountTokens.size > 2) {
+    errors.push(
+      `Dieta liczb: wykryto ${onScreenAmountTokens.size} różne kwoty na ekranie (${[...onScreenAmountTokens].join(', ')}). Zostaw jedną hero-kwotę w wideo, resztę przenieś na raport-finansowy24.pl.`,
+    );
+  } else if (onScreenAmountTokens.size === 2) {
+    warnings.push(
+      `Dieta liczb: dwie różne kwoty na ekranie (${[...onScreenAmountTokens].join(', ')}). Rozważ jedną hero-kwotę; szczegóły na stronie.`,
+    );
+  }
+  const hookText = `${firstClip?.voiceoverPl || ''} ${firstClip?.onScreenText || ''}`;
+  const hookAmount = hookText.match(/\d{3,}/)?.[0];
+  if (hookAmount && !/\b(do|nawet|maks\.?|około|ok\.)\b/i.test(hookText) && !/%|limit/i.test(hookText)) {
+    warnings.push(
+      `Hook podaje kwotę ${hookAmount} bez kwalifikatora maksimum (do/nawet/maks.). Jeśli to sufit, dodaj „do”, albo widz potraktuje ją jako kwotę dla każdego.`,
+    );
+  }
+
   const ctaCheck = evaluateCtaQuality(ordered, params.ctaMode);
   if (ctaCheck.hasGenericCtaFiller) {
     errors.push(
