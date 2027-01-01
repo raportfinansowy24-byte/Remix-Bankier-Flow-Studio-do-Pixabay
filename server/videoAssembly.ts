@@ -2669,58 +2669,6 @@ function enforceNonOverlappingAssLane(
   return cleaned;
 }
 
-function createTransitionSfxTrack(params: {
-  jobDir: string;
-  stamp: number;
-  durationSec: number;
-  transitionTimes: number[];
-  tempFilesToClean: string[];
-}): string | null {
-  const sampleRate = 48_000;
-  const channels = 2;
-  const frameCount = Math.max(1, Math.ceil(params.durationSec * sampleRate));
-  const samples = Buffer.alloc(frameCount * channels * 2);
-
-  for (const transitionTime of params.transitionTimes) {
-    const start = Math.max(0, Math.floor(transitionTime * sampleRate));
-    const length = Math.min(Math.floor(0.13 * sampleRate), frameCount - start);
-    for (let i = 0; i < length; i++) {
-      const t = i / sampleRate;
-      const envelope = Math.exp(-24 * t);
-      const whoosh = Math.sin(2 * Math.PI * (520 + 900 * t) * t) * 0.045;
-      const click = Math.sin(2 * Math.PI * 1450 * t) * Math.exp(-70 * t) * 0.035;
-      const value = Math.max(-1, Math.min(1, (whoosh + click) * envelope));
-      for (let channel = 0; channel < channels; channel++) {
-        const offset = ((start + i) * channels + channel) * 2;
-        samples.writeInt16LE(Math.round(value * 32767), offset);
-      }
-    }
-  }
-
-  if (params.transitionTimes.length === 0) return null;
-
-  const dataSize = samples.length;
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + dataSize, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * channels * 2, 28);
-  header.writeUInt16LE(channels * 2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(dataSize, 40);
-
-  const outputPath = path.join(params.jobDir, `transition-sfx-${params.stamp}.wav`);
-  fs.writeFileSync(outputPath, Buffer.concat([header, samples]));
-  params.tempFilesToClean.push(outputPath);
-  return outputPath;
-}
-
 function escapeAssText(text: string): string {
   return text.replace(/\{/g, '(').replace(/\}/g, ')');
 }
@@ -4815,17 +4763,6 @@ export async function renderFinalShortVideo(params: {
 
     const finalFilename = `short-916-${stamp}.mp4`;
     const finalPath = path.join(jobDir, finalFilename);
-    const transitionSfxPath = createTransitionSfxTrack({
-      jobDir,
-      stamp,
-      durationSec: accumDur,
-      transitionTimes: segmentTimings
-        .slice(1)
-        .map((timing) => timing.startSec)
-        .filter((time) => time > 0.08 && time < accumDur - 0.2)
-        .concat(endCardWindow ? [endCardWindow.startSec] : []),
-      tempFilesToClean,
-    });
 
     // Single-input final composite pass for vignette + ASS subtitles (~165 MB peak RSS)
     const compositeArgs: string[] = [
@@ -4878,15 +4815,7 @@ export async function renderFinalShortVideo(params: {
       compVLabel = '[vsub]';
     }
 
-    let compALabel = '0:a';
-    if (transitionSfxPath) {
-      compositeArgs.push('-i', transitionSfxPath);
-      const sfxInputIndex = nextInputIndex++;
-      compositeFilters.push(
-        `[0:a][${sfxInputIndex}:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`,
-      );
-      compALabel = '[aout]';
-    }
+    const compALabel = '0:a';
 
     if (compositeFilters.length > 0) {
       compositeArgs.push(
