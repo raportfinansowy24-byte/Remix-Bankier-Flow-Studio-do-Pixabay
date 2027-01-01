@@ -699,36 +699,14 @@ export function evaluatePreRenderQa(params: {
     ctaMode: params.ctaMode,
   });
 
-  const firstClip = params.clips[0];
-  if (firstClip && !retentionQa.hookHasConcreteSignal) {
-    errors.push('Hook pierwszej sceny nie pokazuje liczby, stawki ani konkretnej konsekwencji dla widza.');
+  // Retention QA is the single owner of hook / bare-number / CTA / redundancy
+  // rules. Pre-render only forwards its verdicts (deduplicated) instead of
+  // re-checking the same rules with its own messages.
+  for (const message of retentionQa.errors) {
+    if (!errors.includes(message)) errors.push(message);
   }
-  if (firstClip && retentionQa.hookWordCount > RETENTION_QA_MAX_HOOK_WORDS) {
-    errors.push(
-      `Hook Sceny 1 ma ${retentionQa.hookWordCount} słów (max ${RETENTION_QA_MAX_HOOK_WORDS} słów dla 0–2s).`,
-    );
-  }
-  if (retentionQa.hasOpeningRedundancy) {
-    errors.push('Powtórzenie tej samej informacji w sąsiednich zdaniach otwierających zamiast luki ciekawości.');
-  }
-  if (retentionQa.bareNumbers.length > 0) {
-    const firstBare = retentionQa.bareNumbers[0];
-    errors.push(
-      `Liczba „${firstBare.token}” w Scenie ${firstBare.clipIndex} nie ma jednostki (%, zł, PLN, lat itp.).`,
-    );
-  }
-  if (retentionQa.hasGenericCtaFiller) {
-    errors.push('Wykryto zakazany ogólnik regulaminowy typu „dobrze sprawdź”.');
-  }
-  if (params.clips.length > 0 && params.ctaMode !== 'neutral_cta' && !retentionQa.ctaHasDomain) {
-    errors.push('Ostatnia scena CTA musi kierować na domenę raport-finansowy24.pl.');
-  }
-  if (params.clips.length > 0 && !retentionQa.ctaHasPayoff) {
-    errors.push(
-      params.ctaMode === 'neutral_cta'
-        ? 'Ostatnia scena nie ma wyraźnego domknięcia informacyjnego (np. szczegóły w źródle, pełna analiza).'
-        : 'Ostatnia scena CTA nie zawiera konkretnego payoffu / powodu kliknięcia.',
-    );
+  for (const message of retentionQa.warnings) {
+    if (!warnings.includes(message)) warnings.push(message);
   }
 
   const duplicates = findDuplicateVoiceoverSentences(params.clips);
@@ -940,13 +918,18 @@ export function evaluatePreRenderQa(params: {
     }
   }
 
+  // Final dedupe guard: claim validation and retention can legitimately
+  // surface the same message; the gate must report each problem once.
+  const uniqueErrors = [...new Set(errors)];
+  const uniqueWarnings = [...new Set(warnings)].filter((w) => !uniqueErrors.includes(w));
+
   const status =
-    errors.length > 0 ? 'blocked' : warnings.length > 0 ? 'review' : 'pass';
+    uniqueErrors.length > 0 ? 'blocked' : uniqueWarnings.length > 0 ? 'review' : 'pass';
 
   return {
     status,
-    warnings,
-    errors,
+    warnings: uniqueWarnings,
+    errors: uniqueErrors,
     noDuplicateSentences,
     wordBudgetOk,
     retentionQa,
