@@ -541,6 +541,194 @@ export function expandPolishAbbreviationsForTts(rawText: string): string {
   return text.replace(/[ \t]+/g, ' ').trim();
 }
 
+const PL_UNITS = ['', 'jeden', 'dwa', 'trzy', 'cztery', 'pięć', 'sześć', 'siedem', 'osiem', 'dziewięć'];
+const PL_TEENS = [
+  'dziesięć',
+  'jedenaście',
+  'dwanaście',
+  'trzynaście',
+  'czternaście',
+  'piętnaście',
+  'szesnaście',
+  'siedemnaście',
+  'osiemnaście',
+  'dziewiętnaście',
+];
+const PL_TENS = [
+  '',
+  'dziesięć',
+  'dwadzieścia',
+  'trzydzieści',
+  'czterdzieści',
+  'pięćdziesiąt',
+  'sześćdziesiąt',
+  'siedemdziesiąt',
+  'osiemdziesiąt',
+  'dziewięćdziesiąt',
+];
+const PL_HUNDREDS = [
+  '',
+  'sto',
+  'dwieście',
+  'trzysta',
+  'czterysta',
+  'pięćset',
+  'sześćset',
+  'siedemset',
+  'osiemset',
+  'dziewięćset',
+];
+
+function polishUnder1000ToWords(n: number): string {
+  const clean = Math.trunc(n);
+  if (clean <= 0) return '';
+  const parts: string[] = [];
+  const h = Math.floor(clean / 100);
+  const rem = clean % 100;
+  if (h > 0 && PL_HUNDREDS[h]) parts.push(PL_HUNDREDS[h]);
+  if (rem >= 10 && rem <= 19) {
+    parts.push(PL_TEENS[rem - 10]);
+  } else {
+    const t = Math.floor(rem / 10);
+    const u = rem % 10;
+    if (t > 0 && PL_TENS[t]) parts.push(PL_TENS[t]);
+    if (u > 0 && PL_UNITS[u]) parts.push(PL_UNITS[u]);
+  }
+  return parts.join(' ');
+}
+
+function choosePolishGroupNoun(n: number, one: string, few: string, many: string): string {
+  const lastTwo = n % 100;
+  const lastOne = n % 10;
+  if (n === 1) return one;
+  if (lastTwo >= 12 && lastTwo <= 14) return many;
+  if (lastOne >= 2 && lastOne <= 4) return few;
+  return many;
+}
+
+export function polishIntegerToWords(rawValue: number, feminineUnit = false): string {
+  if (!Number.isFinite(rawValue)) return String(rawValue);
+  const neg = rawValue < 0;
+  let n = Math.trunc(Math.abs(rawValue));
+  if (n === 0) return 'zero';
+  if (n > 999_999_999_999) return String(rawValue);
+
+  const scales: Array<[number, string, string, string]> = [
+    [1_000_000_000, 'miliard', 'miliardy', 'miliardów'],
+    [1_000_000, 'milion', 'miliony', 'milionów'],
+    [1_000, 'tysiąc', 'tysiące', 'tysięcy'],
+  ];
+
+  const parts: string[] = [];
+  if (neg) parts.push('minus');
+
+  for (const [divisor, one, few, many] of scales) {
+    const group = Math.floor(n / divisor);
+    if (group > 0) {
+      if (group === 1) {
+        parts.push(one);
+      } else {
+        parts.push(polishUnder1000ToWords(group));
+        parts.push(choosePolishGroupNoun(group, one, few, many));
+      }
+      n %= divisor;
+    }
+  }
+
+  if (n > 0) {
+    if (feminineUnit && n === 1) {
+      parts.push('jedna');
+    } else if (feminineUnit && n === 2) {
+      parts.push('dwie');
+    } else if (feminineUnit && n > 20 && n % 10 === 2 && n % 100 !== 12) {
+      parts.push(polishUnder1000ToWords(n - 2), 'dwie');
+    } else {
+      parts.push(polishUnder1000ToWords(n));
+    }
+  }
+
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function polishDecimalToWords(intRaw: string, fracRaw: string): string {
+  const intNum = Number(intRaw.replace(/\s+/g, ''));
+  const intWords = polishIntegerToWords(intNum, false);
+  const trimmedFrac = fracRaw.slice(0, 2);
+  const fracNum = Number(trimmedFrac);
+  if (!Number.isFinite(fracNum) || fracNum === 0) return intWords;
+
+  if (trimmedFrac.length === 1) {
+    const denom = choosePolishGroupNoun(fracNum, 'dziesiąta', 'dziesiąte', 'dziesiątych');
+    const fracWords = polishIntegerToWords(fracNum, true);
+    return `${intWords} i ${fracWords} ${denom}`;
+  }
+
+  const denom = choosePolishGroupNoun(fracNum, 'setna', 'setne', 'setnych');
+  const fracWords = polishIntegerToWords(fracNum, true);
+  return `${intWords} i ${fracWords} ${denom}`;
+}
+
+/**
+ * Converts remaining ASCII numbers, decimals, years, and Polish financial acronyms
+ * into unambiguous Polish spoken words strictly for the TTS voice synthesizer.
+ * Preserves the pre-synthesis validator contract on `sanitizeAndValidateTextForTts`.
+ */
+export function preparePolishNumbersAndAcronymsForTts(rawText: string): string {
+  let text = String(rawText || '').trim();
+  if (!text) return '';
+
+  // 1. Expand Polish financial acronyms that multilingual voices often read with English letter names
+  text = text
+    .replace(/\bRRSO\b/g, 'er er es o')
+    .replace(/\bNBP\b/g, 'en be pe')
+    .replace(/\bKNF\b/g, 'ka en ef')
+    .replace(/\bRPP\b/g, 'er pe pe')
+    .replace(/\bBGK\b/g, 'be gie ka')
+    .replace(/\bPKO\b/g, 'pe ka o');
+
+  // 2. Years like "w 2026 roku" -> "w roku dwa tysiące dwadzieścia sześć" (natural & case-safe)
+  text = text.replace(
+    /\b(w|od|do|na|za|po|z)\s+(19\d{2}|20\d{2})\s+roku\b/giu,
+    (_m, prep: string, yearStr: string) =>
+      `${prep.toLowerCase()} roku ${polishIntegerToWords(Number(yearStr), false)}`,
+  );
+  text = text.replace(
+    /\b(19\d{2}|20\d{2})\s+roku\b/giu,
+    (_m, yearStr: string) => `roku ${polishIntegerToWords(Number(yearStr), false)}`,
+  );
+
+  // 3. Decimal percentages -> "osiem i siedem setnych procenta" (genitive "procenta" after fractions!)
+  text = text.replace(
+    /(\d{1,3}(?:\s\d{3})*|\d+)[.,](\d{1,2})\s+procent(?:a|ów|y)?\b/giu,
+    (_m, intPart: string, fracPart: string) => {
+      const spoken = polishDecimalToWords(intPart, fracPart);
+      return Number(fracPart) === 0 ? `${spoken} procent` : `${spoken} procenta`;
+    },
+  );
+
+  // 4. Other decimals -> "jeden i pięć dziesiątych"
+  text = text.replace(
+    /(\d{1,3}(?:\s\d{3})*|\d+)[.,](\d{1,2})\b/g,
+    (_m, intPart: string, fracPart: string) => polishDecimalToWords(intPart, fracPart),
+  );
+
+  // 5. Integers with optional feminine unit agreement
+  const feminineUnitRe =
+    /^(?:osoby|osób|oferty|ofert|lokaty|lokat|raty|rat|szanse|sekundy|sekund|minuty|minut|godziny|godzin|doby|dób|kategorie)\b/i;
+  text = text.replace(
+    /\b(\d{1,3}(?:\s\d{3})+|\d+)\b(\s+[\p{L}]+)?/gu,
+    (_m, numStr: string, following?: string) => {
+      const n = Number(numStr.replace(/\s+/g, ''));
+      if (!Number.isFinite(n)) return _m;
+      const nextWord = (following || '').trim();
+      const fem = Boolean(nextWord && feminineUnitRe.test(nextWord));
+      return `${polishIntegerToWords(n, fem)}${following ?? ''}`;
+    },
+  );
+
+  return text.replace(/[ \t]+/g, ' ').trim();
+}
+
 export interface TtsSanitizeResult {
   text: string;
   warnings: string[];
@@ -1865,11 +2053,19 @@ async function enforcePreTtsEditorialAndFreshnessGates(params: {
       hookFormula: resolvedHookFormula,
     });
     const textWithBreak = idx < nonEmptyClips.length - 1 ? `${c.text}\n` : c.text;
-    const resolvedSourceLabel =
-      c.sourceLabel ||
-      (resolvedRole === 'fact' || resolvedRole === 'proof' || resolvedRole === 'context'
-        ? 'Źródło: Bankier.pl'
-        : undefined);
+    const isOfferScene =
+      c.dataOrigin === 'offer' ||
+      c.sceneRole === 'market_example' ||
+      c.sceneRole === 'conditions';
+    const rawSourceLabel = (c.sourceLabel || '').trim();
+    const resolvedSourceLabel = isOfferScene
+      ? !rawSourceLabel || /bankier\.pl/i.test(rawSourceLabel)
+        ? 'Przykład rynkowy · Oferta partnerska'
+        : rawSourceLabel
+      : rawSourceLabel ||
+        (resolvedRole === 'fact' || resolvedRole === 'proof' || resolvedRole === 'context'
+          ? 'Źródło: Bankier.pl'
+          : undefined);
     return {
       ...c,
       resolvedRole,
@@ -2015,12 +2211,16 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     console.info(`[TTS Filter] Oczyszczono tekst przed TTS: ${[...new Set(allTtsWarnings)].join(' ')}`);
   }
   const ttsCombinedScriptText = combinedSanitized.text;
+  const speechSceneTexts = sanitizedSceneTexts.map((t) =>
+    preparePolishNumbersAndAcronymsForTts(t),
+  );
+  const ttsSpeechCombinedText = preparePolishNumbersAndAcronymsForTts(ttsCombinedScriptText);
 
   // Content-addressed audio cache: reuse identical valid audio across jobs without paying for TTS again.
   const contentCacheKey = computeTtsContentCacheKey({
     voice,
     elevenLabsVoiceId: elevenLabsApiKey ? elevenLabsVoiceId : '',
-    sanitizedSceneTexts,
+    sanitizedSceneTexts: speechSceneTexts,
   });
   const contentCached = readValidContentCachedTtsResult({
     cacheKey: contentCacheKey,
@@ -2033,7 +2233,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
     const enrichedCached: GeneratedTtsResult = {
       ...contentCached,
       ttsCacheHit: true,
-      ttsCharactersCount: contentCached.ttsCharactersCount ?? ttsCombinedScriptText.length,
+      ttsCharactersCount: contentCached.ttsCharactersCount ?? ttsSpeechCombinedText.length,
     };
     writeCachedTtsResult(jobDir, signature, voice, enrichedCached);
     savePublisherMeta(
@@ -2059,7 +2259,7 @@ async function runGeneratePolishTtsForScriptInternal(params: {
   if (elevenLabsApiKey) {
     try {
       const elevenLabsAudio = await generateElevenLabsAudio({
-        text: ttsCombinedScriptText,
+        text: ttsSpeechCombinedText,
         voiceId: elevenLabsVoiceId,
       });
       result = { data: elevenLabsAudio };
@@ -2088,24 +2288,24 @@ async function runGeneratePolishTtsForScriptInternal(params: {
           sceneArcEntries.length >= 3
             ? [
                 {
-                  text: `${sanitizedSceneTexts[0]} `,
+                  text: `${speechSceneTexts[0]} `,
                   speechMetadata: { style: sceneArcEntries[0].style },
                 },
                 {
-                  text: `${sanitizedSceneTexts.slice(1, -1).join(' ')} `,
+                  text: `${speechSceneTexts.slice(1, -1).join(' ')} `,
                   speechMetadata: {
                     style: `${VOICE_STYLE_HINTS[voice]} Fast-paced YouTube Shorts middle read: keep momentum brisk, continuous, and crisp across all sentences with zero long pauses.`,
                   },
                 },
                 {
-                  text: sanitizedSceneTexts[sanitizedSceneTexts.length - 1],
+                  text: speechSceneTexts[speechSceneTexts.length - 1],
                   speechMetadata: {
                     style: sceneArcEntries[sceneArcEntries.length - 1].style,
                   },
                 },
               ]
             : sceneArcEntries.map((entry, idx) => ({
-                text: `${sanitizedSceneTexts[idx]}${idx < sceneArcEntries.length - 1 ? ' ' : ''}`,
+                text: `${speechSceneTexts[idx]}${idx < sceneArcEntries.length - 1 ? ' ' : ''}`,
                 speechMetadata: {
                   style: entry.style,
                 },
@@ -2831,7 +3031,7 @@ export function buildAssSubtitlesContent(params: {
             startCs: span.startCs,
             endCs: span.endCs,
             style: 'SceneHeadline',
-            text: `{\\an5\\pos(498,292)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
+            text: `{\\an5\\pos(498,218)\\fs${fontSize}${fadeTag}}${wrappedHeadline}`,
           });
         }
       }
@@ -2844,7 +3044,7 @@ export function buildAssSubtitlesContent(params: {
           startCs: span.startCs,
           endCs: span.endCs,
           style: 'SourceLabel',
-          text: `{\\an5\\pos(498,154)${sFade}}${sourceText}`,
+          text: `{\\an5\\pos(498,134)${sFade}}${sourceText}`,
         });
       }
     }
@@ -2950,9 +3150,9 @@ export function buildAssSubtitlesContent(params: {
       }
     }
 
-    // Variant 3: At most ONE pre-final editorial banner bar ("Belka przedfinałowa") strictly before EndCard.
-    // Positioned at y=880 so it maintains >=200px vertical clearance above KaraokeGlow/KaraokeMain and below SceneHeadline.
-    if (ctaMode !== 'neutral_cta' && latestCtaSpan) {
+    // Variant 3: At most ONE pre-final editorial banner bar ("Belka przedfinałowa") strictly before EndCard,
+    // suppressed when caller sets preFinalBarDurationSec=0 (to avoid colliding over actors & karaoke right before EndCard).
+    if (ctaMode !== 'neutral_cta' && latestCtaSpan && (params.preFinalBarDurationSec ?? 2.0) > 0) {
       const preFinalCs = Math.round(
         Math.max(1.5, Math.min(3.0, params.preFinalBarDurationSec ?? 2.0)) * 100,
       );
@@ -3022,10 +3222,17 @@ export function buildAssSubtitlesContent(params: {
       ctaMode === 'neutral_cta'
         ? ''
         : escapeAssText((safeSnapshot?.displayValue || '').toLocaleUpperCase('pl-PL'));
-    const benefitWrapped = wrapAssHeadlineText(
-      safeSnapshot?.displayBenefit || 'Sprawdź aktualne zestawienie w porównywarce',
-      32,
-    );
+    const rawBenefitText = safeSnapshot?.displayBenefit || 'Sprawdź aktualne zestawienie w porównywarce';
+    const normalizeEndCardCmp = (s: string) =>
+      s.toLocaleLowerCase('pl-PL').replace(/[^\p{L}\p{N},.%]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    const isDuplicateBenefit =
+      Boolean(valueText) &&
+      (normalizeEndCardCmp(rawBenefitText) === normalizeEndCardCmp(valueText) ||
+        normalizeEndCardCmp(rawBenefitText).replace(/^rrso\s+/, '') ===
+          normalizeEndCardCmp(valueText).replace(/^rrso\s+/, ''));
+    const benefitWrapped = isDuplicateBenefit
+      ? ''
+      : wrapAssHeadlineText(rawBenefitText, 32);
     const ctaBtnText = escapeAssText(
       (safeSnapshot?.displayCta || 'SPRAWDŹ AKTUALNE WARUNKI — LINK W OPISIE').toLocaleUpperCase('pl-PL'),
     );
@@ -3049,20 +3256,21 @@ export function buildAssSubtitlesContent(params: {
         : 32
       : 25;
 
+    const endCardCenterX = 514;
     endCardEvents.push(
       {
         layer: 2,
         startCs: endCardStartCs,
         endCs: endCardEndCs,
         style: 'EndCardKicker',
-        text: `{\\an5\\pos(494,608)\\fad(120,80)}${kickerLabel}`,
+        text: `{\\an5\\pos(${endCardCenterX},608)\\fad(120,80)}${kickerLabel}`,
       },
       {
         layer: 2,
         startCs: endCardStartCs,
         endCs: endCardEndCs,
         style: 'EndCardDomain',
-        text: `{\\an5\\pos(494,712)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
+        text: `{\\an5\\pos(${endCardCenterX},712)\\fs${titleFs}\\fad(120,80)}${titleWrapped}`,
       },
     );
     if (valueText) {
@@ -3071,7 +3279,16 @@ export function buildAssSubtitlesContent(params: {
         startCs: endCardStartCs,
         endCs: endCardEndCs,
         style: 'EndCardMetric',
-        text: `{\\an5\\pos(494,824)\\fad(130,80)}${valueText}`,
+        text: `{\\an5\\pos(${endCardCenterX},824)\\fad(130,80)}${valueText}`,
+      });
+    }
+    if (benefitWrapped) {
+      endCardEvents.push({
+        layer: 2,
+        startCs: endCardStartCs,
+        endCs: endCardEndCs,
+        style: 'EndCardBenefit',
+        text: `{\\an5\\pos(${endCardCenterX},${valueText ? 920 : 860})\\fad(140,80)}${benefitWrapped}`,
       });
     }
     endCardEvents.push(
@@ -3079,22 +3296,15 @@ export function buildAssSubtitlesContent(params: {
         layer: 2,
         startCs: endCardStartCs,
         endCs: endCardEndCs,
-        style: 'EndCardBenefit',
-        text: `{\\an5\\pos(494,${valueText ? 920 : 860})\\fad(140,80)}${benefitWrapped}`,
-      },
-      {
-        layer: 2,
-        startCs: endCardStartCs,
-        endCs: endCardEndCs,
         style: 'EndCardCtaBtn',
-        text: `{\\an5\\pos(${ctaMode === 'neutral_cta' ? 494 : 472},1046)\\fs${ctaBtnFs}\\fad(140,80)}${ctaBtnText}`,
+        text: `{\\an5\\pos(${ctaMode === 'neutral_cta' ? endCardCenterX : 492},1046)\\fs${ctaBtnFs}\\fad(140,80)}${ctaBtnText}`,
       },
       {
         layer: 2,
         startCs: endCardStartCs,
         endCs: endCardEndCs,
         style: 'EndCardSub',
-        text: `{\\an5\\pos(494,1174)\\fs${urlFs}\\fad(150,80)}${escapeAssText(conditionsNotice)}`,
+        text: `{\\an5\\pos(${endCardCenterX},1174)\\fs${urlFs}\\fad(150,80)}${escapeAssText(conditionsNotice)}`,
       },
     );
   }
@@ -3242,11 +3452,11 @@ export async function generateBrandCtaEndCardPng(
   const btnFill = isNeutral ? '#1e293b' : 'url(#ctaBtn)';
   const btnStroke = isNeutral ? '#94a3b8' : '#6ee7b7';
   const metricSlot = hasMetricValue && !isNeutral
-    ? `<rect x="194" y="788" width="600" height="74" rx="18" fill="#132a24" stroke="${strokeMain}" stroke-opacity="0.45" stroke-width="2"/>`
+    ? `<rect x="214" y="788" width="600" height="74" rx="18" fill="#132a24" stroke="${strokeMain}" stroke-opacity="0.45" stroke-width="2"/>`
     : '';
   const chevronSvg = isNeutral
     ? ''
-    : `<path d="M824 1034 L838 1046 L824 1058" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+    : `<path d="M844 1034 L858 1046 L844 1058" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>`;
 
   const svg = `<svg width="1080" height="1920" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -3255,7 +3465,7 @@ export async function generateBrandCtaEndCardPng(
         <stop offset="50%" stop-color="${isNeutral ? '#111827' : '#071c18'}"/>
         <stop offset="100%" stop-color="#060b10"/>
       </linearGradient>
-      <radialGradient id="glow" cx="46%" cy="46%" r="52%">
+      <radialGradient id="glow" cx="48%" cy="46%" r="52%">
         <stop offset="0%" stop-color="${strokeMain}" stop-opacity="${isNeutral ? '0.16' : '0.26'}"/>
         <stop offset="100%" stop-color="${strokeMain}" stop-opacity="0"/>
       </radialGradient>
@@ -3266,10 +3476,10 @@ export async function generateBrandCtaEndCardPng(
     </defs>
     <rect width="1080" height="1920" fill="url(#bg)"/>
     <rect width="1080" height="1920" fill="url(#glow)"/>
-    <rect x="72" y="540" width="844" height="720" rx="36" fill="${cardBg}" fill-opacity="0.96" stroke="${strokeMain}" stroke-opacity="0.58" stroke-width="2.5"/>
-    <rect x="264" y="582" width="460" height="52" rx="26" fill="${badgeBg}" stroke="${strokeMain}" stroke-opacity="0.5" stroke-width="1.5"/>
+    <rect x="90" y="540" width="848" height="720" rx="36" fill="${cardBg}" fill-opacity="0.96" stroke="${strokeMain}" stroke-opacity="0.58" stroke-width="2.5"/>
+    <rect x="284" y="582" width="460" height="52" rx="26" fill="${badgeBg}" stroke="${strokeMain}" stroke-opacity="0.5" stroke-width="1.5"/>
     ${metricSlot}
-    <rect x="112" y="994" width="764" height="104" rx="22" fill="${btnFill}" stroke="${btnStroke}" stroke-opacity="0.7" stroke-width="2"/>
+    <rect x="130" y="994" width="768" height="104" rx="22" fill="${btnFill}" stroke="${btnStroke}" stroke-opacity="0.7" stroke-width="2"/>
     ${chevronSvg}
   </svg>`;
 
@@ -3280,7 +3490,7 @@ export async function generateBrandCtaEndCardPng(
         .resize({ width: 120, height: 120, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
         .png()
         .toBuffer();
-      card = card.composite([{ input: logo, left: 764, top: 572 }]);
+      card = card.composite([{ input: logo, left: 784, top: 572 }]);
     } catch {
       // A missing or incompatible logo must not block a text-only end card.
     }
@@ -3540,15 +3750,31 @@ export interface RenderClipSpec {
   keepOriginalAudio: boolean;
 }
 
-function splitTextForVisualBeats(rawText: string, beatCount: number): string[] {
-  const words = rawText.trim().split(/\s+/).filter(Boolean);
-  if (beatCount <= 1 || words.length <= 1) return [rawText.trim()];
+export function splitTextForVisualBeats(rawText: string, beatCount: number): string[] {
+  // Normalize domain & spoken numbers FIRST so multi-word domains ("raport finansowy dwadzieścia cztery kropka pl")
+  // and glued numeric units ("30\u00A0tys.\u00A0zł") are never torn apart across visual beats.
+  const normalizedDisplay = normalizeVoiceoverForKaraokeDisplay(rawText)
+    .replace(/[ \t\r\n]+/g, ' ')
+    .trim();
+  if (!normalizedDisplay) return [];
+  const words = normalizedDisplay.split(/ +/).filter(Boolean);
+  if (beatCount <= 1 || words.length <= 1) return [normalizedDisplay];
   const result: string[] = [];
   let cursor = 0;
   for (let beat = 0; beat < beatCount; beat++) {
     const remainingWords = words.length - cursor;
     const remainingBeats = beatCount - beat;
-    const take = Math.max(1, Math.ceil(remainingWords / remainingBeats));
+    if (remainingWords <= 0) break;
+    let take = Math.max(1, Math.ceil(remainingWords / remainingBeats));
+    // Avoid stranding short Polish prepositions/conjunctions at the end of a beat
+    if (
+      remainingBeats > 1 &&
+      take >= 2 &&
+      cursor + take < words.length &&
+      /^(?:na|w|we|z|ze|do|od|po|pod|nad|dla|za|o|u|i|a|lub)$/i.test(words[cursor + take - 1])
+    ) {
+      take -= 1;
+    }
     result.push(words.slice(cursor, cursor + take).join(' '));
     cursor += take;
   }
@@ -4139,8 +4365,6 @@ export async function renderFinalShortVideo(params: {
       const resolvedHeadlineText =
         captionMode === 'headline_plus_karaoke'
           ? (clip.onScreenText || '').trim()
-          : isHookScene && captionMode !== 'on_screen_only'
-          ? (clip.onScreenText || clip.voiceoverPl || '').trim()
           : '';
 
       const beatPaths =
@@ -4484,7 +4708,7 @@ export async function renderFinalShortVideo(params: {
         burnCaptions: params.burnCaptions,
         captionStyle: params.captionStyle,
         snapshot,
-        preFinalBarDurationSec: variant3Timing.preFinalBarDurationSec,
+        preFinalBarDurationSec: endCardWindow ? 0 : variant3Timing.preFinalBarDurationSec,
         endCard: endCardWindow,
       });
       fs.writeFileSync(assPath, assContent, 'utf-8');

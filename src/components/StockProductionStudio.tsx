@@ -154,9 +154,15 @@ export function StockProductionStudio({
     onScreenText: c.onScreenText,
     role: c.role,
     sourceLabel:
-      c.role === 'fact' || c.role === 'proof' || c.role === 'context'
-        ? c.sourceLabel || script.sourceLabel || 'Źródło: Bankier.pl'
-        : undefined,
+      c.dataOrigin === 'offer' ||
+      c.sceneRole === 'market_example' ||
+      c.sceneRole === 'conditions'
+        ? !c.sourceLabel || /bankier\.pl/i.test(c.sourceLabel)
+          ? 'Przykład rynkowy · Oferta partnerska'
+          : c.sourceLabel
+        : c.role === 'fact' || c.role === 'proof' || c.role === 'context'
+          ? c.sourceLabel || script.sourceLabel || 'Źródło: Bankier.pl'
+          : undefined,
   }));
   const resolvedCtaMode =
     script.offerDecisionSnapshot?.ctaMode ??

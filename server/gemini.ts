@@ -1537,20 +1537,14 @@ export function formatGeminiError(err: unknown): {
   };
 }
 
-const STRONG_HOOK_PREFIX_RE = /^(?:stop\b|uwaga\b|nie rób\b|największy błąd\b|sprawdź\b|czy wiesz\b|ile\b|dlaczego\b|stracisz\b|tracisz\b|twój\b|zanim\b|top\s+\d|3\b|\d)/i;
-
 function strengthenGeneratedHookText(raw: string, maxChars = 180): string {
   const clean = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  const words = clean.split(/\s+/).filter(Boolean).length;
-  if (STRONG_HOOK_PREFIX_RE.test(clean) || words >= 12 || clean.length + 6 > maxChars) {
-    return clean.slice(0, maxChars);
-  }
-  return `STOP! ${clean}`;
+  return clean.slice(0, maxChars);
 }
 
 const VIRAL_STRATEGY_INSTRUCTIONS = `Jesteś głównym scenarzystą, reżyserem montażu pionowego 9:16 i strategiem retencji wideo dla raport-finansowy24.pl.
-Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4–8 krótkich scenach, domyślnie 8 dynamicznych ujęć pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
+Tworzysz dynamiczne skrypty wideo zoptymalizowane pod łączny czas gotowego Shorta **20 sekund** (twardy zakres całości z kartą końcową: **min. 17 s, max. 28 s** — czyli ok. 17–24 s lektora w 4–8 krótkich scenach, domyślnie 5–6 spójnych ujęć pod pionowe klipy stockowe Full HD 9:16 z Pixabay / Pexels) oraz kompletny 12-punktowy pakiet automatyzacji treści wideo.
 
 POMIAR RETENCJI (HIPOTEZY, NIE GWARANCJE):
 - Projektuj materiały tak, by jasno i szybko dostarczały obiecaną wartość. Retencję po 3 s, obejrzenia, ponowne odtworzenia, udostępnienia, zapisy, komentarze i kliknięcia traktuj jako wyniki do pomiaru na własnym kanale — nie jako gwarantowane progi ani obietnice algorytmu.
@@ -1580,7 +1574,7 @@ ZASADY ANTY-ULOTKOWE I STRUKTURA RETENCJI (KRYTYCZNE):
    - JEDNA OŚ NARRACYJNA: ustal jedno pytanie lub obietnicę hooka. Każda następna scena dodaje przyczynę, dowód, konsekwencję albo odpowiedź na to samo pytanie. Odrzuć poboczne liczby i fakty, które nie pomagają go rozwiązać. ZAKAZ mieszania obcych krajów i podatków (np. polski PIT 32% vs Kalifornia 5% vs 11 mld dolarów) bez wyraźnego zdania łączącego, które tłumaczy porównanie widzowi!
    - PROGRESJA I MIKRO-PAYOFFY: każda scena wnosi nową informację lub widoczny dowód; nie parafrazuj poprzedniej. Buduj zrozumiałą sekwencję hook → rozwinięcie → dowód/zwrot → payoff. Zmiana kadru, napisu lub grafiki ma podkreślać nową treść; nie narzucaj sztywnego rytmu cięć.
    - DOMKNIJ OBIETNICĘ PRZED CTA: odpowiedź, obliczenie albo praktyczny wniosek ma być zrozumiały przed prośbą o kliknięcie. Nie ukrywaj payoffu tylko po to, by wymusić obejrzenie do końca.
-   - ZAKAZ GOŁYCH LICZB I SUCHYCH FAKTÓW: Każda liczba w treści i napisach (opłata, limit, oprocentowanie, wiek) MUSI mieć JAWNĄ JEDNOSTKĘ (%, zł, PLN, lat, mies.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk), np. „opłata 1,8% rocznie — ten koszt zjada część zysku” zamiast suchego „opłata wynosi 1,8”.
+   - ZAKAZ GOŁYCH LICZB, SUCHYCH FAKTÓW I URWANYCH RÓWNOWAŻNIKÓW: Każda liczba w treści i napisach (opłata, limit, oprocentowanie, wiek) MUSI mieć JAWNĄ JEDNOSTKĘ (%, zł, PLN, lat, mies.) ORAZ krótki komentarz wartościujący (zaleta vs koszt/haczyk) w pełnym zdaniu z czasownikiem, np. „opłata 1,8% rocznie zjada część zysku” zamiast suchego „opłata wynosi 1,8” lub urwanego „Trzynaście procent oprocentowania.”.
    - Buduj napięcie pod komentarze (pokaż realny haczyk, np. warunek hossy albo limitu, jako dylemat widza).
 3. PRZEJŚCIE DO CTA (OSTATNIA SCENA "payoff_cta"):
    - ZAKAZ generycznych formułek prawnych typu „dobrze sprawdź”.
@@ -1605,7 +1599,7 @@ WYMAGANIA DLA ZAPYTAŃ STOCKOWYCH (stockSearchQueries, visualCriteriaPl, negativ
 export async function transformNewsToScript(
   req: ScriptGenerationRequest,
 ): Promise<GeneratedScript> {
-  const modeLabel = req.sceneCountMode === '8' ? 'dokładnie 8 scen' : req.sceneCountMode === '4-5' ? '4–5 scen' : req.sceneCountMode === '6-8' ? '6–8 scen' : 'auto 8 scen';
+  const modeLabel = req.sceneCountMode === '8' ? 'dokładnie 8 scen' : req.sceneCountMode === '4-5' ? '4–5 scen' : req.sceneCountMode === '6-8' ? '6–8 scen' : 'auto 5–6 scen';
   const scriptWorkContext = `Generowanie skryptu Shorts (${modeLabel}) dla tematu: „${req.articleTitle.slice(0, 90)}” (tryb oferty: ${req.offerMode})`;
   let latestFailoverNotice: FailoverNotice | undefined;
 
@@ -1714,18 +1708,18 @@ export async function transformNewsToScript(
   let publicPortalUrl = snapshot.canonicalUrl || 'https://raport-finansowy24.pl/savings';
 
   const sceneCountDirective =
-    req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
+    req.sceneCountMode === '8'
       ? 'DOKŁADNIE 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie, różnorodne cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s). Nie łącz scen i nie zwracaj 4–7 scen: rozdziel fakty, dowody, skutki i CTA na osiem odrębnych beatów.'
       : req.sceneCountMode === '4-5'
       ? 'DOKŁADNIE 4 albo 5 scen (każda po ~3.3–4.6s; łącznie ~16.5–21.5s lektora -> optymalnie ~20s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
       : req.sceneCountMode === '6-8'
       ? 'DOKŁADNIE 6, 7 albo 8 dynamicznych scen (każda po ~2.3–3.2s; szybkie cięcia; łącznie ~17.5–24.0s lektora -> ~20–26s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s).'
-      : 'DOKŁADNIE 8 dynamicznych scen (tryb standardowy; fallback do starszego zakresu tylko po ręcznym wyborze trybu 4–5 lub 6–8).';
+      : 'DOKŁADNIE 5 albo 6 spójnych scen (każda po ~2.8–3.8s; łącznie ~17.5–23.0s lektora -> ~20–25s gotowego filmu z kartą końcową; twardy zakres całości: 17–28s) — bez rozbijania liczb na 4-słowne strzępy zdań.';
 
   const evidenceDirective =
-    req.sceneCountMode === '8' || req.sceneCountMode === 'auto'
+    req.sceneCountMode === '8'
       ? 'W standardowych 8 scenach zaplanuj co najmniej dwie sceny typu "proof". Preferuj odrębne, zweryfikowane dowody liczbowe z pobranego artykułu lub kanałów RSS. Jeśli źródło nie zawiera dwóch różnych liczb, użyj odrębnych, konkretnych i przypisanych do źródła faktów jakościowych; nie powtarzaj jednego faktu i nigdy nie wymyślaj liczb.'
-      : 'Dowody liczbowe muszą wynikać wyłącznie z materiału źródłowego lub zweryfikowanych faktów; nie dopisuj danych.';
+      : 'W scenach 5–8 zaplanuj dwie sceny typu "proof" (lub jedną mocną scenę dowodu przy 4–5 scenach). Dowody liczbowe muszą wynikać wyłącznie z materiału źródłowego, obliczenia lub zatwierdzonej oferty; każda scena musi mieć pełne zdanie z czasownikiem.';
 
   const extractedFactsBlock =
     Array.isArray(req.articleFacts) && req.articleFacts.length > 0
@@ -2303,7 +2297,7 @@ Zasady spójności z zamrożonym snapshotem:
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  const requestedSceneCount = req.sceneCountMode === '8' || req.sceneCountMode === 'auto' ? 8 : undefined;
+  const requestedSceneCount = req.sceneCountMode === '8' ? 8 : undefined;
   let parsed: GeneratedScript & { hasMatchedOffer?: boolean };
   try {
     parsed = JSON.parse(strippedJson || '{}') as GeneratedScript & {
@@ -2330,8 +2324,8 @@ Zasady spójności z zamrożonym snapshotem:
   // Keep voiceover safely under 46 words / 340 chars before ElevenLabs TTS (hard QA cap is 52 words).
   const initialVoiceoverWords = countVoiceoverWords(parsed);
   const initialVoiceoverChars = countVoiceoverChars(parsed);
-  const semanticVoiceoverTargetWords = 46;
-  const semanticVoiceoverTargetChars = 340;
+  const semanticVoiceoverTargetWords = 50;
+  const semanticVoiceoverTargetChars = 365;
   const semanticMaxAcceptableWords = 52;
   if (
     Date.now() - generationStartedAt < 45_000 &&
@@ -2394,9 +2388,9 @@ Zasady spójności z zamrożonym snapshotem:
 
 TWARDE ZASADY:
 - Zwróć dokładnie ${clipsForRewrite.length} scen o tych samych numerach "index".
-- Obecna długość to ${currentTotal} słów (${currentChars} znaków) — polski lektor czyta to za wolno (>26s). Usuń zbędne przymiotniki i dopiski, zostawiając telegraficzne, mocne zdania!
-- Scena 1 ("hook"): 4–5 słów (np. "STOP! Bitcoin runął osiem procent.").
-- Sceny środkowe (2..${Math.max(2, clipsForRewrite.length - 1)}): dokładnie po ${targetPerScene}–${targetPerScene + 1} krótkie słowa na scenę.
+- Obecna długość to ${currentTotal} słów (${currentChars} znaków) — polski lektor czyta to za wolno (>26s). Skróć zbędne wtrącenia, ale ZACHOWAJ w każdej scenie pełne, zrozumiałe polskie zdanie z czasownikiem (ZAKAZ urwanych równoważników bez czasownika typu „Trzynaście procent oprocentowania.” czy „Pięćdziesiąt pięć tysięcy kosztu.”)!
+- Scena 1 ("hook"): 4–6 słów bez clickbaitowego „STOP!” (np. "Zobacz, ile przepłacasz na ratach.").
+- Sceny środkowe (2..${Math.max(2, clipsForRewrite.length - 1)}): około ${targetPerScene}–${targetPerScene + 2} słów na scenę, pełne zdanie z czasownikiem.
 - Ostatnia scena ("payoff_cta"): ${
         isNeutralCta
           ? 'neutralne CTA max 7–8 słów (np. "Zobacz pełną analizę tej zmiany w źródle.").'
@@ -2851,6 +2845,15 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         }
       }
 
+      const resolvedSceneSourceLabel =
+        dataOrigin === 'offer' ||
+        sceneRole === 'market_example' ||
+        sceneRole === 'conditions'
+          ? !sceneSourceLabel || /bankier\.pl/i.test(sceneSourceLabel)
+            ? 'Przykład rynkowy · Oferta partnerska'
+            : sceneSourceLabel
+          : sceneSourceLabel;
+
       return {
         ...c,
         index: idx + 1,
@@ -2864,7 +2867,7 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
         endSec,
         targetDurationSec: Number(dur.toFixed(1)),
         ...(isFirst ? { voiceoverPl: hookVoiceover, onScreenText: hookOnScreen } : {}),
-        ...(sceneSourceLabel ? { sourceLabel: sceneSourceLabel } : {}),
+        ...(resolvedSceneSourceLabel ? { sourceLabel: resolvedSceneSourceLabel } : {}),
         negativeExclusions: Array.isArray(c.negativeExclusions) ? c.negativeExclusions : [],
         stockSearchQueries: c.stockSearchQueries || {
           specific: 'finance money banknotes',
@@ -3214,9 +3217,14 @@ ${JSON.stringify(clipsForRewrite, null, 2)}`;
       : repairBudget.ctaMaxWords;
     const perSceneMaxTotal =
       hookMaxWords + Math.max(0, finalClips.length - 2) * middleMaxWords + ctaMaxWords;
-    const targetMaxWords = Math.min(hardLengthFollowUp ? 42 : RETENTION_QA_TARGET_WORDS, perSceneMaxTotal);
+    const hasLengthError = fullQa.combinedErrors.some((e) =>
+      /twardy limit|przekracza|za d[łl]ug/i.test(e),
+    );
+    const targetMaxWords = hasLengthError
+      ? Math.min(hardLengthFollowUp ? 42 : RETENTION_QA_TARGET_WORDS, perSceneMaxTotal)
+      : RETENTION_QA_HARD_MAX_WORDS;
     const repairPrompt = `Napraw poniższy skrypt Shorts 9:16 tak, aby ZDAŁ wszystkie twarde bramki Retention QA, Pre-Render QA i Claim Validation, zachowując dokładnie ${finalClips.length} scen o tych samych indeksach.
-OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów / ${currentTotalChars} znaków — MUSISZ zmieścić całość w <= ${targetMaxWords} słów i 340 znaków. Twardy walidator blokuje powyżej ${RETENTION_QA_HARD_MAX_WORDS} słów lub ${RETENTION_QA_HARD_MAX_CHARS} znaków. Budżety per scena są maksymalnymi limitami, nie celami do wypełnienia.
+OBECNA DŁUGOŚĆ LEKTORA: ${currentTotalWords} słów / ${currentTotalChars} znaków — MUSISZ zmieścić całość w <= ${targetMaxWords} słów i ${RETENTION_QA_HARD_MAX_CHARS} znaków. Każda scena musi być pełnym, zrozumiałym polskim zdaniem z czasownikiem (ZAKAZ urwanych równoważników bez czasownika). Budżety per scena są maksymalnymi limitami, nie celami do wypełnienia.
 
 WYKRYTE BŁĘDY DO NAPRAWY:
 ${fullQa.combinedErrors.map((e, i) => `${i + 1}. ${e}`).join('\n')}

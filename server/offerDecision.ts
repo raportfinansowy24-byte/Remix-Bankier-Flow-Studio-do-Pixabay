@@ -876,7 +876,16 @@ function extractPrimaryMetricValue(params: {
 export function truncateCardText(value: string, maxLen: number): string {
   const clean = value.replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, Math.max(4, maxLen - 1)).trimEnd()}…`;
+  const hardSlice = clean.slice(0, Math.max(4, maxLen - 1)).trimEnd();
+  const lastSpace = hardSlice.lastIndexOf(' ');
+  const boundarySlice =
+    lastSpace >= Math.floor(maxLen * 0.42)
+      ? hardSlice.slice(0, lastSpace).trimEnd()
+      : hardSlice;
+  const cleanedTail = boundarySlice
+    .replace(/(?:\s+(?:dla|na|do|od|po|z|ze|w|we|o|i|lub|oraz)|[-–,:;/]+)+$/iu, '')
+    .trimEnd();
+  return `${cleanedTail || boundarySlice}…`;
 }
 
 export function validateEndCardReadability(snapshot: OfferDecisionSnapshot): {
@@ -886,15 +895,30 @@ export function validateEndCardReadability(snapshot: OfferDecisionSnapshot): {
 } {
   const warnings: string[] = [];
   const label = truncateCardText(snapshot.displayLabel, 46);
-  const benefit = truncateCardText(snapshot.displayBenefit, 68);
   const value = truncateCardText(snapshot.displayValue, 26);
+  const normalizeCmp = (s: string) =>
+    s
+      .toLocaleLowerCase('pl-PL')
+      .replace(/[^\p{L}\p{N},.%]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const rawBenefit = String(snapshot.displayBenefit || '').trim();
+  const normBenefit = normalizeCmp(rawBenefit);
+  const normValue = normalizeCmp(value);
+  const effectiveBenefit =
+    normBenefit && normValue && (normBenefit === normValue || normBenefit.replace(/^rrso\s+/, '') === normValue.replace(/^rrso\s+/, ''))
+      ? snapshot.ctaMode === 'product_card'
+        ? 'Porównaj ratę, prowizję i warunki oferty'
+        : 'Sprawdź aktualne zestawienie w porównywarce'
+      : rawBenefit;
+  const benefit = truncateCardText(effectiveBenefit, 68);
   const cta = truncateCardText(snapshot.displayCta, 48);
 
   if (label !== snapshot.displayLabel.trim()) {
     warnings.push('Nazwa na karcie została skrócona dla zachowania czytelności 9:16.');
   }
-  if (benefit !== snapshot.displayBenefit.trim()) {
-    warnings.push('Główna korzyść na karcie została skrócona do 1 linii decyzyjnej.');
+  if (benefit !== rawBenefit) {
+    warnings.push('Główna korzyść na karcie została skrócona lub oczyszczona z duplikatu metryki.');
   }
   if (snapshot.ctaMode !== 'neutral_cta' && !snapshot.canonicalUrl) {
     warnings.push('Brak kanonicznego URL dla karty nie-neutralnej.');

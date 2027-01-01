@@ -499,6 +499,14 @@ const HARD_BLOCKED_VISUAL_TERMS = [
   'sleeping cat',
   'cat on keyboard',
   'dog on keyboard',
+  'past due',
+  'overdue',
+  'late notice',
+  'final notice',
+  'credit score',
+  'fico',
+  'collection notice',
+  'unpaid bill',
 ];
 
 const SAFE_FINANCE_FALLBACK_QUERIES: Record<string, string[]> = {
@@ -601,11 +609,14 @@ export function isCandidateVisuallyBlocked(
     );
   const isDollarVisual = /\bdollar\b|dollars|usd|american money|us currency/.test(haystack);
   const isUsTaxFormVisual = /\b(1040|irs|w-?2|federal tax|individual income tax return)\b/.test(haystack);
+  const isEnglishDebtNoticeVisual = /\b(past due|overdue|late notice|final notice|credit score|fico|collection notice)\b/.test(
+    haystack,
+  );
   const isCheesyNoveltyVisual = /pot of gold|gold pot|leprechaun|saint patrick|st patrick|treasure chest|gaming chair|gaming desk|gaming setup|rgb/.test(haystack);
   const mentionsSocialContribution = isSocialContributionContext(contextLower);
   const mentionsConsumerDebt = isConsumerDebtContext(contextLower);
   const isTradingVisual =
-    /trading|trader|stock market|stock exchange|candlestick|forex|crypto|cryptocurrency|wig20|nasdaq|dow jones|market index|portfolio|brokerage/.test(
+    /trading|trader|stock market|stock exchange|stock chart|\bstocks\b|share price|market chart|candlestick|forex|crypto|cryptocurrency|wig20|nasdaq|dow jones|market index|portfolio|brokerage/.test(
       haystack,
     );
   const explicitlyMarketTopic =
@@ -620,6 +631,7 @@ export function isCandidateVisuallyBlocked(
   if (mentionsMiningOrRetirement && isRetirementPropertyVisual) return true;
   if (!explicitlyUsTopic && isDollarVisual) return true;
   if (mentionsPolishTax && !explicitlyUsTopic && isUsTaxFormVisual) return true;
+  if (!explicitlyUsTopic && isEnglishDebtNoticeVisual) return true;
   if (mentionsConsumerDebt && !explicitlyMarketTopic && isTradingVisual) return true;
   if (isCheesyNoveltyVisual) return true;
   if (mentionsSocialContribution && isPetVisual) return true;

@@ -9,8 +9,12 @@ import {
   expandPolishAbbreviationsForTts,
   generatePolishTtsForScript,
   getJobDir,
+  preparePolishNumbersAndAcronymsForTts,
   sanitizeAndValidateTextForTts,
+  splitTextForVisualBeats,
 } from '../server/videoAssembly.ts';
+import { truncateCardText, validateEndCardReadability } from '../server/offerDecision.ts';
+import type { OfferDecisionSnapshot } from '../src/types.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -165,10 +169,13 @@ async function run() {
   const elevenLabsVoiceId = elevenLabsKey
     ? process.env.ELEVENLABS_VOICE_ID?.trim() || 'ErXwobaYiN019PkySvjV'
     : '';
+  const speechSceneTexts = sanitizedSceneTexts.map((t) =>
+    preparePolishNumbersAndAcronymsForTts(t),
+  );
   const cacheKey = computeTtsContentCacheKey({
     voice: 'Charon',
     elevenLabsVoiceId,
-    sanitizedSceneTexts,
+    sanitizedSceneTexts: speechSceneTexts,
   });
   const cacheDir = path.join(process.cwd(), 'data', 'video-assembly', 'tts-audio-cache', cacheKey);
   const cacheJobId = `test_ttscache_${Date.now()}`;
@@ -396,6 +403,110 @@ async function run() {
     assert.equal(ev.startCs, endCardStartCs);
     assert.equal(ev.endCs, Math.round(endCardEndSec * 100));
   }
+
+  // 5. Polish numbers, decimals, years & acronyms conversion for TTS
+  const spokenSample = preparePolishNumbersAndAcronymsForTts(
+    sanitizeAndValidateTextForTts(
+      'RRSO 8,07%, 2290 zł, 13%, 1,5 mln zł w 2026 r.',
+    ).text,
+  );
+  assert.ok(spokenSample.includes('er er es o'), `Expected RRSO acronym expansion: ${spokenSample}`);
+  assert.ok(spokenSample.includes('osiem i siedem setnych procenta'), `Expected decimal percent expansion: ${spokenSample}`);
+  assert.ok(spokenSample.includes('dwa tysiące dwieście dziewięćdziesiąt złotych'), `Expected 2290 zł expansion: ${spokenSample}`);
+  assert.ok(spokenSample.includes('trzynaście procent'), `Expected 13% expansion: ${spokenSample}`);
+  assert.ok(spokenSample.includes('w roku dwa tysiące dwadzieścia sześć'), `Expected year expansion: ${spokenSample}`);
+  assert.equal(/\d/.test(spokenSample), false, `Expected no raw ASCII digits in TTS speech text: ${spokenSample}`);
+
+  // 6. Karaoke visual beat split must keep domain glued & avoid stranding trailing prepositions
+  const beats = splitTextForVisualBeats(
+    'Porównaj oferty na raport finansowy dwadzieścia cztery kropka pl.',
+    2,
+  );
+  assert.equal(beats.length, 2, `Expected 2 beats, got ${JSON.stringify(beats)}`);
+  assert.ok(
+    beats.some((b) => /raport-finansowy24\.pl\.?/i.test(b)),
+    `Domain was split across beats: ${JSON.stringify(beats)}`,
+  );
+  assert.equal(
+    /\sna$/i.test(beats[0]),
+    false,
+    `Preposition "na" was stranded at end of beat 1: ${JSON.stringify(beats)}`,
+  );
+
+  // 7. Suppressing pre-final CtaBar (preFinalBarDurationSec: 0) & deduplicating EndCard RRSO benefit
+  const mockOfferSnapshot: OfferDecisionSnapshot = {
+    id: 'snap-test',
+    ctaMode: 'product_card',
+    offerId: 'bnp-konsolidacja',
+    categoryId: 'loan',
+    calculatorId: 'loan',
+    fitScore: 90,
+    thresholdApplied: 80,
+    fitReason: 'Dopasowana oferta konsolidacyjna',
+    canonicalUrl: 'https://www.raport-finansowy24.pl/loan',
+    internalTrackingUrl: 'https://www.raport-finansowy24.pl/loan',
+    displayLabel: 'BNP PARIBAS - KREDYT KONSOLIDACYJNY DLA NOWEGO KLIENTA',
+    displayBenefit: 'RRSO 8,07%',
+    displayValue: 'RRSO 8,07%',
+    displayCta: 'Sprawdź aktualne warunki — link w opisie',
+    affiliateDisclosureNotice: 'Materiał zawiera link partnerski · Warunki mogą się zmienić',
+    sourceVersion: '1',
+    source: 'registry',
+    snapshotCreatedAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+    expiresAt: '2027-01-30T00:00:00.000Z',
+    isStale: false,
+  };
+  const assNoCtaBar = buildAssSubtitlesContent({
+    burnCaptions: true,
+    captionStyle: 'white_red',
+    preFinalBarDurationSec: 0,
+    snapshot: mockOfferSnapshot,
+    endCard: {
+      startSec: 15.2,
+      endSec: 17.4,
+      ctaDomainText: 'RAPORT-FINANSOWY24.PL',
+    },
+    timings: [
+      {
+        clipIndex: 1,
+        startSec: 0,
+        endSec: 15.2,
+        speechStartSec: 0.05,
+        speechEndSec: 15.1,
+        karaokeText: 'Porównaj oferty na raport-finansowy24.pl.',
+        isCtaScene: true,
+      },
+    ],
+  });
+  const noCtaEvents = parseDialogueEvents(assNoCtaBar);
+  assert.equal(noCtaEvents.filter((e) => e.style === 'CtaBarShape').length, 0, 'CtaBarShape must be suppressed when preFinalBarDurationSec=0');
+  assert.equal(noCtaEvents.filter((e) => e.style === 'CtaBarText').length, 0, 'CtaBarText must be suppressed when preFinalBarDurationSec=0');
+  assert.equal(noCtaEvents.filter((e) => e.style === 'CtaArrowShape').length, 0, 'CtaArrowShape must be suppressed when preFinalBarDurationSec=0');
+  const endCardMetricEv = noCtaEvents.find((e) => e.style === 'EndCardMetric');
+  const endCardBenefitEv = noCtaEvents.find((e) => e.style === 'EndCardBenefit');
+  assert.ok(endCardMetricEv?.text.includes('RRSO 8,07%'), `Expected RRSO 8,07% on EndCardMetric, got: ${endCardMetricEv?.text}`);
+  assert.equal(
+    endCardBenefitEv?.text.toLowerCase().includes('rrso 8,07%') ?? false,
+    false,
+    `EndCardBenefit must NOT duplicate displayValue: ${endCardBenefitEv?.text}`,
+  );
+  assert.ok(
+    /PORÓWNAJ RATĘ, PROWIZJĘ/.test(endCardBenefitEv?.text || ''),
+    `Expected helpful replacement benefit, got: ${endCardBenefitEv?.text}`,
+  );
+
+  // 8. Word-boundary truncation & EndCard readability deduplication
+  const truncatedLabel = truncateCardText('BNP PARIBAS - KREDYT KONSOLIDACYJNY DLA NOWEGO KLIENTA', 46);
+  assert.equal(truncatedLabel.includes('NOWEG…'), false, `Unexpected mid-word truncation: ${truncatedLabel}`);
+  assert.ok(truncatedLabel.endsWith('…'), `Expected ellipsis: ${truncatedLabel}`);
+  assert.ok(truncatedLabel.length <= 46, `Exceeded maxLen: ${truncatedLabel}`);
+  const readability = validateEndCardReadability(mockOfferSnapshot);
+  assert.notEqual(
+    readability.sanitized.displayBenefit.toLowerCase(),
+    readability.sanitized.displayValue.toLowerCase(),
+    `Expected deduplicated benefit, got "${readability.sanitized.displayBenefit}" vs "${readability.sanitized.displayValue}"`,
+  );
 
   console.log('ALL TTS PHONETICS, SANITIZER, CACHE REUSE & ASS TIMELINE COLLISION TESTS PASSED!');
 }

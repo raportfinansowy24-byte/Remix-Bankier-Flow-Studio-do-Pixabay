@@ -609,8 +609,7 @@ export function MobileFlowPreview({
                       </span>
                     </div>
 
-                    {(captionMode === 'headline_plus_karaoke' ||
-                      (activeClip.index === 1 && captionMode !== 'on_screen_only')) &&
+                    {captionMode === 'headline_plus_karaoke' &&
                       activeClip.onScreenText?.trim() && (
                         <div className="relative z-10 mt-3 pr-7 pl-1 text-center space-y-0.5">
                           {activeClip.index === 1 && (

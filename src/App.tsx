@@ -390,7 +390,7 @@ function StudioApp({
 
   const [hookFormula, setHookFormula] = useState<HookFormula>('auto');
   const [videoFormat, setVideoFormat] = useState<VideoFormat>('auto');
-  const [sceneCountMode, setSceneCountMode] = useState<SceneCountMode>('8');
+  const [sceneCountMode, setSceneCountMode] = useState<SceneCountMode>('auto');
   const [offerMode, setOfferMode] = useState<OfferIntegrationMode>('bridge_and_comment');
   const [lockedOfferId, setLockedOfferId] = useState('');
   const [captionMode, setCaptionMode] = useState<CaptionRenderMode>('karaoke_voiceover');
@@ -1296,9 +1296,17 @@ function StudioApp({
   const validateScriptForPaidTts = (targetScript: GeneratedScript) => {
     const orderedScenes = [...targetScript.clips].sort((a, b) => a.index - b.index);
     const normalizedClips = orderedScenes.map((c) => {
-      const resolvedSourceLabel =
-        c.role === 'fact' || c.role === 'proof' || c.role === 'context'
-          ? c.sourceLabel || targetScript.sourceLabel || 'Źródło: Bankier.pl'
+      const isOfferScene =
+        c.dataOrigin === 'offer' ||
+        c.sceneRole === 'market_example' ||
+        c.sceneRole === 'conditions';
+      const rawSrc = (c.sourceLabel || '').trim();
+      const resolvedSourceLabel = isOfferScene
+        ? !rawSrc || /bankier\.pl/i.test(rawSrc)
+          ? 'Przykład rynkowy · Oferta partnerska'
+          : rawSrc
+        : c.role === 'fact' || c.role === 'proof' || c.role === 'context'
+          ? rawSrc || targetScript.sourceLabel || 'Źródło: Bankier.pl'
           : undefined;
       return {
         index: c.index,
@@ -1788,9 +1796,15 @@ function StudioApp({
           onScreenText: clip.onScreenText,
           voiceoverPl: clip.voiceoverPl,
           sourceLabel:
-            clip.role === 'fact' || clip.role === 'proof' || clip.role === 'context'
-              ? clip.sourceLabel || targetScript.sourceLabel || 'Źródło: Bankier.pl'
-              : undefined,
+            clip.dataOrigin === 'offer' ||
+            clip.sceneRole === 'market_example' ||
+            clip.sceneRole === 'conditions'
+              ? !clip.sourceLabel || /bankier\.pl/i.test(clip.sourceLabel)
+                ? 'Przykład rynkowy · Oferta partnerska'
+                : clip.sourceLabel
+              : clip.role === 'fact' || clip.role === 'proof' || clip.role === 'context'
+                ? clip.sourceLabel || targetScript.sourceLabel || 'Źródło: Bankier.pl'
+                : undefined,
           ...(clip.dataOrigin ? { dataOrigin: clip.dataOrigin } : {}),
           ...(clip.sceneRole ? { sceneRole: clip.sceneRole } : {}),
           ...(Array.isArray(clip.factIds) && clip.factIds.length > 0 ? { factIds: clip.factIds } : {}),

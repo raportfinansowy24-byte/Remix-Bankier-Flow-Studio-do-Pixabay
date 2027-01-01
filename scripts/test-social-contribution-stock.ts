@@ -224,4 +224,38 @@ assert.ok(
   'Hook object-first z dokumentami musi wygrać z samym portretem',
 );
 
+const pastDueBillCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pexels-past-due',
+  tags: 'man holding past due overdue bill invoice',
+  queryUsed: 'person reviewing loan bills',
+};
+
+assert.equal(
+  isCandidateVisuallyBlocked(
+    pastDueBillCandidate,
+    'Czy konsolidacja kredytów się opłaca?',
+    'Trzydzieści tysięcy złotych długów niszczy budżet.',
+  ),
+  true,
+  'Anglojęzyczne wezwanie PAST DUE musi być blokowane w polskich tematach finansowych',
+);
+
+const stockChartCandidate: StockCandidate = {
+  ...baseCandidate,
+  candidateKey: 'pexels-stock-chart',
+  tags: 'laptop screen stock chart finance',
+  queryUsed: 'financial chart laptop',
+};
+
+assert.equal(
+  isCandidateVisuallyBlocked(
+    stockChartCandidate,
+    'Czy konsolidacja kredytów się opłaca?',
+    'RRSO osiem i siedem setnych procenta.',
+  ),
+  true,
+  'Wykres stock chart musi być blokowany przy konsolidacji kredytów',
+);
+
 console.log('Social contribution stock regression test passed: detektor ZUS/payroll + blokada zwierząt + hook scoring.');
