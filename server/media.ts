@@ -356,97 +356,12 @@ async function fetchHtmlWithRedirects(
   return null;
 }
 
-async function discoverPressVisualsViaGemini(
-  articleTitle: string,
-  offerTitle?: string,
-): Promise<VisualAsset[]> {
-  try {
-    const prompt = `Znajdź poprzez Google Search oficjalne, publicznie dostępne strony prasowe lub grafiki promocyjne / zdjęcia produktów bankowych (bez znaków wodnych, bez shutterstock/istock/alamy/getty) powiązane z tematem:
-"${articleTitle}"${offerTitle ? ` oraz ofertą bankową "${offerTitle}"` : ''}.
-Zwróć wyłącznie JSON — tablicę do 3 obiektów z polami:
-- "url": bezpośredni URL do obrazu (.jpg, .png, .webp) jeśli znany z oficjalnego źródła (np. NBP, bankier.pl, oficjalna strona banku), w przeciwnym razie pusty string
-- "title": krótki opis grafiki po polsku (np. "Baner oferty bankowej", "Wykres stóp NBP")`;
-
-    const pressContext = `Wyszukiwanie grafik prasowych i ofertowych 9:16 dla: „${articleTitle.slice(0, 60)}”`;
-    let responseResult;
-    try {
-      responseResult = await runWithGeminiFailover(
-        pressContext,
-        (ai) =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: prompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-            },
-          }),
-        { model: 'gemini-4-hydrogen', scope: 'search', skipIfAllCooling: true },
-      );
-    } catch (primaryErr) {
-      if (!shouldFallbackToLiteModel(primaryErr)) {
-        throw primaryErr;
-      }
-      console.info(
-        '[Media Fallback] gemini-4-hydrogen niedostępny — przełączam na gemini-3.1-flash-lite:',
-        formatReadableGeminiError(
-          primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
-        ),
-      );
-      responseResult = await runWithGeminiFailover(
-        `${pressContext} [fallback gemini-3.1-flash-lite]`,
-        (ai) =>
-          ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: prompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-            },
-          }),
-        { model: 'gemini-3.1-flash-lite', scope: 'search', skipIfAllCooling: true },
-      );
-    }
-    const { data: response } = responseResult;
-
-    const raw = (response.text ?? '').trim();
-    const match = raw.match(/\[[\s\S]*\]/);
-    if (!match) return [];
-    const parsed = JSON.parse(match[0]) as Array<{ url?: string; title?: string }>;
-    const assets: VisualAsset[] = [];
-
-    for (const item of parsed) {
-      const url = (item.url || '').trim();
-      const title = (item.title || 'Grafika źródłowa').trim();
-      if (!url || !isCleanMediaCandidate(url, title)) continue;
-      const domain = new URL(url).hostname.replace(/^www\./, '');
-      assets.push({
-        id: `media-press-${assets.length + 1}`,
-        url,
-        previewUrl: buildStrict916ProxyUrl(url, 'photo'),
-        mediaType: 'image',
-        sourceKind: 'press_search',
-        title,
-        domain,
-        aspectRatio: '9:16',
-        widthHint: STRICT_916_WIDTH,
-        heightHint: STRICT_916_HEIGHT,
-        assignedClip: assets.length === 0 ? 2 : 3,
-        selected: true,
-      });
-    }
-    return assets;
-  } catch {
-    return [];
-  }
-}
-
 export async function discoverMediaAssets(input: {
   articleUrl?: string;
   articleTitle: string;
   offerUrl?: string;
   offerTitle?: string;
   offerLogoUrl?: string;
-  useSearchFallback?: boolean;
-  forceSearch?: boolean;
 }): Promise<{ assets: VisualAsset[]; note: string }> {
   const [articlePage, offerPage] = await Promise.all([
     input.articleUrl ? fetchHtmlWithRedirects(input.articleUrl) : Promise.resolve(null),
@@ -493,18 +408,6 @@ export async function discoverMediaAssets(input: {
   }
 
   let combined = [...offerLogoAsset, ...offerAssets, ...articleAssets];
-
-  // Automatically enrich via Gemini search fallback when forced or when scraping yields < 2 images
-  const shouldSearchFallback =
-    Boolean(input.forceSearch) ||
-    (input.useSearchFallback !== false && (offerAssets.length === 0 || combined.length < 2));
-  if (shouldSearchFallback) {
-    const pressAssets = await discoverPressVisualsViaGemini(
-      input.articleTitle,
-      input.offerTitle,
-    );
-    combined = [...combined, ...pressAssets];
-  }
 
   // Deduplicate by URL and keep top 6 strictly 9:16, all automatically selected & assigned
   const uniqueMap = new Map<string, VisualAsset>();

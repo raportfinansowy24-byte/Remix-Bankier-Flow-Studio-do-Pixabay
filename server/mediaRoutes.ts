@@ -13,8 +13,6 @@ export function registerMediaRoutes(app: Express): void {
         offerUrl,
         offerTitle,
         offerLogoUrl,
-        useSearchFallback,
-        forceSearch,
       } = req.body ?? {};
       const result = await discoverMediaAssets({
         articleUrl: articleUrl ? String(articleUrl) : undefined,
@@ -22,8 +20,6 @@ export function registerMediaRoutes(app: Express): void {
         offerUrl: offerUrl ? String(offerUrl) : undefined,
         offerTitle: offerTitle ? String(offerTitle) : undefined,
         offerLogoUrl: offerLogoUrl ? String(offerLogoUrl) : undefined,
-        useSearchFallback: Boolean(useSearchFallback),
-        forceSearch: Boolean(forceSearch),
       });
       res.json(result);
     } catch (err) {

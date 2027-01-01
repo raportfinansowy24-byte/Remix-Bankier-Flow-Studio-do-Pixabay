@@ -46,7 +46,7 @@ function setupSevenProjects(): void {
   });
 }
 
-function resetAllCooldowns(scope: 'standard' | 'search', model: string): void {
+function resetAllCooldowns(scope: 'standard', model: string): void {
   for (let i = 0; i < 7; i++) {
     clearKeyCooldown(i, scope, model);
   }
@@ -409,7 +409,7 @@ async function runRegressionTests(): Promise<void> {
   } finally {
     setupSevenProjects();
     resetAllCooldowns('standard', model);
-    resetAllCooldowns('search', model);
+    resetAllCooldowns('standard', model);
     clearGeminiEnv();
     for (const [name, value] of backupEnv) {
       if (value === undefined) delete process.env[name];

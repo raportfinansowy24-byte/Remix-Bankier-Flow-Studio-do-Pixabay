@@ -152,7 +152,7 @@ async function runCli(): Promise<void> {
         .slice('--scopes='.length)
         .split(',')
         .map((s) => s.trim())
-        .filter(Boolean) as Array<'standard' | 'search'>)
+        .filter(Boolean) as Array<'standard'>)
     : undefined;
 
   console.log('');

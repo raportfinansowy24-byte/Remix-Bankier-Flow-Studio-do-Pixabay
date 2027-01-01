@@ -927,7 +927,7 @@ export function ScriptWorkbench({
 
           <div className="flex items-end min-w-0">
             <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug py-2 min-w-0 [overflow-wrap:anywhere]">
-              Źródło faktów: kanały RSS i treść artykułu (Google Search wyłączony)
+              Źródło faktów: kanały RSS i treść artykułu (tylko RSS i treść artykułu)
             </p>
           </div>
         </div>

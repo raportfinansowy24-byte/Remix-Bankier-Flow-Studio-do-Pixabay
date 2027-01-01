@@ -77,7 +77,7 @@ export function registerQuotaRoutes(app: Express): void {
     try {
       const body =
         req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-          ? (req.body as { models?: string[]; scopes?: Array<'standard' | 'search'> })
+          ? (req.body as { models?: string[]; scopes?: Array<'standard'> })
           : {};
       const operatorSession = res.locals.operatorSession as
         | { username?: string }

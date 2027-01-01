@@ -20,9 +20,9 @@ import {
 async function runBankierGeminiWithLiteFallback(
   contextSummary: string,
   contents: string,
-  options: { scope: 'standard' | 'search'; useSearchTool?: boolean },
+  options: { scope: 'standard'; useSearchTool?: boolean },
 ) {
-  // For RSS curation without Google Search, Flash Lite is fast (~1-2s) and avoids 504 deadlines.
+  // RSS curation uses Flash Lite first (fast ~1-2s, avoids 504 deadlines).
   if (!options.useSearchTool) {
     try {
       return await runWithGeminiFailover(

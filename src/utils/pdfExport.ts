@@ -832,7 +832,7 @@ export async function buildScriptPdfBlob(params: {
 
   // 9. Grounded Facts & Sources
   if (script.groundedFactsSummary || script.groundingSources.length > 0) {
-    drawSectionHeading('WERYFIKACJA FAKTÓW I ŹRÓDŁA GOOGLE SEARCH');
+    drawSectionHeading('WERYFIKACJA FAKTÓW I ŹRÓDŁA (RSS)');
 
     if (script.groundedFactsSummary) {
       const factLines = splitLines(script.groundedFactsSummary, contentW, 8.5, 'normal');
