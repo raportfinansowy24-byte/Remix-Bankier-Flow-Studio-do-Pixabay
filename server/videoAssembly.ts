@@ -3826,6 +3826,51 @@ export function runPreRenderShortGate(params: {
   }
 }
 
+export function runPostRenderVerifyMp4(params: {
+  finalPath: string;
+  jobDir: string;
+}): { output: string } {
+  const verifyScriptPath = path.resolve(process.cwd(), 'scripts', 'verify-mp4.mjs');
+  if (!fs.existsSync(verifyScriptPath)) {
+    throw new Error('QA_BLOCKED: Brak skryptu bramki scripts/verify-mp4.mjs po renderowaniu FFmpeg.');
+  }
+
+  try {
+    const stdout = execFileSync(process.execPath, [verifyScriptPath, params.finalPath], {
+      encoding: 'utf-8',
+      timeout: 45_000,
+    });
+    return { output: String(stdout || '').trim() };
+  } catch (err) {
+    const execErr = err as { stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+    const stdout = execErr.stdout ? String(execErr.stdout).trim() : '';
+    const stderr = execErr.stderr ? String(execErr.stderr).trim() : '';
+    const details = [stdout, stderr].filter(Boolean).join(' | ') || execErr.message || 'FAIL';
+
+    const quarantineDir = path.join(params.jobDir, 'quarantine');
+    let quarantineLocation = quarantineDir;
+    try {
+      if (fs.existsSync(params.finalPath)) {
+        fs.mkdirSync(quarantineDir, { recursive: true });
+        quarantineLocation = path.join(quarantineDir, path.basename(params.finalPath));
+        fs.renameSync(params.finalPath, quarantineLocation);
+      }
+    } catch {
+      try {
+        if (fs.existsSync(params.finalPath)) {
+          fs.copyFileSync(params.finalPath, quarantineLocation);
+          fs.unlinkSync(params.finalPath);
+        }
+      } catch {
+        // leave error thrown below to block export
+      }
+    }
+    throw new Error(
+      `QA_BLOCKED: Bramka verify-mp4.mjs odrzuciła plik MP4 (przeniesiono do kwarantanny: ${quarantineLocation}): ${details}`,
+    );
+  }
+}
+
 export function splitTextForVisualBeats(rawText: string, beatCount: number): string[] {
   // Normalize domain & spoken numbers FIRST so multi-word domains ("raport finansowy dwadzieścia cztery kropka pl")
   // and glued numeric units ("30\u00A0tys.\u00A0zł") are never torn apart across visual beats.
@@ -4861,6 +4906,9 @@ export async function renderFinalShortVideo(params: {
     } else {
       fs.copyFileSync(masterNode.filePath, finalPath);
     }
+
+    // Hard-Lock step 3: verify final MP4 (quarantine & block export on FAIL instead of killing Express server).
+    runPostRenderVerifyMp4({ finalPath, jobDir });
 
     const finalProbe = await probeMediaFile(finalPath);
     const stat = fs.statSync(finalPath);

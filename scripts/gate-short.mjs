@@ -281,7 +281,33 @@ function main() {
     });
   }
 
-  // 3. Per-scene checks: visual/Pixabay query & TTS text
+  // 3. Per-scene checks: visual/Pixabay query, TTS text & single currency amount on screen
+  const extractCurrencyAmounts = (rawText) => {
+    const text = String(rawText || '');
+    const re =
+      /(?:[$€£]\s*\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?|(?<![\d.,])\d+(?:[\s\u00A0]\d{3})*(?:[.,]\d+)?\s*(?:tys\.?|mln|mld)?\s*(?:zł(?:oty|ote|otych)?|pln|eur|usd|gbp|chf|€|\$|£))/giu;
+    const found = new Set();
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const normalized = match[0]
+        .toLowerCase()
+        .replace(/[\s\u00A0]+/g, '')
+        .replace(/\./g, '')
+        .replace(/,/g, '.')
+        .replace(/zł(?:oty|ote|otych)/g, 'zł')
+        .replace(/pln/g, 'zł');
+      if (normalized) found.add(normalized);
+    }
+    return [...found];
+  };
+
+  const normalizeMirrorText = (rawText) =>
+    String(rawText || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
   scenes.forEach((scene, idx) => {
     const num = Number.isInteger(scene?.index) ? scene.index : idx + 1;
     if (!getVisualDescription(scene)) {
@@ -296,7 +322,29 @@ function main() {
         message: `Scena ${num}: brak tekstu pod TTS.`,
       });
     }
+    const screenText = String(scene?.caption ?? scene?.onScreenText ?? '').trim();
+    const amounts = extractCurrencyAmounts(screenText);
+    if (amounts.length > 1) {
+      errors.push({
+        code: 'multi_amount_on_screen',
+        message: `Scena ${num}: na ekranie wykryto ${amounts.length} różne kwoty (${amounts.join(', ')}). Maksymalnie 1 kwota na kadr.`,
+      });
+    }
   });
+
+  // 3b. Scene 1 caption must not merely mirror voiceover (mute-first rule)
+  const firstScreenText = String(scenes[0]?.caption ?? scenes[0]?.onScreenText ?? '').trim();
+  const firstVoiceText = getTtsText(scenes[0]);
+  if (firstScreenText && firstVoiceText) {
+    const normCaption = normalizeMirrorText(firstScreenText);
+    const normVo = normalizeMirrorText(firstVoiceText);
+    if (normCaption && normCaption === normVo) {
+      errors.push({
+        code: 'caption_mirrors_vo',
+        message: 'Scena 1: napis na ekranie jest identyczny z tekstem lektora (skróć go pod odbiór bez dźwięku).',
+      });
+    }
+  }
 
   if (errors.length > 0) {
     fail(errors);
