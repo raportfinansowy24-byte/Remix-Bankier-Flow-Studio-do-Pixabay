@@ -170,7 +170,7 @@ async function runAll(): Promise<void> {
     const pool = makeFakePool7();
     const mockDb = createMockSupabaseAdapter();
     const outcome = await runGeminiDiagnosticsProbe(
-      { models: ['gemini-4-hydrogen'], scopes: ['standard', 'search'], triggeredBy: 'test-op' },
+      { models: ['gemini-4-hydrogen'], scopes: ['standard'], triggeredBy: 'test-op' },
       {
         getKeyPool: () => pool,
         persistence: mockDb.adapter,
@@ -180,8 +180,8 @@ async function runAll(): Promise<void> {
 
     assert.equal(outcome.run.totalKeys, 7);
     assert.equal(outcome.run.totalProjects, 5);
-    assert.equal(outcome.results.length, 14); // 7 keys x 1 model x 2 scopes
-    assert.equal(outcome.run.summary.AVAILABLE, 14);
+    assert.equal(outcome.results.length, 7); // 7 keys x 1 model x 1 scope (standard)
+    assert.equal(outcome.run.summary.AVAILABLE, 7);
 
     const snapshot = await getGeminiDiagnosticsSnapshot({
       getKeyPool: () => pool,
@@ -195,53 +195,36 @@ async function runAll(): Promise<void> {
     assert.equal(alpha.sharedKeyCount, 2);
     assert.equal(alpha.keys.length, 2);
     assert.equal(alpha.standardStatus, 'AVAILABLE');
-    assert.equal(alpha.searchStatus, 'AVAILABLE');
     const unmapped = snapshot.projects.find((p) => !p.isProjectMapped);
     assert.ok(unmapped);
     assert.equal(unmapped.keys[0].envName, 'GEMINI_API_KEY_7');
   });
 
-  // 2. Standard vs Search Grounding independence & model error isolation
-  await test('isolates Standard vs Search Grounding and model 404 errors', async () => {
-    const pool = makeFakePool7().slice(0, 1);
-    const mockDb = createMockSupabaseAdapter();
+  // 2. Model error isolation (standard scope only; Google Search removed)
+  await test('isolates model 404 errors in standard scope', async () => {
+    const pool = makeFakePool7();
     const outcome = await runGeminiDiagnosticsProbe(
       {
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
-        scopes: ['standard', 'search'],
+        models: ['gemini-4-hydrogen'],
+        scopes: ['standard'],
+        triggeredBy: 'test-op',
       },
       {
         getKeyPool: () => pool,
-        persistence: mockDb.adapter,
         executeProbe: async ({ model, scope }) => {
-          if (model === 'gemini-3.1-flash-lite') {
+          if (model === 'gemini-4-hydrogen') {
             throw Object.assign(new Error('HTTP 404 NOT_FOUND model not found'), { status: 404 });
           }
-          if (scope === 'search') {
-            throw Object.assign(
-              new Error('HTTP 403 PERMISSION_DENIED Google Search grounding denied'),
-              { status: 403 },
-            );
-          }
-          return { httpStatus: 200, latencyMs: 10 };
+          return { httpStatus: 200, latencyMs: 9 };
         },
       },
     );
-
     const stdMain = outcome.results.find(
       (r) => r.model === 'gemini-4-hydrogen' && r.scope === 'standard',
     );
-    const searchMain = outcome.results.find(
-      (r) => r.model === 'gemini-4-hydrogen' && r.scope === 'search',
-    );
-    const stdLite = outcome.results.find(
-      (r) => r.model === 'gemini-3.1-flash-lite' && r.scope === 'standard',
-    );
-    assert.equal(stdMain?.availabilityStatus, 'AVAILABLE');
-    assert.equal(searchMain?.availabilityStatus, 'BLOCKED');
-    assert.equal(searchMain?.errorCategory, 'grounding_access_denied');
-    assert.equal(stdLite?.availabilityStatus, 'BLOCKED');
-    assert.equal(stdLite?.errorCategory, 'model_or_endpoint_unavailable');
+    assert.ok(stdMain);
+    assert.equal(stdMain?.availabilityStatus, 'BLOCKED');
+    assert.equal(stdMain?.errorCategory, 'model_or_endpoint_unavailable');
   });
 
   // 3. Complete Google error classification & honest retryDelay handling
@@ -270,14 +253,14 @@ async function runAll(): Promise<void> {
     assert.equal(c403Disabled.availabilityStatus, 'BLOCKED');
     assert.equal(c403Disabled.errorCategory, 'api_disabled');
 
-    const c403Grounding = classifyDiagnosticError(
-      Object.assign(new Error('PERMISSION_DENIED Google Search grounding not enabled'), {
+    const c403Permission = classifyDiagnosticError(
+      Object.assign(new Error('PERMISSION_DENIED access not enabled'), {
         status: 403,
       }),
-      'search',
+      'standard',
     );
-    assert.equal(c403Grounding.availabilityStatus, 'BLOCKED');
-    assert.equal(c403Grounding.errorCategory, 'grounding_access_denied');
+    assert.equal(c403Permission.availabilityStatus, 'BLOCKED');
+    assert.equal(c403Permission.errorCategory, 'permission_denied');
 
     const c403Model = classifyDiagnosticError(
       Object.assign(new Error('PERMISSION_DENIED access to model denied'), { status: 403 }),
@@ -314,7 +297,7 @@ async function runAll(): Promise<void> {
           },
         }),
       ),
-      'search',
+      'standard',
     );
     assert.equal(c429Zero.availabilityStatus, 'BLOCKED');
     assert.equal(c429Zero.errorCategory, 'limit_zero');
@@ -389,7 +372,7 @@ async function runAll(): Promise<void> {
 
     const c429Ambiguous = classifyDiagnosticError(
       new Error('{"error":{"code":429,"message":"You exceeded your current quota."}}'),
-      'search',
+      'standard',
     );
     assert.equal(c429Ambiguous.availabilityStatus, 'UNKNOWN');
     assert.equal(c429Ambiguous.errorCategory, 'quota_ambiguous');
@@ -505,7 +488,7 @@ async function runAll(): Promise<void> {
     const pool = makeFakePool7().slice(0, 2);
     const mockDb = createMockSupabaseAdapter();
     const out = await runGeminiDiagnosticsProbe(
-      { models: ['gemini-4-hydrogen'], scopes: ['standard', 'search'] },
+      { models: ['gemini-4-hydrogen'], scopes: ['standard'] },
       {
         getKeyPool: () => pool,
         persistence: mockDb.adapter,
@@ -514,7 +497,7 @@ async function runAll(): Promise<void> {
     );
     assert.equal(out.run.supabasePersisted, true);
     assert.equal(mockDb.runs.length, 1);
-    assert.equal(mockDb.results.length, 4);
+    assert.equal(mockDb.results.length, 2);
 
     // Simulate process restart by wiping RAM
     resetGeminiDiagnosticsMemoryForTests();
@@ -525,7 +508,7 @@ async function runAll(): Promise<void> {
     );
     assert.equal(hist.source, 'supabase');
     assert.equal(hist.runs.length, 1);
-    assert.equal(hist.results.length, 4);
+    assert.equal(hist.results.length, 2);
 
     const snap = await getGeminiDiagnosticsSnapshot({
       getKeyPool: () => pool,

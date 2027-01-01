@@ -34,7 +34,7 @@
 
 - [`server/bankier.ts`](../server/bankier.ts) — pobieranie, filtrowanie (sito ESPI/EBI) i wzbogacanie wiadomości z RSS.
 - [`server/editorialFacts.ts`](../server/editorialFacts.ts) — budowanie ustrukturyzowanych faktów z RSS (`buildStructuredNewsFacts`) i walidacja `source_url`.
-- [`server/gemini.ts`](../server/gemini.ts) — generowanie scenariusza 9:16, pakietu Social/SEO/Blog, rotacja puli kluczy Gemini (`useSearchGrounding: false`).
+- [`server/gemini.ts`](../server/gemini.ts) — generowanie scenariusza 9:16, pakietu Social/SEO/Blog, rotacja puli kluczy Gemini.
 - [`server/geminiDiagnostics.ts`](../server/geminiDiagnostics.ts) — diagnostyka limitów i zdrowia puli kluczy Gemini.
 - [`server/generatorQa.ts`](../server/generatorQa.ts) — reguły jakości scenariusza i retencji.
 - [`server/sceneQaNormalization.ts`](../server/sceneQaNormalization.ts) — normalizacja scen po QA.

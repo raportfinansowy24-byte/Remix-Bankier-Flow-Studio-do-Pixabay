@@ -40,7 +40,6 @@ export const ALLOWED_DIAGNOSTIC_MODELS = [
 export const DEFAULT_DIAGNOSTIC_MODELS: string[] = ['gemini-4-hydrogen'];
 export const ALLOWED_DIAGNOSTIC_SCOPES: GeminiDiagnosticScope[] = [
   'standard',
-  'search',
 ];
 export const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 90_000;
@@ -49,7 +48,7 @@ const LOCAL_SAFETY_CAP_SECONDS_LIMIT = 60;
 const MAX_RAM_RUNS = 25;
 
 export const DIAGNOSTIC_COST_NOTICE =
-  'Uwaga kosztowa: maxOutputTokens=1 NIE oznacza kosztu 1 tokena za całe żądanie. Każda próba nalicza tokeny wejściowe promptu, a tryb Google Search Grounding może podlegać osobnym limitom i rozliczeniom wyszukiwania. Testy uruchamiaj wyłącznie ręcznie.';
+  'Uwaga kosztowa: maxOutputTokens=1 NIE oznacza kosztu 1 tokena za całe żądanie. Każda próba nalicza tokeny wejściowe promptu. Testy uruchamiaj wyłącznie ręcznie.';
 
 export class GeminiDiagnosticConflictError extends Error {
   statusCode = 409;
@@ -406,15 +405,6 @@ export function classifyDiagnosticError(
       lower.includes('is disabled')
     ) {
       errorCategory = 'api_disabled';
-    } else if (
-      scope === 'search' &&
-      (lower.includes('grounding') ||
-        lower.includes('google search') ||
-        lower.includes('googlesearch') ||
-        lower.includes('search tool') ||
-        lower.includes('web search'))
-    ) {
-      errorCategory = 'grounding_access_denied';
     } else if (
       lower.includes('model') &&
       (lower.includes('permission') ||
@@ -773,11 +763,11 @@ export function validateProbeRequest(raw: unknown): {
     models = unique;
   }
 
-  let scopes: GeminiDiagnosticScope[] = ['standard', 'search'];
+  let scopes: GeminiDiagnosticScope[] = ['standard'];
   if (body.scopes !== undefined) {
     if (!Array.isArray(body.scopes) || body.scopes.length === 0) {
       throw new GeminiDiagnosticValidationError(
-        'Pole scopes musi być niepustą tablicą: standard, search.',
+        'Pole scopes musi być niepustą tablicą: standard.',
       );
     }
     const allowedScopes = new Set<string>(ALLOWED_DIAGNOSTIC_SCOPES);
@@ -785,7 +775,7 @@ export function validateProbeRequest(raw: unknown): {
     for (const item of body.scopes) {
       if (typeof item !== 'string' || !allowedScopes.has(item.trim())) {
         throw new GeminiDiagnosticValidationError(
-          'Niedozwolony tryb diagnostyczny. Dozwolone: standard, search.',
+          'Niedozwolony tryb diagnostyczny. Dozwolone: standard.',
         );
       }
       const trimmed = item.trim() as GeminiDiagnosticScope;
@@ -846,7 +836,6 @@ async function defaultExecuteProbe(input: {
       contents: 'OK',
       config: {
         maxOutputTokens: 1,
-        ...(input.scope === 'search' ? { tools: [{ googleSearch: {} }] } : {}),
       },
     }),
     input.timeoutMs,
@@ -1307,9 +1296,6 @@ export async function getGeminiDiagnosticsSnapshot(
     const stdStatuses = keyResults
       .filter((r) => r.scope === 'standard')
       .map((r) => r.availabilityStatus);
-    const searchStatuses = keyResults
-      .filter((r) => r.scope === 'search')
-      .map((r) => r.availabilityStatus);
     const activeCooldownSec = keyResults.reduce(
       (max, r) => Math.max(max, r.localCooldownSec ?? 0),
       0,
@@ -1327,7 +1313,6 @@ export async function getGeminiDiagnosticsSnapshot(
       quotaGroupId: slot.quotaGroupId,
       isProjectMapped: slot.quotaProjectConfigured,
       standardStatus: aggregateStatus(stdStatuses),
-      searchStatus: aggregateStatus(searchStatuses),
       lastCheckedAt,
       activeCooldownSec,
       results: keyResults,
@@ -1341,7 +1326,6 @@ export async function getGeminiDiagnosticsSnapshot(
         isProjectMapped: slot.quotaProjectConfigured,
         sharedKeyCount: 1,
         standardStatus: keySummary.standardStatus,
-        searchStatus: keySummary.searchStatus,
         keys: [keySummary],
         models: [],
         lastCheckedAt,
@@ -1366,16 +1350,10 @@ export async function getGeminiDiagnosticsSnapshot(
           .filter((r) => r.model === model && r.scope === 'standard')
           .map((r) => r.availabilityStatus),
       ),
-      searchStatus: aggregateStatus(
-        allGroupResults
-          .filter((r) => r.model === model && r.scope === 'search')
-          .map((r) => r.availabilityStatus),
-      ),
     }));
     return {
       ...group,
       standardStatus: aggregateStatus(group.keys.map((k) => k.standardStatus)),
-      searchStatus: aggregateStatus(group.keys.map((k) => k.searchStatus)),
       models,
     };
   });

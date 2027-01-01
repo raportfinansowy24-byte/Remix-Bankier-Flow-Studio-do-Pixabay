@@ -57,7 +57,7 @@ assert.equal(nestedDiagnostic.quotaKind, 'limit_zero');
 assert.equal(nestedDiagnostic.quotaMetric, 'GenerateRequestsPerDayPerProject');
 assert.equal(nestedDiagnostic.retryDelayMs, 3_600_000);
 
-// Search Grounding quota exhaustion must not trigger a second full model/key sweep.
+// Quota exhaustion in one scope must not trigger a second full model/key sweep.
 assert.equal(shouldFallbackToLiteModel(new Error('429 RESOURCE_EXHAUSTED quota exceeded')), false);
 assert.equal(shouldFallbackToLiteModel(new Error('503 UNAVAILABLE temporary provider failure')), true);
 assert.equal(shouldFallbackToLiteModel(new Error('504 DEADLINE_EXCEEDED')), true);
@@ -151,21 +151,21 @@ try {
     'a key-specific auth failure must not skip healthy project siblings in Live',
   );
 
-  markKeyCooldown(0, false, '429 RESOURCE_EXHAUSTED quota exceeded', 'search', 'gemini-4-hydrogen');
-  const searchOrder = getOrderedKeyPool(undefined, 'search', 'gemini-4-hydrogen');
-  assert.equal(searchOrder.length, 5);
+  markKeyCooldown(0, false, '429 RESOURCE_EXHAUSTED quota exceeded', 'standard', 'gemini-4-hydrogen');
+  const stdOrder = getOrderedKeyPool(undefined, 'standard', 'gemini-4-hydrogen');
+  assert.equal(stdOrder.length, 5);
   assert.deepEqual(
-    searchOrder.slice(0, 3).map((slot) => slot.index),
+    stdOrder.slice(0, 3).map((slot) => slot.index),
     [2, 3, 4],
     'only projects other than the exhausted project should remain ready',
   );
   assert.deepEqual(
-    searchOrder.slice(3).map((slot) => slot.index).sort(),
+    stdOrder.slice(3).map((slot) => slot.index).sort(),
     [0, 1],
     'all API keys belonging to the exhausted project must share its cooldown',
   );
 
-  clearKeyCooldown(0, 'search', 'gemini-4-hydrogen');
+  clearKeyCooldown(0, 'standard', 'gemini-4-hydrogen');
 
   // Live must not retry projects that are still cooling from a previous
   // session. It may use only another project whose model/scope is ready.
@@ -190,7 +190,7 @@ try {
       },
       {
         model: 'gemini-4-hydrogen',
-        scope: 'search',
+        scope: 'standard',
         timeoutMs: 1_000,
         maxTransientRetries: 0,
       },
@@ -207,7 +207,7 @@ try {
   // Authentication failures are key-specific: a second key from the same
   // project must still be allowed after the first key is invalidated.
   for (let index = 0; index < 5; index++) {
-    clearKeyCooldown(index, 'search', 'gemini-4-hydrogen');
+    clearKeyCooldown(index, 'standard', 'gemini-4-hydrogen');
   }
   const authAttempts: string[] = [];
   const recovered = await runWithGeminiFailover(
@@ -221,7 +221,7 @@ try {
     },
     {
       model: 'gemini-4-hydrogen',
-      scope: 'search',
+      scope: 'standard',
       timeoutMs: 1_000,
       maxTransientRetries: 0,
     },

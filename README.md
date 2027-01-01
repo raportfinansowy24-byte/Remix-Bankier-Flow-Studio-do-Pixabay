@@ -19,7 +19,7 @@ Full-stack studio produkcji pionowych filmów finansowych **9:16** (YouTube Shor
 ## Przepływ pracy aplikacji
 
 1. **Selekcja tematów (`NewsSidebar` + `/api/news`)**: pobieranie i filtrowanie wiadomości z Bankier.pl oraz polskich kanałów RSS (sito ESPI/EBI), wzbogacanie o lead i twarde liczby źródłowe.
-2. **RSS-first i bramki źródeł (`server/editorialFacts.ts`)**: bez poprawnego `source_url` i faktów z artykułu produkcja jest zatrzymywana (Search Grounding wyłączone).
+2. **RSS-first i bramki źródeł (`server/editorialFacts.ts`)**: bez poprawnego `source_url` i faktów z artykułu produkcja jest zatrzymywana.
 3. **Łączenie RSS z katalogiem ofert (`server/rssOfferLinker.ts`, `toomasz-money.oferty-kredytowe.pl`)**:
    - przypisanie `topic_tag` wyłącznie na podstawie faktów z RSS,
    - egzekwowanie progów dopasowania **80 / 60 / 40** oraz sprawdzanie świeżości (`freshnessGuard`): pewne i aktualne dopasowanie (`>= 80`) przechodzi automatycznie tylko do karty końcowej i metadanych; niepewne (`60–79`) wymaga ręcznego potwierdzenia albo spada na neutralny kalkulator/porównanie RF24,

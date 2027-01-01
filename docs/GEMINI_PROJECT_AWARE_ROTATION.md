@@ -24,7 +24,6 @@ Keys belonging to the same Google Cloud project must have the same project ID va
 - Quota cooldowns and RPM pacing are shared by keys mapped to the same project, model, and call scope.
 - After a 429, the application skips other keys from the exhausted project and tries the next independent project.
 - Authentication failures remain key-specific, so another key from the same project can still be tried.
-- Search Grounding and standard generation maintain separate cooldown scopes.
 - If a project ID is missing, the key remains available for backward compatibility but is isolated as an unmapped key. Startup logs warn that project-level quota sharing cannot be guaranteed until the matching `GEMINI_PROJECT_ID[_N]` variable is set.
 - Structured error diagnostics inspect nested Google error details and log quota metric, quota ID, limit value, and retry delay when Google returns them. API key values are redacted.
 

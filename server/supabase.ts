@@ -341,7 +341,7 @@ export interface SupabaseGeminiDiagnosticRunRow {
   triggered_by: string;
   instance_id: string;
   models_checked: string[];
-  scopes_checked: Array<'standard' | 'search'>;
+  scopes_checked: Array<'standard'>;
   total_keys: number;
   total_projects: number;
   supabase_persisted: boolean;
@@ -359,7 +359,7 @@ export interface SupabaseGeminiDiagnosticResultRow {
   quota_group_id: string;
   is_project_mapped: boolean;
   model: string;
-  scope: 'standard' | 'search';
+  scope: 'standard';
   availability_status: 'AVAILABLE' | 'LIMITED' | 'BLOCKED' | 'ERROR' | 'UNKNOWN';
   http_status: number | null;
   error_category: string | null;

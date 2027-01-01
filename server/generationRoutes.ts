@@ -151,7 +151,6 @@ export function registerGenerationRoutes(app: Express): void {
         calculation: body.calculation,
         allowConditionalOffer60To79: Boolean(body.allowConditionalOffer60To79),
         ...(Array.isArray(body.handyOffersContext) ? { handyOffersContext: body.handyOffersContext } : {}),
-        useSearchGrounding: false, // Source grounding is handled by RSS/article fetch; never call Google Search.
         selectedAssets: Array.isArray(body.selectedAssets) ? body.selectedAssets : [],
         ...(systemPromptDirective ? { systemPromptDirective } : {}),
       });

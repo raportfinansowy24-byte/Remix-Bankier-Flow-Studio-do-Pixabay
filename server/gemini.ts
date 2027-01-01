@@ -116,7 +116,7 @@ class GeminiQueueFullError extends Error {
   }
 }
 
-export type GeminiCallScope = 'standard' | 'search';
+export type GeminiCallScope = 'standard';
 export type GeminiQuotaKind = 'per_minute' | 'per_token' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
 
 export interface GeminiFailoverOptions {
@@ -135,10 +135,8 @@ const LIMIT_ZERO_COOLDOWN_MS = 6 * 60 * 60_000;
 // Google quotas are project-scoped, not API-key-scoped. Multiple keys mapped to
 // one project share cooldowns and RPM pacing for the same model/scope.
 const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60_000;
-const SEARCH_QUOTA_COOLDOWN_MS = 120_000;
 const AUTH_COOLDOWN_MS = 10 * 60_000;
 const DEFAULT_CALL_TIMEOUT_MS = 28_000;
-const SEARCH_CALL_TIMEOUT_MS = 24_000;
 const MIN_GLOBAL_GAP_MS = 350;
 const MIN_PROJECT_GAP_MS = 2_000;
 const RPM_WINDOW_MS = 60_000;
@@ -431,7 +429,6 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     });
 
     const standardCooldowns = activeCooldowns.filter((r) => r.scope === 'standard');
-    const searchCooldowns = activeCooldowns.filter((r) => r.scope === 'search');
 
     const permAuthBlock = getActivePermanentAuthBlock(slot.envName, now);
     const isPermInvalid = Boolean(permAuthBlock);
@@ -457,13 +454,6 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     const cooldownRemainingSec =
       cooldownUntil > now ? Math.max(1, Math.ceil((cooldownUntil - now) / 1000)) : 0;
 
-    const searchUntil =
-      searchCooldowns.length > 0
-        ? Math.min(...searchCooldowns.map((r) => r.until))
-        : 0;
-    const searchCooldownRemainingSec =
-      searchUntil > now ? Math.max(1, Math.ceil((searchUntil - now) / 1000)) : 0;
-
     const pacingWaitMs = getSlotPacingWaitMs(slot.index, now);
 
     let status: 'ready' | 'throttled' | 'cooldown' = 'ready';
@@ -484,7 +474,6 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
     const slotErrMessage = permAuthBlock
       ? permAuthBlock.message || 'Nieprawidłowy klucz API (401/403).'
       : blockingStdRecords[0]?.message;
-    const searchErrMessage = searchCooldowns[0]?.message;
 
     return {
       index: slot.index,
@@ -501,13 +490,6 @@ export function getGeminiQuotaStatus(): GeminiQuotaStatusResponse {
       ...(slotErrMessage && cooldownRemainingSec > 0
         ? { lastError: slotErrMessage }
         : {}),
-      ...(searchCooldownRemainingSec > 0
-        ? {
-            searchStatus: 'cooldown' as const,
-            searchCooldownRemainingSec,
-            ...(searchErrMessage ? { searchLastError: searchErrMessage } : {}),
-          }
-        : { searchStatus: 'ready' as const }),
       ...(modelCooldownInfos.length > 0 ? { modelCooldowns: modelCooldownInfos } : {}),
     };
   });
@@ -896,7 +878,6 @@ function isTransientServerError(err: unknown): boolean {
 }
 
 export function shouldFallbackToLiteModel(err: unknown): boolean {
-  // Search Grounding quota exhaustion is not a model-availability failure.
   // Switching models immediately repeats the grounded request across every key
   // and can consume another independent quota window. Only transient provider
   // availability failures may fall back to Flash Lite.
@@ -1137,8 +1118,6 @@ function parseQuotaCooldownDurationMs(
       ? MAX_QUOTA_COOLDOWN_MS
       : diag.quotaKind === 'per_token'
       ? QUOTA_COOLDOWN_MS
-      : scope === 'search'
-      ? SEARCH_QUOTA_COOLDOWN_MS
       : QUOTA_COOLDOWN_MS;
   return {
     durationMs: Math.min(MAX_QUOTA_COOLDOWN_MS, Math.max(baseMs, diag.retryDelayMs)),
@@ -1297,7 +1276,7 @@ function summarizeAllCoolingReason(
     records.every((r) => r.quotaKind === 'per_day' || r.quotaKind === 'limit_zero');
   const allAuth = records.length > 0 && records.every((r) => r.isAuth);
 
-  const scopeNote = scope === 'search' ? ' (Google Search Grounding)' : '';
+  const scopeNote = '';
   const modelNote = model !== 'default' ? ` dla modelu ${model}` : '';
   const slotLabels = projects.map((s) => `${s.envName}(...${s.keySuffix})`).join(', ');
 
@@ -1362,7 +1341,7 @@ export async function runWithGeminiFailover<T>(
     const quotaExhaustedGroups = new Set<string>();
     const callTimeoutMs =
       options?.timeoutMs ??
-      (scope === 'search' ? SEARCH_CALL_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS);
+      DEFAULT_CALL_TIMEOUT_MS;
     const maxTransientRetries =
       options?.maxTransientRetries ?? (callTimeoutMs >= 30_000 ? 0 : 1);
     let transientRetries = 0;
@@ -1635,8 +1614,8 @@ export async function transformNewsToScript(
 
   const generationStartedAt = Date.now();
 
-  // Google Search Grounding is disabled. Verified context must be fetched server-side
-  // from publisher RSS/article sources before this function is called.
+  // Verified context must be fetched server-side from publisher RSS/article
+  // sources before this function is called.
   const v2Enabled = isEditorialCommercialV2Enabled();
 
   const resolvedDecision = await resolveOfferDecisionSnapshot({
@@ -1862,7 +1841,7 @@ Tytuł: ${req.articleTitle}
 Kategoria: ${req.articleCategory || 'wiadomosci'}
 Treść: ${req.articleText}
 ${req.articleUrl ? `URL: ${req.articleUrl}` : ''}${extractedFactsBlock}${handyOffersContextBlock}
-${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE PRZEZ GOOGLE SEARCH ===\n${groundedFactsSummary}` : ''}${v2DataSplitBlock}
+${groundedFactsSummary ? `\n=== FAKTY ZWERYFIKOWANE ZE ŹRÓDEŁ RSS ===\n${groundedFactsSummary}` : ''}${v2DataSplitBlock}
 
 === PARAMETRY GENERACJI ===
 - Formuła hooka ("hookFormula"): ${req.hookFormula === 'auto' ? 'Wybierz jedną z: contrarian | warning | ranking' : normalizeCanonicalHookFormula(req.hookFormula) || 'warning'} (jawnie w polu "hookFormula" jako contrarian | warning | ranking!)

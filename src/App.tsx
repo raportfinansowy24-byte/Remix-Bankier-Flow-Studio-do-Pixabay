@@ -2063,7 +2063,6 @@ function StudioApp({
           ...(handyOffers.some((o) => o.enabled)
             ? { handyOffersContext: handyOffers.filter((o) => o.enabled) }
             : {}),
-          useSearchGrounding: false,
           selectedAssets: [],
           systemPromptDirective:
             'WYMÓG KRYTYCZNY CIĄGŁOŚCI I UNIKALNOŚCI SCEN (STANDARD: DOKŁADNIE 8 SCEN STOCKOWYCH 9:16): ' +

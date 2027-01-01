@@ -135,8 +135,6 @@ function formatErrorCategoryPl(category: string | null | undefined): string {
       return '403 brak uprawnień';
     case 'api_disabled':
       return '403 usługa wyłączona';
-    case 'grounding_access_denied':
-      return '403 brak Search Grounding';
     case 'model_access_denied':
       return '403 brak dostępu do modelu';
     case 'model_or_endpoint_unavailable':
@@ -185,7 +183,6 @@ export function GeminiQuotaIndicator({
   } | null>(null);
   const [selectedScopes, setSelectedScopes] = useState<GeminiDiagnosticScope[]>([
     'standard',
-    'search',
   ]);
   const [selectedModels, setSelectedModels] = useState<string[]>([
     'gemini-4-hydrogen',
@@ -281,7 +278,6 @@ export function GeminiQuotaIndicator({
           prev.keys.some(
             (k) =>
               k.nextResetSec > 0 ||
-              (k.searchCooldownRemainingSec ?? 0) > 0 ||
               Boolean(k.modelCooldowns?.some((m) => m.cooldownRemainingSec > 0)),
           );
         if (!hasTimer) return prev;
@@ -290,10 +286,6 @@ export function GeminiQuotaIndicator({
           const nextWin = Math.max(0, k.windowResetInSec - 1);
           const nextCool = Math.max(0, k.cooldownRemainingSec - 1);
           const nextSec = Math.max(0, k.nextResetSec - 1);
-          const nextSearchCool = Math.max(
-            0,
-            (k.searchCooldownRemainingSec ?? 0) - 1,
-          );
           const nextModelCooldowns = k.modelCooldowns
             ?.map((m) => ({
               ...m,
@@ -314,12 +306,6 @@ export function GeminiQuotaIndicator({
             cooldownRemainingSec: nextCool,
             nextResetSec: nextSec,
             status: nextStatus,
-            ...(k.searchCooldownRemainingSec !== undefined
-              ? {
-                  searchCooldownRemainingSec: nextSearchCool,
-                  searchStatus: nextSearchCool > 0 ? 'cooldown' : 'ready',
-                }
-              : {}),
             ...(nextModelCooldowns && nextModelCooldowns.length > 0
               ? { modelCooldowns: nextModelCooldowns }
               : { modelCooldowns: undefined }),
@@ -681,7 +667,7 @@ export function GeminiQuotaIndicator({
                             key={`${mc.scope}-${mc.model}`}
                             className="text-[10px] text-amber-800/90 dark:text-amber-300 leading-snug break-words"
                           >
-                            {mc.scope === 'search' ? 'Search Grounding' : 'Standard'}:{' '}
+                            Standard:{' '}
                             {kindText} ({mc.cooldownRemainingSec}s)
                           </p>
                         );
@@ -745,7 +731,7 @@ export function GeminiQuotaIndicator({
                 </button>
               );
             })}
-            {(['standard', 'search'] as GeminiDiagnosticScope[]).map((scope) => {
+            {(['standard'] as GeminiDiagnosticScope[]).map((scope) => {
               const active = selectedScopes.includes(scope);
               return (
                 <button
@@ -759,7 +745,7 @@ export function GeminiQuotaIndicator({
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                   } disabled:opacity-50`}
                 >
-                  {scope === 'standard' ? 'Standard' : 'Search Grounding'}
+                  Standard
                 </button>
               );
             })}
@@ -790,8 +776,7 @@ export function GeminiQuotaIndicator({
 
           <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
             Ręczne uruchomienie: <code className="font-mono">maxOutputTokens=1</code> nadal
-            nalicza tokeny wejściowe promptu, a <strong>Search Grounding</strong> może
-            mieć osobne limity i rozliczenia wyszukiwania.
+            nalicza tokeny wejściowe promptu.
           </p>
         </div>
 
@@ -862,13 +847,6 @@ export function GeminiQuotaIndicator({
                     >
                       STD: {group.standardStatus}
                     </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded border ${getAvailabilityBadgeClass(
-                        group.searchStatus,
-                      )}`}
-                    >
-                      SRCH: {group.searchStatus}
-                    </span>
                   </div>
                 </div>
 
@@ -904,7 +882,7 @@ export function GeminiQuotaIndicator({
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <span className="font-mono truncate">
-                                  {r.model} · {r.scope === 'search' ? 'Search' : 'Std'}
+                                  {r.model} · Std
                                 </span>
                                 <span
                                   className={`px-1 py-0.2 rounded border text-[9px] font-semibold shrink-0 ${getAvailabilityBadgeClass(
@@ -1039,7 +1017,7 @@ export function GeminiQuotaIndicator({
                       >
                         <span className="font-mono truncate">
                           {r.envName} ({r.projectId || 'unmapped'}) · {r.model} ·{' '}
-                          {r.scope === 'search' ? 'Search' : 'Std'}
+                          Std
                         </span>
                         <span
                           className={`px-1 rounded border font-semibold shrink-0 ${getAvailabilityBadgeClass(

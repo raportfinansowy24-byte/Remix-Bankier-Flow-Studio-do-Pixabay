@@ -632,7 +632,7 @@ export interface FailoverNotice {
 
 export interface GeminiModelCooldownInfo {
   model: string;
-  scope: 'standard' | 'search';
+  scope: 'standard';
   quotaKind: 'per_minute' | 'per_token' | 'per_day' | 'limit_zero' | 'auth' | 'quota';
   cooldownRemainingSec: number;
   message?: string;
@@ -651,9 +651,6 @@ export interface GeminiKeyQuotaSlotStatus {
   cooldownRemainingSec: number;
   nextResetSec: number;
   lastError?: string;
-  searchStatus?: 'ready' | 'cooldown';
-  searchCooldownRemainingSec?: number;
-  searchLastError?: string;
   modelCooldowns?: GeminiModelCooldownInfo[];
 }
 
@@ -681,7 +678,7 @@ export type DiagnosticAvailabilityStatus =
   | 'ERROR'
   | 'UNKNOWN';
 
-export type GeminiDiagnosticScope = 'standard' | 'search';
+export type GeminiDiagnosticScope = 'standard';
 
 export type GeminiDiagnosticResetSource =
   | 'provider'
@@ -694,7 +691,6 @@ export type GeminiDiagnosticErrorCategory =
   | 'auth_invalid_key'
   | 'permission_denied'
   | 'api_disabled'
-  | 'grounding_access_denied'
   | 'model_access_denied'
   | 'model_or_endpoint_unavailable'
   | 'limit_zero'
@@ -773,7 +769,6 @@ export interface GeminiDiagnosticKeySummary {
   quotaGroupId: string;
   isProjectMapped: boolean;
   standardStatus: DiagnosticAvailabilityStatus;
-  searchStatus: DiagnosticAvailabilityStatus;
   lastCheckedAt: string | null;
   activeCooldownSec: number;
   results: GeminiDiagnosticResult[];
@@ -785,13 +780,11 @@ export interface GeminiDiagnosticProjectGroup {
   isProjectMapped: boolean;
   sharedKeyCount: number;
   standardStatus: DiagnosticAvailabilityStatus;
-  searchStatus: DiagnosticAvailabilityStatus;
   keys: GeminiDiagnosticKeySummary[];
   models: Array<{
     model: string;
     standardStatus: DiagnosticAvailabilityStatus;
-    searchStatus: DiagnosticAvailabilityStatus;
-  }>;
+    }>;
   lastCheckedAt: string | null;
 }
 
@@ -975,7 +968,7 @@ export interface VisualAsset {
   url: string;
   previewUrl: string;
   mediaType: 'image' | 'video';
-  sourceKind: 'offer_page' | 'bankier_article' | 'press_search' | 'local_upload';
+  sourceKind: 'offer_page' | 'bankier_article' | 'local_upload';
   title: string;
   domain: string;
   aspectRatio?: '9:16';
@@ -988,7 +981,7 @@ export interface VisualAsset {
 export interface SelectedVisualAssetInput {
   title: string;
   mediaType: 'image' | 'video';
-  sourceKind: 'offer_page' | 'bankier_article' | 'press_search' | 'local_upload';
+  sourceKind: 'offer_page' | 'bankier_article' | 'local_upload';
   url: string;
   assignedClip: number | 'auto';
 }
@@ -1032,7 +1025,6 @@ export interface ScriptGenerationRequest {
   lockedCategoryId?: string;
   ctaModeOverride?: CtaDecisionMode;
   offerDecisionSnapshot?: OfferDecisionSnapshot;
-  useSearchGrounding: boolean;
   selectedAssets?: SelectedVisualAssetInput[];
   systemPromptDirective?: string;
   newsFacts?: NewsFactItem[];
